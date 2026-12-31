@@ -74,7 +74,10 @@ def beat_features(mono: np.ndarray) -> np.ndarray:
     edges = np.where(grid < 15, grid * 200 / 3, 1000 * np.exp(np.log(6.4) / 27 * (grid - 15)))
     f = np.linspace(0, 11025, 513)[:, None]
     bank = np.maximum(0, np.minimum((f - edges[:-2]) / np.diff(edges)[:-1], (edges[2:] - f) / np.diff(edges)[1:]))
-    return np.log1p(1000 * (np.abs(np.fft.rfft(frames * window)) / 32 @ bank)).astype(np.float32)
+    out = np.empty((len(frames), 128), np.float32)
+    for i in range(0, len(frames), 1024):
+        out[i : i + 1024] = np.log1p(1000 * (np.abs(np.fft.rfft(frames[i : i + 1024] * window)) / 32 @ bank))
+    return out
 
 
 def beat_logits(mono: np.ndarray) -> np.ndarray:

@@ -117,7 +117,7 @@ def save(image: Image.Image, path: Path, kind: str = "", sharp: bool = False) ->
 
     def pack(**how) -> bytes:
         out = io.BytesIO()
-        image.save(out, "webp", method=2, **how)
+        image.save(out, "webp", method=2 if sharp else 0, **how)
         return out.getvalue()
 
     data = pack(lossless=True, quality=50) if sharp else b""
@@ -223,9 +223,15 @@ def heat(track: Track, start: float, end: float) -> np.ndarray:
     out = np.empty((SPECTRUM, WIDE), np.float32)
     # a long window tells low notes apart, a short one places hits
     for size, rows in ((4096, edges[:-1] < 300), (2048, edges[:-1] >= 300)):
-        padded = np.pad(x, size // 2)
-        frames = padded[np.clip(centre, 0, len(x) - 1)[:, None] + np.arange(size)] * np.hanning(size)
-        power = np.abs(np.fft.rfft(frames, axis=1)) / size * 4
+        first = max(0, int(centre.min()) - size)
+        last = min(len(x), int(centre.max()) + size)
+        padded = np.pad(x[first:last], size // 2)
+        frames = np.lib.stride_tricks.sliding_window_view(padded, size)
+        window = np.hanning(size).astype(np.float32) * (4 / size)
+        power = np.empty((WIDE, size // 2 + 1), np.float32)
+        for i in range(0, WIDE, 128):
+            at = np.clip(centre[i : i + 128] - first, 0, len(frames) - 1)
+            power[i : i + 128] = np.abs(np.fft.rfft(frames[at] * window))
         bins = edges * size / rate
         for r in np.flatnonzero(rows):
             a, b = bins[r], bins[r + 1]
@@ -235,6 +241,9 @@ def heat(track: Track, start: float, end: float) -> np.ndarray:
 
 
 STOPS = np.array([(2, 2, 14), (58, 12, 104), (168, 40, 98), (240, 110, 40), (253, 214, 90), (255, 255, 235)], np.float32)
+
+
+COLOURS = np.stack([np.interp(np.linspace(0, 1, 1024), np.linspace(0, 1, len(STOPS)), c) for c in STOPS.T], -1).astype(np.uint8)
 
 
 def sound_picture(track: Track, start: float, end: float, frames: dict[float, np.ndarray]) -> Image.Image:
@@ -250,9 +259,9 @@ def sound_picture(track: Track, start: float, end: float, frames: dict[float, np
         y, a = r * ROW, start + r * seconds
         b = a + seconds
         value = np.clip((decibels[r][::-1] - peak) / 75 + 1, 0, 1)
-        colours = np.stack([np.interp(value, np.linspace(0, 1, len(STOPS)), STOPS[:, c]) for c in range(3)], -1)
+        colours = COLOURS[np.rint(value * 1023).astype(int)]
         top = y + RULER + STRIP
-        page.paste(Image.fromarray(colours.astype(np.uint8)), (0, top))
+        page.paste(Image.fromarray(colours), (0, top))
         for ms, image in frames.items():
             if a <= ms < b - 1:
                 page.paste(Image.fromarray(shrink(image, WIDE, STRIP - 2)), (round((ms - a) * scale), y + RULER))
@@ -477,17 +486,15 @@ def draw(timeline: dict, job: Job, folder: Path, samples: np.ndarray, rate: int)
         size = (w, h, cols, track if heard else None, stop) if kind == "sheets" else (fw, fh, fcols)
         store(kind, file, times[0], stop, lambda: sheet(cells, *size), times, part)
 
-    def portraits() -> None:
-        for f in media.frames(pick=set(stills)) if stills else ():
-            for k in stills[f.index]:
+    with ThreadPoolExecutor(max(2, min(4, (os.cpu_count() or 4) // 2))) as pool:
+        wanted = set(needed) | set(strips) | set(stills)
+        for f in media.frames(width=w - 2, pick=wanted, full=set(stills)):
+            for k in stills.get(f.index, ()):
                 store("stills", f"stills/S{names[k]:02d}.webp", shots[k]["start"], shots[k]["end"], lambda image=f.image: full(image), [f.ms])
-
-    with ThreadPoolExecutor(max(3, (os.cpu_count() or 4) // 2)) as pool:
-        large = pool.submit(portraits)
-        for f in media.frames(width=w - 2, pick=set(needed) | set(strips)):
+            image = shrink(f.image, w - 2, h) if f.index in stills else f.image
             for n in needed[f.index]:
                 film = pages[n][0] == "film"
-                filling[n][f.index] = shrink(f.image, fw - 2, fh) if film else f.image
+                filling[n][f.index] = shrink(image, fw - 2, fh) if film else image
                 if len(filling[n]) == len(pages[n][4]):
                     finish(n)
             if f.index in strips:
@@ -496,7 +503,6 @@ def draw(timeline: dict, job: Job, folder: Path, samples: np.ndarray, rate: int)
             if got:  # the file ends early or has a broken frame: show what there is
                 pages[n] = (*pages[n][:4], sorted(got))
                 finish(n)
-        large.result()
         for info in media.audio_tracks:
             number = info["number"]
             if not edges or "same_as" in info or "error" in info:

@@ -106,7 +106,11 @@ class Scan:
                 self._keep(i, rgb, view)
                 seen[i] = True
             if recent and recent[-1][0] < last:
-                waiting.append(fitters.submit(self._pair, i, recent[-1][1], view))
+                one = recent[-1][1]
+                if _local(one.thumb, view.thumb):
+                    self._pair(i, one, view, True)
+                else:
+                    waiting.append(fitters.submit(self._pair, i, one, view))
             if len(recent) > lag and recent[0][0] < last and i % (lag // 2) == 0:
                 longs.append((recent[0][0], i, fitters.submit(_fit, recent[0][1], view)))
             recent.append((i, view))
@@ -118,19 +122,22 @@ class Scan:
 
     def _keep(self, i: int, rgb: np.ndarray, view: _View) -> None:
         self.luma[i] = view.thumb
-        yuv = cv2.cvtColor(rgb[::3, ::3], cv2.COLOR_RGB2YUV)
-        self.chroma[i] = cv2.resize(yuv, self.chroma.shape[2:0:-1], interpolation=cv2.INTER_AREA)[..., 1:]
+        yuv = cv2.cvtColor(cv2.resize(rgb, self.chroma.shape[2:0:-1], interpolation=cv2.INTER_AREA), cv2.COLOR_RGB2YUV)
+        self.chroma[i] = yuv[..., 1:]
         self.sharp[i] = cv2.mean(cv2.absdiff(view.image, cv2.blur(view.image, (3, 3))))[0]
         if self.small is not None:
             self.small[i] = view.image
 
-    def _pair(self, i: int, one: _View, two: _View) -> None:
+    def _pair(self, i: int, one: _View, two: _View, local: bool = False) -> None:
         gap = cv2.absdiff(one.image, two.image)
         if gap.any():
             cells = (gap.shape[1] // 15, gap.shape[0] // 15)
             self.diff[i] = cv2.mean(gap)[0]
             self.change[i] = cv2.resize(gap.astype(np.float32), cells, interpolation=cv2.INTER_AREA).max()
-        self.step[i], self.trust[i] = _fit(one, two)
+        if local and _local(one.image, two.image):
+            self.trust[i] = 1
+        else:
+            self.step[i], self.trust[i] = _fit(one, two)
 
     def window(self, start: float, end: float, short: int = SHORT) -> tuple[np.ndarray, np.ndarray, np.ndarray, float]:
         """Every frame in [start, end) ms, larger: indexes, ms, luma (m, h, w) to read only, source pixels per pixel here."""
@@ -178,10 +185,16 @@ class Scan:
         return copy
 
 
+def _local(a: np.ndarray, b: np.ndarray) -> bool:
+    """A cursor can change a few pixels without moving the screen. Check both resolutions."""
+    delta = cv2.absdiff(a, b)
+    return cv2.countNonZero(delta) < 0.08 * delta.size
+
+
 def _fit(one: _View, two: _View) -> tuple[np.ndarray, float]:
     """The similarity that carries the picture of view `one` onto view `two`, and how well it does."""
     h, w = one.image.shape
-    if np.array_equal(one.image, two.image):
+    if _local(one.thumb, two.thumb) and _local(one.image, two.image):
         return np.zeros(4), 1.0
     scale = one.thumb.shape[1] / w
     found = _track(one, two, np.array([(w - 1) / 2, (h - 1) / 2]))

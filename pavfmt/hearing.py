@@ -31,7 +31,8 @@ def levels(sound: np.ndarray, ms: int = 10) -> np.ndarray:
     if 0 < len(sound) < step:
         return np.array([db(np.mean(np.square(sound, dtype=np.float64)))])
     count = len(sound) // step
-    return db(np.square(sound[: count * step], dtype=np.float64).reshape(count, -1).mean(1))
+    rows = sound[: count * step].reshape(count, step * (sound.shape[1] if sound.ndim == 2 else 1))
+    return db(np.einsum("ij,ij->i", rows, rows, dtype=np.float64) / rows.shape[1])
 
 
 # ---- filters, written out because importing scipy.signal costs seconds on every run
@@ -93,7 +94,10 @@ def resample(sound: np.ndarray, up: int, down: int) -> np.ndarray:
         at = left - (np.arange(2 * reach + 1) - reach) * up + half
         taps = np.where((at >= 0) & (at <= 2 * half), sinc[np.clip(at, 0, 2 * half)], 0).astype(sound.dtype)
         count = len(out[phase::up])
-        out[phase::up] = windows[first::down][:count] @ taps
+        if down == 1:
+            out[phase::up] = np.correlate(padded, taps, mode="valid")[:count]
+        else:
+            out[phase::up] = windows[first::down][:count] @ taps
     return out
 
 

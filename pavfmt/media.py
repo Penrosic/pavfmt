@@ -99,11 +99,18 @@ class Media:
         width: int | None = None,
         fmt: str = "rgb24",
         pick: set[int] | None = None,
+        full: set[int] | None = None,
     ) -> Iterator[Frame]:
         """Every shown frame in [start, end) ms, upright, or only the indexes in `pick`.
 
-        `width` scales by area averaging and keeps the shape.
+        `width` scales by area averaging except for indexes in `full`.
         """
+        if pick is not None:
+            if not pick:
+                return
+            if min(pick) >= 0 and max(pick) < len(self.times):
+                start = max(start, self.times[min(pick)])
+                end = min(end, self.times[max(pick)] + 0.02)
         with av.open(str(self.path)) as box:
             stream = box.streams.video[0]
             stream.codec_context.thread_type = "AUTO"
@@ -120,7 +127,7 @@ class Media:
                     return
                 index = int(np.searchsorted(self.times, ms - 0.01))
                 if pick is None or index in pick:
-                    yield Frame(index, ms, self._pixels(frame, width, fmt))
+                    yield Frame(index, ms, self._pixels(frame, None if full and index in full else width, fmt))
 
     def _decoded(self, box, stream) -> Iterator:
         """Decoded frames in order. A damaged spot is skipped and mentioned once."""

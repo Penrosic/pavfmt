@@ -138,17 +138,23 @@ class Stretch:
             self.path[i] = at
         keep = ~_rhythm(job.scan.repeat[index], ms)
         keep[[0, -1]] = True
-        self.index, self.ms, self.luma, self.path = index[keep], ms[keep], self.luma[keep], self.path[keep]
+        self.index, self.ms, self.path = index[keep], ms[keep], self.path[keep]
+        if not keep.all():
+            self.luma = self.luma[keep]
+        self.inverse = np.linalg.inv(self.path)
+        self.fixed = not steps[1:].any()
         self.frame_ms = float(np.median(np.diff(self.ms))) if len(self.ms) > 1 else job.media.frame_ms
 
     def __len__(self) -> int:
         return len(self.ms)
 
     def carry(self, i: int, j: int) -> np.ndarray:
-        return self.path[j] @ np.linalg.inv(self.path[i])
+        return self.path[j] @ self.inverse[i]
 
     def moved(self, i: int, j: int) -> float:
         """The furthest the camera carries any corner between two frames, px."""
+        if self.fixed:
+            return 0.0
         corners = np.array([[0, 0, 1], [self.w, 0, 1], [0, self.h, 1], [self.w, self.h, 1]], float).T
         return float(np.abs((self.carry(i, j) @ corners - corners)[:2]).max())
 
@@ -218,12 +224,49 @@ def _activity(s: Stretch) -> np.ndarray:
         most = cv2.dilate(s.apart(i - 1, i), np.ones((CELL, CELL), np.uint8), anchor=(0, 0))
         out[i] = most[: rows * CELL : CELL, : cols * CELL : CELL]
 
-    with ThreadPoolExecutor(WORKERS) as pool:
-        list(pool.map(one, range(1, len(s))))
+    if s.fixed:
+        old = cv2.blur(s.luma[0], (3, 3))
+        for i in range(1, len(s)):
+            now = cv2.blur(s.luma[i], (3, 3))
+            most = cv2.dilate(cv2.absdiff(now, old), np.ones((CELL, CELL), np.uint8), anchor=(0, 0))
+            out[i] = most[: rows * CELL : CELL, : cols * CELL : CELL]
+            old = now
+    else:
+        with ThreadPoolExecutor(WORKERS) as pool:
+            list(pool.map(one, range(1, len(s))))
     return out
 
 
-def _tubes(s: Stretch, active: np.ndarray) -> tuple[list[Tube], np.ndarray, np.ndarray]:
+def _straight(s: Stretch, tube: Tube, labels: np.ndarray, k: int) -> Event | None:
+    """A long, compact trail can be one steady move. Fit its centre before splitting on changes in area."""
+    a, b = tube.first, tube.last
+    f, y, x = np.nonzero(labels[a : b + 1] == k)
+    count = np.bincount(f)
+    if np.count_nonzero(count) < 0.8 * len(count):
+        return None
+    extents = []
+    for values in (x, y):
+        lo, hi = np.full(len(count), values.max()), np.zeros(len(count), int)
+        np.minimum.at(lo, f, values)
+        np.maximum.at(hi, f, values)
+        extents.append(np.stack([lo, hi + 1]))
+    low, high = np.stack(extents, -1)[:, count > 0] * CELL
+    centres, size = (low + high) / 2, np.median(high - low, axis=0)
+    if size.max() > min(s.w, s.h) / 4:
+        return None
+    times = s.ms[a : b + 1][count > 0]
+    t = (times - times[0]) / (times[-1] - times[0])
+    fit = np.column_stack([1 - t, t])
+    ends = np.linalg.lstsq(fit, centres, rcond=None)[0]
+    error = np.linalg.norm(fit @ ends - centres, axis=1)
+    if np.percentile(error, 90) > CELL or np.linalg.norm(ends[1] - ends[0]) < 3 * size.max():
+        return None
+    boxes = [_box(at, size, s.ratio) for at in ends]
+    return _event("move", s.ms[a - 1], s.ms[b], 0.85, s.frame_ms, box_from=boxes[0], box_to=boxes[1],
+                  ease="linear", off=round(float(np.median(error)) * s.ratio, 1))
+
+
+def _tubes(s: Stretch, active: np.ndarray, events: list[Event]) -> tuple[list[Tube], np.ndarray, np.ndarray]:
     """Tubes, the cells that are hardly ever at rest, and the frames where the whole picture changed."""
     low = active > np.maximum(FAINT, 2.5 * np.median(active[1:], 0))
     whole = low.mean((1, 2)) > 0.7
@@ -238,6 +281,9 @@ def _tubes(s: Stretch, active: np.ndarray) -> tuple[list[Tube], np.ndarray, np.n
     tubes = []
     for tube, k in _cut_out(s, active, labels):
         if tube.cells.mean() > 0.6 or s.ms[tube.last] - s.ms[tube.first] > LONG_MS:
+            if s.fixed and s.ms[tube.last] - s.ms[tube.first] > LONG_MS and (move := _straight(s, tube, labels, k)):
+                events.append(move)
+                continue
             # Many things in a row grew together. Busy and quiet stretches are taken apart and looked at on their own.
             mine = labels == k
             count = mine.sum((1, 2))
@@ -786,8 +832,9 @@ def _crisp(s: Stretch, tube: Tube, parts: list[tuple[np.ndarray, float]]) -> boo
 
 def _things(s: Stretch, active: np.ndarray, sways: bool) -> tuple[list[Event], dict]:
     """Everything that changes inside one shot beside the camera, and a summary of what never settles."""
-    tubes, restless, whole = _tubes(s, active)
-    events, living = [], restless.copy()
+    events: list[Event] = []
+    tubes, restless, whole = _tubes(s, active, events)
+    living = restless.copy()
     alive = sways or float(np.median((active[1:] > FAINT).mean((1, 2)))) > 0.022
     fit = [t for t in tubes if s.ms[t.last] - s.ms[t.first] <= LONG_MS and restless[t.cells].mean() <= 0.6 and (t.calm < STILL or t.peak > 90) and t.cells.mean() < 0.6]
     most = 6 + round(3 * (s.ms[-1] - s.ms[0]) / 1000)

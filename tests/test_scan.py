@@ -92,3 +92,14 @@ def test_something_sliding_along_upright_stripes_is_not_the_camera(tmp_path):
     for k, frame in enumerate(frames):
         frame[100 + 8 * k : 160 + 8 * k, 200:280] = textured(8)[:60, :80]
     assert np.abs(Scan(save(tmp_path / "a.mp4", frames)).step[:, :2].sum(0)).max() < 12
+
+
+def test_a_cursor_on_a_still_screen_needs_no_camera_fit(monkeypatch):
+    from pavfmt import scan
+
+    one = np.random.default_rng(12).integers(0, 255, (270, 480), dtype=np.uint8)
+    two = one.copy()
+    two[49:70, 85:110] = 255
+    monkeypatch.setattr(scan, "_track", lambda *_: pytest.fail("tracking a stationary screen"))
+    step, trust = scan._fit(scan._View(one, (96, 54)), scan._View(two, (96, 54)))
+    assert not step.any() and trust > 0.95

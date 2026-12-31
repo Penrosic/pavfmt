@@ -35,19 +35,33 @@ WEIGHTING = np.array(
 
 def loudness(sound: np.ndarray) -> dict:
     """Integrated loudness, true peak and range as EBU R 128 defines them."""
-    power = np.cumsum(sum(np.square(hearing.filtered(sound[:, c], hearing.biquads(WEIGHTING))) for c in range(2)))
-    power = np.concatenate([[0], power])
+    # The gates move by 100 ms. Retain one energy sum per step, keeping filter
+    # state across blocks and a sinc filter's worth of overlap for true peaks.
+    from scipy.signal import sosfilt
+
+    step = RATE // 10
+    state = np.zeros((len(WEIGHTING), 2, 2))
+    power = np.zeros(1 + len(sound) // step)
+    peak = 0.0
+    for a in range(0, len(sound), RATE * 10):
+        b = min(a + RATE * 10, len(sound))
+        weighted, state = sosfilt(WEIGHTING, sound[a:b], axis=0, zi=state)
+        steps = len(weighted) // step
+        power[1 + a // step : 1 + a // step + steps] = np.square(weighted[: steps * step]).reshape(steps, 2 * step).mean(1) * 2
+        left = max(0, a - 12)
+        for channel in sound[left : b + 12].T:
+            up = hearing.resample(channel, 4, 1)
+            peak = max(peak, np.abs(up[4 * (a - left) : 4 * (b - left)]).max())
+    power = np.cumsum(power)
 
     def windows(seconds: float) -> np.ndarray:
-        size = int(seconds * RATE)
-        ends = np.arange(size, len(power), RATE // 10)
-        return (power[ends] - power[ends - size]) / size
+        size = round(seconds * 10)
+        return (power[size:] - power[:-size]) / size
 
     def gated(p: np.ndarray, below: float) -> np.ndarray:
         p = p[db(p) - 0.691 > -70]
         return p[db(p) > db(p.mean()) + below] if len(p) else p
 
-    peak = max(np.abs(hearing.resample(sound[:, c], 4, 1)).max() for c in range(2))
     facts = {"peak": round(20 * float(np.log10(max(peak, 1e-6))), 1)}
     if len(kept := gated(windows(0.4), -10)):
         facts["lufs"] = round(float(db(kept.mean())) - 0.691, 1)
