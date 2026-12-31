@@ -6,7 +6,9 @@ import argparse
 import json
 import re
 import sys
+import threading
 import time
+from contextlib import contextmanager
 from importlib import import_module
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -15,6 +17,8 @@ from . import brief, notes
 from .pack import SCHEMA, Pack, describe_source, fingerprint, folder_for, number, tool, write
 
 if TYPE_CHECKING:  # so that `at` and `note` answer at once
+    from collections.abc import Iterator
+
     from .core import Event, Job
 
 NEXT = {"shots": ("motion", "text", "people"), "speech": ("music",), "music": ("sound",)}  # analysers that build on another
@@ -43,8 +47,30 @@ pavfmt style PACK PACK ...                what several videos have in common: ha
 PACK is the .pavfmt folder or the video it was made from. Times are seconds."""
 
 
+QUIET = 30.0  # s without a word before the first sign of life
+at_work: set[str] = set()  # the stages that are running
+
+
 def say(text: str) -> None:
     print(text, file=sys.stderr, flush=True)
+
+
+@contextmanager
+def signs_of_life() -> Iterator[None]:
+    """Says what is being worked on, after half a minute and then each time after twice as long, so that nobody takes a long silence for a standstill."""
+    over, begun = threading.Event(), time.time()
+
+    def tell() -> None:
+        wait = QUIET
+        while not over.wait(wait):
+            say(f"  {time.time() - begun:.0f} s: still at {', '.join(sorted(at_work)) or 'putting it together'}")
+            wait = min(2 * wait, 300)
+
+    threading.Thread(target=tell, daemon=True).start()
+    try:
+        yield
+    finally:
+        over.set()
 
 
 def run(job: Job, names: tuple[str, ...], saved: Path, mark: str, done: list[str]) -> None:
@@ -62,7 +88,12 @@ def run(job: Job, names: tuple[str, ...], saved: Path, mark: str, done: list[str
         sides.append(side)
 
     def follow(side: Job, name: str) -> None:
-        if run_one(side, name, saved, mark, done) and name in NEXT:
+        at_work.add(brief.STAGES[name])
+        try:
+            went_well = run_one(side, name, saved, mark, done)
+        finally:
+            at_work.discard(brief.STAGES[name])
+        if went_well and name in NEXT:
             run(side, NEXT[name], saved, mark, done)
 
     with ThreadPoolExecutor(len(names)) as pool:
@@ -233,7 +264,8 @@ def make(video: Path, out: Path | None, again: bool, track: int | None = None) -
     except (ValueError, OSError) as problem:
         raise SystemExit(f"{video.name} cannot be read as a video: {problem}") from None
     folder.mkdir(parents=True, exist_ok=True)
-    text = Pack(folder, measure(job, video, folder)).save()
+    with signs_of_life():
+        text = Pack(folder, measure(job, video, folder)).save()
     shutil.rmtree(folder / ".work", ignore_errors=True)
     say(f"pack: {folder}")
     return text

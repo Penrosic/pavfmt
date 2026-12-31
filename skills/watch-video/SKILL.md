@@ -16,7 +16,7 @@ If the command is missing, install it once: `uv tool install git+https://github.
 
 VIDEO is a file. pavfmt fetches nothing: for a link, ask the user for the file, or get it first if they may have it.
 
-This prints the brief and saves everything in the folder `VIDEO.pavfmt`, called PACK below. Read the whole print, uncut by `head` or `tail`. `PACK/brief.md` is the same text, for when you cannot run commands. A new video takes minutes: give the command ten, or run it in the background. If it is cut off, run it again: it goes on where it stopped.
+This prints the brief and saves everything in the folder `VIDEO.pavfmt`, called PACK below. Read the whole print, uncut by `head` or `tail`. `PACK/brief.md` is the same text, for when you cannot run commands. A new video takes one to two times its own length. Up to five minutes of video: give the command ten minutes. Longer: run it in the background and wait until it ends, since a time limit would stop it at the same place every time. It says now and then what it is at. If it was cut off, run it again: finished steps are kept, only the one it was in starts over.
 
 Then open every file in `PACK/sheets/`, all in one step, also when the brief seems to be enough: it has no words for who and what is in the picture. Each cell shows its time and shot above, and under it what is said until the next cell. A yellow bar marks the first cell of a shot. If PACK is there already, open `PACK/brief.md` and `PACK/sheets/01.webp` in one step, and the other sheets the brief names in the next.
 

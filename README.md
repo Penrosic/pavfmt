@@ -67,7 +67,7 @@ S04 7.50-10.00 · joined by push left 7.50-7.96
 - The files for editing programs follow the published formats, but nobody has opened them in the programs yet.
 - It measures. It does not say what a picture shows or why it works: that is for the reader, who can write it into the brief.
 - Labels for sounds are a model's guess and carry its confidence. Speech recognition makes mistakes, most of all with names.
-- A long video takes a while: every frame is looked at.
+- A long video takes a while, one to two times its own length on a laptop: every frame is looked at.
 
 ## Models
 

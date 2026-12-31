@@ -1,6 +1,7 @@
 import json
 import re
 import shutil
+import time
 import wave
 from pathlib import Path
 
@@ -542,6 +543,20 @@ def test_a_failing_analyser_leaves_a_warning_and_the_rest_goes_on(tmp_path, monk
     again = SimpleNamespace(events=[], absent=[], warnings=[], scan=None)  # only what failed is tried again
     cli.run(again, ("shots",), tmp_path, "mark", [])
     assert [e.kind for e in again.events] == ["shot", "move", "text"] and again.events[0].data == {"n": 1, "faces": 2} and not again.warnings
+
+
+def test_long_work_says_now_and_then_what_it_is_at(tmp_path, monkeypatch, capsys):
+    from types import SimpleNamespace
+
+    from pavfmt import cli
+
+    monkeypatch.setattr(cli, "QUIET", 0.05)
+    monkeypatch.setattr(cli, "import_module", lambda name, _: SimpleNamespace(run=lambda job: time.sleep(0.5 if name == ".text" else 0)))
+    monkeypatch.setattr(cli, "NEXT", {"shots": ("motion", "text")})
+    with cli.signs_of_life():
+        cli.run(SimpleNamespace(events=[], absent=[], warnings=[], scan=None), ("shots",), tmp_path, "mark", [])
+    told = [line for line in capsys.readouterr().err.splitlines() if "still at" in line]
+    assert 2 <= len(told) <= 4 and all(line.endswith("still at words on screen") for line in told)  # after 50, 150 and 350 ms
 
 
 def test_unreadable_pictures_are_said_once_and_leave_a_brief(tmp_path, monkeypatch, video):
