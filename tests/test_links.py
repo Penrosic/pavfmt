@@ -31,6 +31,12 @@ def test_on_beat_needs_more_than_luck():
     assert not off["on_purpose"]
 
 
+def test_an_hour_of_cuts_can_be_held_against_the_beat():
+    beats = [Event("music", "beat", t, t) for t in range(0, 750_000, 500)]
+    assert beat_sync(beats + [cut(t, "") for t in range(0, 750_000, 500)], 33.3)["on_purpose"]
+    assert not beat_sync(beats + [cut(t, "") for t in range(0, 750_000, 370)], 33.3)["on_purpose"]
+
+
 def test_new_voice_before_the_cut_is_early_and_linked():
     a = Event("voice", "speech", 0, 5000, data={"speaker": "A"}, id="v1")
     b = Event("voice", "speech", 5900, 9000, data={"speaker": "B"}, id="v2")

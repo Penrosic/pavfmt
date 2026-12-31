@@ -8,7 +8,7 @@ from __future__ import annotations
 import re
 from bisect import bisect_left
 from collections import defaultdict
-from math import comb
+from math import exp, lgamma, log
 from statistics import median
 
 import numpy as np
@@ -73,7 +73,7 @@ def pair_effects(events: list[Event], length: float) -> list[dict]:
         rated.sort(key=lambda r: r[0])
         cost, offset, what, event = rated[0]
         others = [r for r in rated[1:] if r[0] < cost + 0.2 and abs(r[1] - offset) > 1]
-        luck = 1 - np.exp(-crowd * 2 * abs(offset))
+        by_luck = 1 - np.exp(-crowd * 2 * abs(offset))
         links.append(
             {
                 "sound": sound.id,
@@ -81,11 +81,21 @@ def pair_effects(events: list[Event], length: float) -> list[dict]:
                 "moment": what,
                 "point": point,
                 "offset": round(offset),
-                "conf": round(float((1 - luck) * (0.6 if others else 1)), 2),
+                "conf": round(float((1 - by_luck) * (0.6 if others else 1)), 2),
                 "also": [{"picture": r[3].id, "moment": r[2], "offset": round(r[1])} for r in others[:3]],
             }
         )
     return links
+
+
+def luck(of: int, hits: int, chance: float) -> float:
+    """The chance of at least so many hits by accident. In logarithms, because an hour of video has thousands of texts."""
+    if not hits or chance >= 1:
+        return 1.0
+    if chance <= 0:
+        return 0.0
+    ways = lambda k: lgamma(of + 1) - lgamma(k + 1) - lgamma(of - k + 1)
+    return min(1.0, sum(exp(ways(k) + k * log(chance) + (of - k) * log(1 - chance)) for k in range(hits, of + 1)))
 
 
 def beat_sync(events: list[Event], frame_ms: float) -> dict | None:
@@ -101,14 +111,14 @@ def beat_sync(events: list[Event], frame_ms: float) -> dict | None:
     near = max(1.5 * frame_ms, 45)
     hits = int((np.abs(gaps) <= near).sum())
     chance = min(1.0, 2 * near / float(np.median(np.diff(beats))))
-    luck = sum(comb(len(cuts), k) * chance**k * (1 - chance) ** (len(cuts) - k) for k in range(hits, len(cuts) + 1))
+    by_luck = luck(len(cuts), hits, chance)
     return {
         "cuts": len(cuts),
         "on_beat": hits,
         "within_ms": round(near),
         "median_offset": round(float(np.median(gaps))),
-        "luck": round(luck, 4),
-        "on_purpose": hits >= 3 and luck < 0.01,
+        "luck": round(by_luck, 4),
+        "on_purpose": hits >= 3 and by_luck < 0.01,
     }
 
 
