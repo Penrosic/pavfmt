@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from concurrent.futures import ThreadPoolExecutor
 from functools import cache
 
 import numpy as np
@@ -10,6 +11,7 @@ import numpy as np
 from . import models
 
 RATE = 48000
+ENHANCER = ("Ceva-IP/DPDFNet", "onnx/dpdfnet2_48khz_hr.onnx", "dd6818d00f50c836fed43a6243ebe49116de5964")
 CED = ("mispeech/ced-small", "06bb40c5ec089e96867ebc5246be02441f4a71e4")
 
 
@@ -63,3 +65,45 @@ def name_sounds(clips: list[np.ndarray]) -> np.ndarray:
     """Scores 0 to 1 of the 527 AudioSet names, for mono 16 kHz clips of one length."""
     run = _tagger()[0].run
     return np.concatenate([run(None, {"waveform": np.stack(clips[i : i + 8]).astype(np.float32)})[0] for i in range(0, len(clips), 8)])
+
+
+# ---- the voice on its own
+
+SIZE, HOP, LATE = 960, 480, 4  # the enhancer reads 20 ms windows every 10 ms and answers four windows later
+
+
+def voice_alone(mono: np.ndarray, words: list) -> np.ndarray:
+    """An estimate of the voice, sample for sample with the mix, zero away from the words."""
+    out = np.zeros(len(mono), np.float32)
+    parts: list[list[int]] = []
+    for w in sorted(words, key=lambda w: w.start):  # half a second to settle, and no more than 12 s in one go
+        a, b = max(0, int(w.start * 48) - RATE // 2), min(len(mono), int(w.end * 48) + RATE // 4)
+        if parts and a < parts[-1][1] and b - parts[-1][0] < 12 * RATE:
+            parts[-1][1] = max(b, parts[-1][1])
+        else:
+            parts.append([a, b])
+    if not parts:
+        return out
+    run = models.session(models.fetch(*ENHANCER), 1)
+    with ThreadPoolExecutor(4) as pool:
+        for (a, b), voice in zip(parts, pool.map(lambda p: _enhance(run, mono[p[0] : p[1]]), parts)):
+            fade = np.minimum(1, np.arange(b - a) / (RATE // 4))  # over the start-up of this part, and out of the one before
+            out[a:b] = out[a:b] * (1 - fade) + voice * fade
+    return out
+
+
+def _enhance(run, mono: np.ndarray) -> np.ndarray:
+    facts = run.get_modelmeta().custom_metadata_map
+    state = np.zeros(int(facts["state_size"]), np.float32)
+    begin = np.array([float(x) for key in ("erb_norm_init", "spec_norm_init") for x in facts[key].split(",")], np.float32)
+    state[: len(begin)] = begin
+    window = np.sin(np.pi / 2 * np.sin(np.pi * (np.arange(SIZE) + 0.5) / SIZE) ** 2).astype(np.float32)
+    padded = np.pad(np.pad(mono, HOP, mode="reflect"), (0, (LATE + 1) * HOP))
+    rows = np.fft.rfft(np.lib.stride_tricks.sliding_window_view(padded, SIZE)[::HOP] * window, axis=1)
+    out = np.zeros(len(padded) + SIZE, np.float32)
+    for i, row in enumerate(rows):
+        clean, state = run.run(None, {"spec": np.stack([row.real, row.imag], -1)[None, None].astype(np.float32), "state_in": state})
+        if i >= LATE:
+            at = (i - LATE) * HOP
+            out[at : at + SIZE] += np.fft.irfft(clean[0, 0, :, 0] + 1j * clean[0, 0, :, 1]) * window
+    return out[HOP : HOP + len(mono)]

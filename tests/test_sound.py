@@ -1,9 +1,8 @@
 from types import SimpleNamespace
 
 import numpy as np
+from pavfmt import hearing, sound
 from scipy import signal
-
-from pavfmt import sound
 
 RATE = 48000
 
@@ -81,3 +80,58 @@ def test_a_duck_follows_the_voice():
 
 def test_a_quiet_opening_under_a_long_voice_is_no_duck():
     assert music_with_voice(0, 12, (100, 11800)) == []
+
+
+class Echo:
+    """Stands in for the enhancer: gives back what it is given, four windows later."""
+
+    def __init__(self):
+        self.held = [np.zeros((1, 1, 481, 2), np.float32)] * 4
+
+    def get_modelmeta(self):
+        return SimpleNamespace(custom_metadata_map={"state_size": "8", "erb_norm_init": "0,0", "spec_norm_init": "0,0"})
+
+    def run(self, _, given):
+        self.held.append(given["spec"])
+        return self.held.pop(0), given["state_in"]
+
+
+def test_the_voice_estimate_stays_on_the_clock(monkeypatch):
+    monkeypatch.setattr(hearing.models, "fetch", lambda *_: None)
+    monkeypatch.setattr(hearing.models, "session", lambda *_: None)
+    enhance = hearing._enhance
+    monkeypatch.setattr(hearing, "_enhance", lambda _, part: enhance(Echo(), part))
+    x = np.random.default_rng(5).standard_normal(6 * RATE).astype(np.float32)
+    voice = hearing.voice_alone(x, [SimpleNamespace(start=2000, end=2400), SimpleNamespace(start=4000, end=4500)])
+    for a, b in ((1.9, 2.5), (3.9, 4.6)):
+        part = slice(int(a * RATE), int(b * RATE))
+        assert np.abs(voice[part] - x[part]).max() < 1e-3
+    assert not voice[: RATE].any() and not voice[int(5.5 * RATE) :].any()
+
+
+def test_a_chime_under_a_voice_is_found(monkeypatch):
+    rng, t = np.random.default_rng(6), np.arange(8 * RATE) / RATE
+    voice = sum(np.sin(2 * np.pi * 140 * k * t) / k for k in range(1, 30)) * np.clip(np.sin(2 * np.pi * 2.5 * t), 0, 1) * 0.1
+    chime = np.zeros(len(t))
+    ring = np.arange(int(0.9 * RATE)) / RATE
+    chime[4 * RATE : 4 * RATE + len(ring)] = 0.04 * sum(np.sin(2 * np.pi * f * ring) for f in (1050, 1575, 2100)) * np.exp(-3 * ring)
+    monkeypatch.setattr(sound.hearing, "voice_alone", lambda *_: (0.9 * voice).astype(np.float32))
+    words = [(400 * i, 400 * i + 200) for i in range(20)]
+    x = voice + chime + 0.0005 * rng.standard_normal(len(t))
+    sure = [f for f in sound.find_effects(job(x, words), both(x)) if f["sure"] >= sound.SURE]
+    assert [f["shape"] for f in sure] == ["tone"] and abs(sure[0]["start"] - 4000) < 10
+
+
+def test_a_track_that_starts_and_stops_hard_has_no_effects():
+    tone = np.zeros(5 * RATE)
+    tone[: 4 * RATE] = 0.2 * np.sin(2 * np.pi * 440 * np.arange(4 * RATE) / RATE)
+    assert sound.find_effects(job(tone), both(tone)) == []
+
+
+def test_a_steady_tone_is_told_from_noise():
+    t = np.arange(4 * 16000) / 16000
+    noise = np.random.default_rng(7).standard_normal(len(t))
+    hum = sum(np.sin(2 * np.pi * 50 * k * t) / k for k in (1, 2, 3))
+    assert sound.steady_pitch(np.sin(2 * np.pi * 440 * t) + 0.02 * noise) == 440
+    assert sound.steady_pitch(hum) == 50
+    assert sound.steady_pitch(noise) is None

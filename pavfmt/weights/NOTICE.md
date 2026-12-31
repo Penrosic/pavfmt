@@ -40,6 +40,11 @@ These are downloaded from Hugging Face and used unchanged.
 | times of Hindi words | OpenVoiceOS-Model-Exports/ai4bharat-indicconformer-hi-onnx | MIT | AI4Bharat |
 | speaker turns | onnx-community/Nemotron-3-Diarization-ONNX | OpenMDW-1.1, below | NVIDIA |
 | voice fingerprints | onnx-community/wespeaker-voxceleb-resnet34-LM | CC-BY-4.0 | WeSpeaker, https://github.com/wenet-e2e/wespeaker |
+| the voice on its own, to hear what plays under it | Ceva-IP/DPDFNet | Apache-2.0 | Ceva |
+| names for sounds | mispeech/ced-small | Apache-2.0 | Xiaomi |
+| words on screen | PaddlePaddle/PP-OCRv6_tiny_det_onnx, PP-OCRv6_tiny_rec_onnx, PP-OCRv6_small_rec_onnx, devanagari_PP-OCRv5_mobile_rec_onnx | Apache-2.0 | PaddlePaddle |
+| where faces are | opencv/face_detection_yunet | MIT | Shiqi Yu |
+| which faces are the same | opencv/face_recognition_sface | Apache-2.0 | Yaoyao Zhong, OpenCV |
 
 CC-BY-4.0: https://creativecommons.org/licenses/by/4.0/
 
