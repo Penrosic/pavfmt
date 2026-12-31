@@ -23,4 +23,6 @@ def session(path: Path, threads: int = THREADS) -> ort.InferenceSession:
     options.intra_op_num_threads = threads
     options.log_severity_level = 3
     options.enable_cpu_mem_arena = False  # the arena keeps over 1 GB after long inputs
+    # waiting threads would otherwise burn the CPU that the other chain needs
+    options.add_session_config_entry("session.intra_op.allow_spinning", "0")
     return ort.InferenceSession(str(path), options, providers=["CPUExecutionProvider"])
