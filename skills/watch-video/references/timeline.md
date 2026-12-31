@@ -30,7 +30,7 @@ Boxes are `[x, y, w, h]` in source pixels. Levels are dB. Pan runs from -1 (left
 | picture | `speed` | `from`, `to` playback speed |
 | text | `text` | `text`, `box`, `height` (letter height in px), `colour`, `highlight` (colour of the newest or active word, when it has its own), `role`: caption, title, ui, label, mark, scene. `scene` is print that was filmed, such as a sign or a package; level print in front of a still camera can still be called title or label. `enter`, `exit`, `words`: `[{text, start, end}]` when they arrive one by one |
 | voice | `speech` | one sentence: `text`, `speaker`, `wpm`, `tone`, `language`, `sung` |
-| voice | `word` | `text`, `speaker`, `pitch` (semitones from that speaker's norm), `level` (dB from norm), `stretch` (times norm), `stressed`, `filler`, `sung`, `doubt` (may not have been said), `said` (a number as it was spoken) |
+| voice | `word` | `text`, `speaker`, `pitch` (semitones from that speaker's norm), `level` (dB from norm), `stretch` (times norm), `stressed`, `filler`, `sung`, `doubt` (may not have been said), `said` (a number as it was spoken), `heard` (what the recogniser wrote, where a caption that repeats the voice gave the wording) |
 | voice | `pause`, `breath` | |
 | music | `music` | `tempo` (a low `conf` means the beat is hard to hear), `tempo_or`: some would count it so, at half or double. `tempo_range`: it drifts between these. `jumps`: ms where the beat starts anew at the same tempo, so the music was cut or held there. `beats_per_bar`, `bars_unsure`, `steady` (the tempo does not drift), `key`, `or_key` (the one with the same notes), `character`, `labels` |
 | music | `beat` | `down` (true on beat one of a bar), `bar` |

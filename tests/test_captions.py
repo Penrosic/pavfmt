@@ -1,0 +1,77 @@
+import pytest
+
+from pavfmt import captions
+from pavfmt.core import Event
+
+
+def spoken(text, conf, language="en", step=300):
+    """One sentence, its words said one after the other. `conf` names the unsure ones."""
+    texts = text.split()
+    words = [Event("voice", "word", i * step, (i + 1) * step - 50, conf.get(t.strip(".,"), 1.0), 20, data={"text": t, "speaker": "V1"}) for i, t in enumerate(texts)]
+    line = {"text": ("" if language == "zh" else " ").join(texts), "speaker": "V1", "language": language}
+    return [Event("voice", "speech", 0, words[-1].end, data=line), *words]
+
+
+def shown(*texts, role="caption", length=1200, y=700):
+    return [Event("text", "text", i * length, (i + 1) * length, data={"text": t, "role": role, "box": [100, y, 300, 40], "height": 40}) for i, t in enumerate(texts)]
+
+
+def told(events):
+    return next(e.data["text"] for e in events if e.kind == "speech"), {e.data["heard"]: e.data["text"] for e in events if "heard" in e.data}
+
+
+def test_a_misheard_name_is_spelled_as_shown():
+    events = spoken("We asked and her sen about it, twice.", {"and": 0.6, "her": 0.5, "sen": 0.7}) + shown("WE ASKED ANDERSEN", "ABOUT IT TWICE")
+    found = captions.correct(events)
+    assert told(found) == ("We asked andersen about it, twice.", {"and her sen": "andersen"})
+    name = next(e for e in found if "heard" in e.data)
+    assert (name.start, name.end, name.data["speaker"]) == (600, 1450, "V1")
+
+
+def test_names_that_sound_the_same_are_spelled_as_shown():
+    events = spoken("The leader Kaya Kallas beat the ACRI Party again.", {"Kallas": 0.7, "ACRI": 0.8}) + shown("The leader Kaja Kallas", "beat the EKRE party again")
+    assert told(captions.correct(events))[1] == {"Kaya": "Kaja", "ACRI": "EKRE"}
+
+
+def test_a_song_in_chinese_takes_the_characters_shown():
+    heard = "四 十 出 头 才 学 戴 冰, 金 刚 头 一 张 就 白。"
+    events = spoken(heard, {"冰": 0.5, "金": 0.2, "张": 0.6, "白。": 0.6}, "zh") + shown("四十出头才学带兵", "靖港头一仗就败", length=2400)
+    line, changed = told(captions.correct(events))
+    assert line == "四十出头才学带兵,靖港头一仗就败。" and len(changed) == 6
+
+
+def test_hindi_keeps_its_vowel_signs():
+    events = spoken("डेंगू काउपचारे, सहायक है।", {"काउपचारे": 0.3}, "hi") + shown("डेंगू का उपचार सहायक है")
+    assert told(captions.correct(events)) == ("डेंगू का उपचार, सहायक है।", {"काउपचारे,": "उपचार,"})
+
+
+def test_a_word_the_caption_confirms_is_no_longer_in_doubt():
+    events = spoken("Now cut to it.", {"cut": 0.3}) + shown("now cut to it")
+    events[2].data["doubt"] = True
+    assert "doubt" not in captions.correct(events)[2].data
+
+
+@pytest.mark.parametrize(
+    "text, conf, language, lines",
+    [
+        ("Most people edit the picture first.", {"edit": 0.6}, "en", ["Casi todos editan", "la imagen primero"]),  # translated
+        ("So we actually had to go home early.", {"actually": 0.6}, "en", ["we had to go", "home"]),  # shortened
+        ("I am going to buy a house now.", {"house": 0.6}, "en", ["I am going to", "buy a flat now"]),  # another word
+        ("It took 15 days to get there.", {"15": 0.6}, "en", ["It took fifty", "days to get there"]),  # a number
+        ("We like the robotics club a lot.", {"robotics": 0.6}, "en", ["We like the", "robo club a lot"]),  # cut short
+        ("这 条 才 发 了 十 分 钟 就 被 删。", {}, "zh", ["这篇刚发了十分钟", "就被撤"]),  # other words of the same length, all heard well
+    ],
+)
+def test_captions_that_say_something_else_change_nothing(text, conf, language, lines):
+    events = spoken(text, conf, language) + shown(*lines)
+    line = events[0].data["text"]
+    assert told(captions.correct(events)) == (line, {})
+
+
+def test_a_title_in_the_place_of_the_captions_is_one_of_them():
+    events = spoken("The clod code team works with cube her netties today.", {"clod": 0.5, "cube": 0.5}, step=400)
+    texts = shown("The Claude Code team", "works with Kubernetes today", length=1800)
+    texts[1].data["role"] = "title"
+    assert told(captions.correct(events + texts))[1] == {"clod": "Claude", "cube her netties": "Kubernetes"}
+    texts[1].data["box"] = [100, 100, 300, 40]
+    assert told(captions.correct(spoken("The clod code team works with cube her netties today.", {"clod": 0.5, "cube": 0.5}, step=400) + texts))[1] == {"clod": "Claude"}

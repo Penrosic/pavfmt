@@ -151,3 +151,8 @@ def test_long_stretches_without_a_voice_are_not_read():
     assert speech.Talk(sound, np.zeros(len(chance))).parts == []
     chance[:] = 0.45  # nothing here is surely a voice
     assert speech.Talk(sound, chance).parts == []
+
+
+def test_a_comma_does_not_make_a_word_doubtful():
+    heard = SimpleNamespace(tokens=[" well", ",", " yes"], timestamps=[0, 0.4, 0.5], end_timestamps=[0.4, 0.4, 0.9], logprobs=[-0.01, -2.0, -0.5])
+    assert [round(w.prob, 2) for w in speech.timed(heard, 0, 1, "en")] == [0.99, 0.61]

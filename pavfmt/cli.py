@@ -133,14 +133,17 @@ def measure(job: Job, video: Path, folder: Path) -> dict:
     say(f"{video.name}: {job.media.duration_ms / 1000:.1f} s, {len(job.media.times)} frames")
     mark, saved, done = f"{tool()} {fingerprint(video)} {job.media.track}", folder / ".work", []
     run(job, ("shots", "speech") if job.media.has_audio else ("shots",), saved, mark, done)
-    from .text import explain  # not before the pictures are being read: it loads a lot
+    from . import captions, finish as shots_made, text  # not before the pictures are being read: text loads a lot
 
-    explain(job)
-    if job.of("shot"):
+    for what, step in (
+        ("Telling moving texts from other things", text.explain),
+        ("Taking misheard words from the captions", captions.run),
+        ("Measuring how the shots were made and how it ends", shots_made.run),
+    ):
         try:
-            import_module(".finish", __package__).run(job)
+            step(job)
         except Exception as problem:  # the rest stands without it
-            job.warnings.append(f"Measuring how the shots were made and how it ends failed: {type(problem).__name__}: {problem}"[:300])
+            job.warnings.append(f"{what} failed: {type(problem).__name__}: {problem}"[:300])
     events = number(job.events)
     if "scan" in vars(job):
         tint(events, job.scan, (job.media.width, job.media.height))

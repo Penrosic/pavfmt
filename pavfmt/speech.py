@@ -202,7 +202,8 @@ def timed(heard, start: float, end: float, language: str) -> Iterator[Word]:
             texts.append(""), spans.append([a, b]), probs.append(0.0)
         texts[-1] += token
         spans[-1][1] = b
-        probs[-1] = min(probs[-1], heard.logprobs[i])
+        if any(c.isalnum() for c in token):  # where a comma goes is another question than which word it was
+            probs[-1] = min(probs[-1], heard.logprobs[i])
     for text, (a, b), p in zip(texts, spans, probs):
         if text.strip():
             yield Word(text.strip(), start + a, start + b, float(np.exp(p)), 20 if placed else 1000, language)

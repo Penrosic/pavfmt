@@ -20,6 +20,8 @@ LEAST = 1000  # ms a shot must last before a still picture can be told from peop
 
 
 def run(job: Job) -> None:
+    if not job.of("shot"):
+        return
     scan, threads = job.scan, cv2.getNumThreads()
     cv2.setNumThreads(1)  # on pictures this small its own threads cost more than they save
     try:
