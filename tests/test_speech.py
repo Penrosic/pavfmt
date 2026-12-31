@@ -180,6 +180,25 @@ def test_two_people_at_once_are_told_apart_from_one_unclear_voice():
     assert voices.together(active) == [(20, 45, 1, 3)]
 
 
+def test_a_turn_that_begins_under_another_voice_is_told_from_its_true_start():
+    said = words(("owners", 0, 0.4, 1), ("of", 0.4, 0.6, 1), ("it?", 0.6, 1.2, 1), ("the", 1.2, 1.3, 1), ("boat", 1.3, 1.8, 1), ("sank.", 1.8, 2.2, 1))
+    for w in said[3:]:
+        w.speaker = 1
+    assert list(speech.entrances([(0.1, 0.5, 1), (0.7, 1.25, 1)], said)) == [(0.1, 1.25, 1, True)]
+    assert list(speech.entrances([(1.4, 1.7, 0)], said)) == [(1.4, 1.7, 0, False)]  # he only throws in a word
+    assert list(speech.entrances([(0.1, 0.5, None)], said)) == [(0.1, 0.5, None, False)]
+
+
+def test_a_new_voice_starts_with_its_sentence():
+    said = words(("the", 0, 0.2, 1), ("line?", 0.2, 0.6, 1), ("The", 0.6, 0.7, 1), ("boat", 0.7, 1.1, 1), ("sank.", 1.1, 1.5, 1), ("Did", 1.5, 1.7, 1), ("it?", 1.7, 1.9, 1))
+    stretch, local, sure = np.zeros(7, int), np.array([0, 0, 0, 1, 1, 1, 0]), np.ones(7)
+    voices.turn_at_stops(said, stretch, local, sure)
+    assert local.tolist() == [0, 0, 1, 1, 1, 0, 0]
+    local = np.array([0, 1, 1, 1, 1, 1, 1])  # no stop beside it: whoever speaks there cut in
+    voices.turn_at_stops(words(*[(t, i, i + 0.9, 1) for i, t in enumerate("we all go home now and then".split())]), stretch, local, sure)
+    assert local.tolist() == [0, 1, 1, 1, 1, 1, 1]
+
+
 def test_the_second_voice_is_named_when_it_has_words_of_its_own(monkeypatch):
     said = words(("we", 0, 0.5, 1), ("agree.", 0.5, 1, 1), ("Yes", 2, 2.5, 1))
     seats = np.zeros(3, int), np.array([0, 0, 1]), np.ones(3)

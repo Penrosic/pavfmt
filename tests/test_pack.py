@@ -788,6 +788,7 @@ WHOLE = [0, 0, 180, 320]
         ("text", {"text": "45 → 36", "role": "ui", "counts": {"from": "45", "to": "36", "per_second": -1.0}}, "“45 → 36”, counts down 1 a second, ui"),
         ("freeze", {}, "picture frozen, as if playback stopped"),
         ("overlap", {"speaker": "V2"}, "V2 talks at the same time"),
+        ("overlap", {"speaker": "V2", "begins": True}, "V2 begins to talk here, under the other voice, so the first words could not be read"),
     ],
 )
 def test_events_in_plain_words(kind, data, says):

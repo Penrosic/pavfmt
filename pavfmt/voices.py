@@ -152,7 +152,23 @@ def local_speakers(sound: np.ndarray, words: list) -> tuple[np.ndarray, np.ndarr
     del turns
     gc.collect()
     a, b, c = zip(*found)
-    return np.array(a), np.array(b), np.array(c), over
+    stretch, local, sure = np.array(a), np.array(b), np.array(c)
+    turn_at_stops(words, stretch, local, sure)
+    return stretch, local, sure, over
+
+
+def turn_at_stops(words: list, stretch: np.ndarray, local: np.ndarray, sure: np.ndarray) -> None:
+    """Moves a change of speaker to the end of the sentence where one lies a word or two away: the model notices a new voice up to a third of a second late."""
+    from .speech import ends
+
+    stops = [i for i in range(1, len(words)) if ends(words[i - 1].text)]
+    for i in (i for i in range(1, len(words)) if stretch[i] == stretch[i - 1] and local[i] != local[i - 1]):
+        for stop in stops:
+            a, b = min(stop, i), max(stop, i)
+            if 0 < b - a <= 2 and words[b - 1].end - words[a].start < 0.4 and len(set(local[a:b])) == 1:
+                near = i if stop < i else i - 1
+                local[a:b], sure[a:b] = local[near], sure[near]
+                break
 
 
 def together(active: np.ndarray) -> list[tuple[int, int, int, int]]:

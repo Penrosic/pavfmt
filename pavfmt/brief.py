@@ -169,7 +169,8 @@ def tell(e: dict, link: str = "", where=box, way=way) -> str:
     elif kind == "pause":
         parts.append("voice pauses")
     elif kind == "overlap":
-        parts.append(f"{d['speaker']} talks at the same time" if d.get("speaker") else "two voices at the same time")
+        does = "begins to talk here, under the other voice, so the first words could not be read" if d.get("begins") else "talks at the same time"
+        parts.append(f"{d['speaker']} {does}" if d.get("speaker") else "two voices at the same time")
     elif kind == "breath":
         parts.append("breath")
     elif kind == "music":

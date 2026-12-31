@@ -84,10 +84,24 @@ def run(job: Job) -> None:
     for a, b in zip(words, words[1:]):
         if PAUSE <= b.start - a.end <= LONGEST_PAUSE:
             job.events.append(event("pause", a.end, b.start, 1, a.err, {}))
-    for a, b, who in over:
-        job.events.append(event("overlap", a, b, 0.8, 50, {"speaker": names[who]} if who in names else {}))
+    for a, b, who, begins in entrances(over, words):
+        job.events.append(event("overlap", a, b, 0.8, 50, ({"speaker": names[who]} if who in names else {}) | ({"begins": True} if begins else {})))
     for a, b, sure in prosody.breaths(sound, words):
         job.events.append(event("breath", a, b, sure, 40, {}))
+
+
+def entrances(over: list[tuple[float, float, int | None]], words: list[Word]) -> Iterator[tuple[float, float, int | None, bool]]:
+    """Talk under another voice, joined over short breaks, and whether a turn begins there, whose first words nobody could read."""
+    joined: list[list] = []
+    for a, b, who in over:
+        if joined and joined[-1][2] == who and a - joined[-1][1] < 0.3:
+            joined[-1][1] = b
+        else:
+            joined.append([a, b, who])
+    for a, b, who in joined:
+        own = [w for w in words if w.speaker == who]
+        silent = not any(a - 1 < w.end and w.start < a + 0.1 for w in own)
+        yield a, b, who, silent and any(a + 0.15 < w.start < b + 0.4 for w in own)
 
 
 def event(kind: str, start: float, end: float, conf: float, err: float, data: dict) -> Event:
