@@ -35,7 +35,7 @@ TURN = 4  # degrees, the smallest turn worth reporting
 
 def _curves() -> list[tuple[str, str, np.ndarray]]:
     p = np.linspace(0, 1, 401)
-    rows = [("linear", "linear", p)]
+    rows = [("linear", "linear", p), ("in-out", "smoothstep", p * p * (3 - 2 * p))]
     for power, name in ((1.6, "sine"), (2, "quad"), (3, "cubic"), (4, "quart"), (6, "expo")):
         rows.append(("in", name, p**power))
         rows.append(("out", name, 1 - (1 - p) ** power))
@@ -833,9 +833,113 @@ def _crisp(s: Stretch, tube: Tube, parts: list[tuple[np.ndarray, float]]) -> boo
     return mask.sum() > LARGE * s.w * s.h and lean > 0.8 and contrast > 25
 
 
+def _panels(image: np.ndarray):
+    """Pairs of long opposite edges. Even partly covered panels have a strip in common."""
+    h, w = image.shape
+    edge = cv2.absdiff(image[:, 3:], image[:, :-3]) > 10
+    bars = cv2.morphologyEx(edge.view(np.uint8), cv2.MORPH_OPEN, np.ones((max(10, h // 16), 1), np.uint8))
+    stats = cv2.connectedComponentsWithStats(bars)[2][1:]
+    lines = sorted((x + 2 + d // 2, y, y + height) for x, y, d, height, _ in stats.tolist() if d < 12)
+    if len(lines) > 50:
+        return  # a grille, page of print or dense texture
+    for i, (x, y, end) in enumerate(lines):
+        paired = []
+        for right, top, bottom in lines[i + 1 :]:
+            a, b = max(y, top), min(end, bottom)
+            if not 0.08 * w < right - x < 0.8 * w or b - a < 0.6 * min(end - y, bottom - top):
+                continue
+            if x < 4 or right + 5 >= w or b - a < h / 14 or any(min(b, hi) - max(a, lo) > 0.25 * (b - a) for lo, hi in paired):
+                continue
+            # Reject pairs that enclose the gap between two panels.
+            middle = image[a:b, x + 3 : right - 3].mean()
+            signs = [middle - image[a:b, col].mean() for col in (x - 4, right + 4)]
+            if min(map(abs, signs)) > 6 and signs[0] * signs[1] > 0:
+                # Adjacent panels can share two aligned sides after they land.
+                line = image[a:b, x + 4 : right - 4].mean(1)
+                joins = np.flatnonzero(abs(np.diff(line)) > 6)
+                edges = [a]
+                for at in joins + a:
+                    if min(at - edges[-1], b - at) > h / 14:
+                        edges.append(int(at))
+                for first, last in zip(edges, [*edges[1:], b]):
+                    yield x, first, right, last
+                paired.append((a, b))
+
+
+def _slide(s: Stretch, frames: np.ndarray, ms: np.ndarray, box: tuple, vertical: bool) -> Event | None:
+    """Follow the visible interior and its edges back from rest, independently of adjacent layers."""
+    x, y, right, end = box
+    pad = (end - y) // 4
+    band = frames[:, y + pad : end - pad]
+    template = band[-1, :, x - 4 : right + 5]
+    # At the screen edge, register the visible side alone.
+    positions = []
+    for image in band:
+        _, score, _, (at, _) = cv2.minMaxLoc(cv2.matchTemplate(image, template, cv2.TM_CCOEFF_NORMED))
+        if score < 0.65:
+            side = template.shape[1] // 3
+            _, score, _, (at, _) = cv2.minMaxLoc(cv2.matchTemplate(image, template[:, :side], cv2.TM_CCOEFF_NORMED))
+            if score < 0.75 or at + template.shape[1] < image.shape[1] - 2:
+                _, score, _, (at, _) = cv2.minMaxLoc(cv2.matchTemplate(image, template[:, -side:], cv2.TM_CCOEFF_NORMED))
+                at -= template.shape[1] - side
+                if score < 0.75 or at > 2:
+                    return None
+        positions.append(at + 4)
+    values = np.array(positions)
+    travel = abs(values[0] - values[-1])
+    if travel < 8 or np.abs(np.diff(values)).sum() > 1.25 * travel:
+        return None
+    first = np.flatnonzero(abs(values - values[0]) > 1)[0] - 1
+    last = np.flatnonzero(abs(values - values[-1]) > 1)[-1] + 1
+    if last - first < 4:
+        return None
+    fit = fit_ease(ms, values[:, None], ms[first], ms[last], ms[0], ms[-1])
+    if fit["rms"] > 1.5 or fit["end"] - fit["start"] < 3 * s.frame_ms:
+        return None
+    def location(x):
+        bounds = [x, y, right - box[0], end - y]
+        return [round(float(bounds[k]) * s.ratio) for k in ((1, 0, 3, 2) if vertical else range(4))]
+
+    return _event("move", fit["start"], fit["end"], 0.9, s.frame_ms, box_from=location(values[0]),
+                  box_to=location(values[-1]), ease=fit["ease"], off=round(fit["rms"] * s.ratio, 1),
+                  curve=fit["alike"], seen=list(map(round, fit["seen"])), peak=round(fit["peak"]))
+
+
+def _layers(s: Stretch, active: np.ndarray) -> list[Event]:
+    """Separate simultaneous rigid slides before connected changes join them into a single object."""
+    busy = (active > FAINT).sum((1, 2)) >= 8
+    busy = ndimage.binary_closing(np.pad(busy, 2), iterations=1)[2:-2]
+    edges = np.flatnonzero(np.diff(np.r_[False, busy, False]))
+    events = []
+    for start, stop in zip(edges[::2], edges[1::2]):
+        if stop - start < 5 or s.ms[stop - 1] - s.ms[start] > LONG_MS:
+            continue
+        a, b = max(0, start - REST), min(len(s), stop + REST)
+        slides = []
+        for vertical in (False, True):
+            frames = s.luma[a:b]
+            if vertical:
+                frames = frames.swapaxes(1, 2)
+            boxes = list(_panels(frames[-1]))
+            if len(boxes) >= 2:
+                for box in boxes:
+                    if move := _slide(s, frames, s.ms[a:b], box, vertical):
+                        slides.append(move)
+        if len(slides) < 2:
+            continue
+        events += slides
+        for move in slides:
+            # Leave other changes at the same moment for the general tracker.
+            one, two = np.array([move.data[k] for k in ("box_from", "box_to")]) / (s.ratio * CELL)
+            x, y = np.maximum(0, np.minimum(one, two)[:2].astype(int) - 2)
+            u, v = np.ceil(np.maximum(one, two)[:2] + one[2:]).astype(int) + 2
+            active[start:stop, y:v, x:u] = 0
+    return events
+
+
 def _things(s: Stretch, active: np.ndarray, sways: bool) -> tuple[list[Event], dict]:
     """Everything that changes inside one shot beside the camera, and a summary of what never settles."""
-    events: list[Event] = []
+    events = _layers(s, active)
     tubes, restless, whole = _tubes(s, active, events)
     living = restless.copy()
     alive = sways or float(np.median((active[1:] > FAINT).mean((1, 2)))) > 0.022

@@ -66,3 +66,26 @@ def test_a_wipe_has_an_edge_that_travels():
     for turn, way in ((across, "right"), (1 - across, "left"), (np.random.default_rng(1).permutation(across), None)):
         inside = np.stack([np.where(turn < k / 12, 200.0, 50.0) for k in range(1, 12)])
         assert shots.Film.sweep(film, inside, np.full(rows * cols, 50.0), np.full(rows * cols, 200.0)) == way
+
+
+def test_dim_flash_and_fade_behind_a_caption(tmp_path):
+    image = view(textured(37)) // 4
+    frames = [image] * 20 + [cv2.add(image, n) for n in (12, 8, 4)] + [image] * 20
+    frames += [(image * (1 - k / 15)).astype(np.uint8) for k in range(1, 16)] + [image * 0] * 10
+    frames = [cv2.putText(frame.copy(), "Caption", (85, 520), 0, 2, 240, 4) for frame in frames]
+    events, _ = found(tmp_path / "dim.mp4", frames)
+    assert [e[1:3] for e in events if e[0] == "flash"] == [(20, 23)]
+    assert [(e[3]["type"], e[2]) for e in events if e[0] == "transition"] == [("fade_out", 57)]
+
+
+def test_dissolve_of_two_moving_shots(tmp_path):
+    a, b = textured(14), textured(15)
+    frames = []
+    for i in range(60):
+        p = np.clip((i - 19) / 18, 0, 1)
+        one, two = view(a, dx=i - 30), view(b, dx=60 - i * 2)
+        frames.append(cv2.addWeighted(one, 1 - p, two, p, 0))
+    events, _ = found(tmp_path / "moving.mp4", frames)
+    joins = [e for e in events if e[0] == "transition"]
+    assert len(joins) == 1 and joins[0][3]["type"] == "dissolve"
+    assert abs(joins[0][2] - 37) <= 1

@@ -127,11 +127,16 @@ class Film:
         while t < self.n - 1:
             before, rise = self.mean[t - 1], self.mean[t] - self.mean[t - 1]
             t += 1
-            if abs(rise) < 20:
+            if abs(rise) < 7:
                 continue
+            if abs(rise) < 20:
+                # A faint flash lifts nearly the whole frame at once.
+                delta = (self.tone[t - 1] - self.tone[t - 2]) * np.sign(rise)
+                if np.mean(delta > abs(rise) * 0.5) < 0.85:
+                    continue
             a = t - 1
             off = (self.mean[a : a + longest + 1] - before) * np.sign(rise)
-            back = np.flatnonzero(off < max(4, 0.08 * off.max()))
+            back = np.flatnonzero(off < max(1.5, 0.08 * off.max()))
             if not len(back) or off[: back[0]].min() < 0:
                 continue
             b = a + int(back[0])
@@ -144,23 +149,25 @@ class Film:
 
     def fades(self, taken: list[tuple]) -> list[tuple]:
         """The picture sinks into one flat colour, or rises out of it."""
+        # Contrast over most of the picture: a title can stay bright throughout.
+        spread = self.in_parts(lambda x: np.ptp(np.percentile(x, (10, 90), axis=(1, 2)), axis=0), self.scan.luma)
         near, found = max(3, round(700 / self.frame_ms)), []
-        around = np.lib.stride_tricks.sliding_window_view(np.pad(self.spread, near), near).max(1)
+        around = np.lib.stride_tricks.sliding_window_view(np.pad(spread, near), near).max(1)
         before, after = around[: self.n], around[near + 1 : near + 1 + self.n]
         before, after = np.where(before == 0, after, before), np.where(after == 0, before, after)
-        for p, q in runs((self.spread < 0.2 * np.minimum(before, after)) | (self.spread < 2)):
+        for p, q in runs((spread < 0.2 * np.minimum(before, after)) | (spread < 2)):
             if any(a <= p < b for a, b, *_ in taken):
                 continue
-            flat = np.flatnonzero(self.spread[p:q] < 1.2 * self.spread[p:q].min() + 0.5) + p
+            flat = np.flatnonzero(spread[p:q] < 1.2 * spread[p:q].min() + 0.5) + p
             for start, way, name in ((int(flat[0]), -1, "fade_out"), (int(flat[-1]), 1, "fade_in")):
                 k = start
-                for ahead in (*range(start + way, self.n if way > 0 else -1, way),):
-                    if self.spread[ahead] > (1 + 0.02 * abs(ahead - k)) * self.spread[k] + 0.1:
+                for ahead in range(start + way, self.n if way > 0 else -1, way):
+                    if spread[ahead] > (1 + 0.02 * abs(ahead - k)) * spread[k] + 0.1:
                         k = ahead
                     elif abs(ahead - k) > 1:
                         break
                 middle = (k + start) // 2
-                if abs(k - start) > 2 and self.unlike(np.array([k]), np.array([middle]))[0] < 0.6:
+                if abs(k - start) > 2 and spread[k] > 6 and self.unlike(np.array([k]), np.array([middle]))[0] < 0.6:
                     found.append((*sorted((k + 1, start) if way < 0 else (start + 1, k)), 0.95, {"type": name}))
         return found
 
@@ -187,7 +194,8 @@ class Film:
             x, y = (np.interp(at, at[~lost], v[~lost]) for v in (x, y))
             travel = np.array([x.sum(), y.sum()])
             side = int(np.abs(travel).argmax())
-            if abs(travel[side]) < 0.8 and (self.carried(a - 1, end) or self.same(a - 1, end)):
+            blurred = self.smear(a, end)[side] > 0.45
+            if abs(travel[side]) < 0.8 and (self.carried(a - 1, end) or not blurred and self.same(a - 1, end)):
                 continue
             way = (("left", "right"), ("up", "down"))[side][int(travel[side] > 0)]
             one_way = abs(travel[side]) > 0.8 * np.abs((x, y)[side]).sum()
@@ -197,7 +205,7 @@ class Film:
                 if any(self.same(a - 1, k) and self.same(k, end) for k in range(a + 1, end, 2)):
                     continue  # one scene all the way: the camera went closer
                 data = {"type": "zoom"}
-            elif abs(travel[side]) > 0.3 and one_way and self.smear(a, end)[side] > 0.5:
+            elif abs(travel[side]) > 0.3 and one_way and blurred:
                 data = {"type": "whip", "direction": way}
             elif 0.6 < abs(travel[side]) < 1.25 and one_way and self.alien[a:b].max() < 0.6:
                 data = {"type": "push", "direction": way}
@@ -215,7 +223,12 @@ class Film:
     def smear(self, a: int, b: int) -> tuple[float, float]:
         """How much detail motion blur takes away across and down between frames a and b, against the frames beside them."""
         frames = self.scan.luma[a - 1 : b + 1].astype(np.float32)
-        lean = np.log((np.abs(np.diff(frames, axis=1)).mean((1, 2)) + 0.1) / (np.abs(np.diff(frames, axis=2)).mean((1, 2)) + 0.1))
+        # Edges of fixed captions remain razor sharp in the middle of a whip.
+        def detail(axis: int) -> np.ndarray:
+            edges = np.abs(np.diff(frames, axis=axis))
+            return np.minimum(edges, 8).mean((1, 2)) + 0.1
+
+        lean = np.log(detail(1) / detail(2))
         usual = (lean[0] + lean[-1]) / 2
         return float(lean.max() - usual), float(usual - lean.min())
 
@@ -323,6 +336,63 @@ class Film:
                         found.append(got)
         return found
 
+    def moving_mix(self, a: int, b: int, low: int, high: int) -> tuple | None:
+        """Follow the two layers independently, then measure the share of each in every frame."""
+        if b - a < 5 or (b - a) * self.frame_ms > 2500:
+            return None
+        if np.max(self.leap[a + 1 : b + 1]) > 0.05 or self.scan.diff[a + 1 : b + 1].min() < 0.2:
+            return None
+        near = min(6, (b - a) // 3)
+        left, right = max(low, a - near), min(high, b + near)
+        frames = self.scan.luma[left : right + 1].astype(np.float32)
+        _, h, w = frames.shape
+        u, v = w // 6, h // 6
+        # Clip the influence of letters and specular highlights on the registration.
+        lo, hi = np.percentile(frames[[0, -1]], (4, 94))
+        if hi - lo < 12:
+            return None
+        np.clip(frames, lo, hi, out=frames)
+        one, two = frames[0], frames[-1]
+        if cv2.matchTemplate(one, two[v:-v, u:-u], cv2.TM_CCOEFF_NORMED).max() > 0.65:
+            return None
+
+        def align(image, target):
+            match = cv2.matchTemplate(image, target, cv2.TM_CCOEFF_NORMED)
+            _, score, _, (x, y) = cv2.minMaxLoc(match)
+            def offset(row, i):
+                if i == 0 or i == len(row) - 1:
+                    return 0
+                l, m, r = row[i - 1 : i + 2]
+                return 0.5 * (r - l) / max(2 * m - l - r, 1e-6)
+
+            centre = (x + offset(match[y], x) + (w - 2 * u - 1) / 2,
+                      y + offset(match[:, x], y) + (h - 2 * v - 1) / 2)
+            return cv2.getRectSubPix(image, (w - 2 * u, h - 2 * v), centre), score
+
+        mask = np.ptp(frames[:, v:-v, u:-u], axis=0) > 5
+        shares, errors, scores = [], [], []
+        for frame in frames:
+            centre = frame[v:-v, u:-u]
+            first, older = align(one, centre)
+            last, newer = align(two, centre)
+            gap = last - first
+            share = np.sum((centre - first) * gap * mask) / max(np.sum(gap**2 * mask), 1)
+            shares.append(share)
+            scores.append(min(older, newer))
+            errors.append(np.abs(centre - first - share * gap).mean() / max(np.abs(gap).mean(), 1))
+        i, j, off = ramp(np.array(shares))
+        if j - i < 4 or off > 0.06 or np.median(errors[i + 1 : j]) > 0.22 or max(scores) < 0.45:
+            return None
+        # The faint layer is hardest to register at the ends. Extrapolate
+        # from the part where both templates have substantial support.
+        middle = np.flatnonzero((np.array(shares) > 0.2) & (np.array(shares) < 0.8))
+        if len(middle) >= 5:
+            slope, intercept = np.polyfit(middle, np.array(shares)[middle], 1)
+            if slope > 0:
+                i = int(np.clip(round(-intercept / slope), 0, len(frames) - 1))
+                j = int(np.clip(round((1 - intercept) / slope), i, len(frames) - 1))
+        return left + i + 1, left + j, 0.9, {"type": "dissolve"}
+
     def mixed(self, a: int, b: int, low: int, high: int) -> tuple | None:
         """The whole change that frames a to b are part of, if the frames inside are mixtures of its two ends."""
         small = self.scan.luma[:, ::2, ::2]
@@ -339,6 +409,8 @@ class Film:
             if (a, b) == before:
                 break
         _, off, a, b = min(tries)
+        if b - a >= 5 and self.scan.diff[a + 1 : b + 1].min() > 0.2 and (moving := self.moving_mix(a, b, low, high)):
+            return moving
         if off > 0.12 or b - a < 3:
             return None
         a, b = self.widen(a, b, low, high)

@@ -93,3 +93,21 @@ def test_footage_that_stops_dead_is_a_freeze(tmp_path):
 def test_a_still_picture_says_nothing(tmp_path):
     job = moved(tmp_path / "a.mp4", [view(textured(4))] * 30)
     assert not job.events
+
+
+def test_overlapping_dim_panels_land_separately(tmp_path):
+    def screen(i):
+        image = np.full((H, W), 8, np.uint8)
+        for k in range(4):
+            y = 40 + 98 * k
+            x = 200 + (1 if k % 2 else -1) * 8 * min(18, max(0, 24 + k - i))
+            cv2.rectangle(image, (x, y), (x + 125, y + 110), 38, -1)
+            cv2.rectangle(image, (x, y), (x + 125, y + 110), 58, 2)
+        return cv2.GaussianBlur(image, (7, 7), 1.5)
+
+    job = moved(tmp_path / "panels.mp4", [screen(i) for i in range(40)])
+    moves = sorted(job.of("move"), key=lambda e: e.data["box_to"][1])
+    assert len(moves) == 4
+    for k, move in enumerate(moves):
+        assert abs(move.end * 0.03 - (24 + k)) <= 1
+        assert move.data["box_to"][:2] == pytest.approx([200, 40 + k * 98], abs=8)
