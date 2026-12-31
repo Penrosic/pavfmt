@@ -127,9 +127,8 @@ def right(check: dict, said: str) -> bool:
         return bool(found) and abs(float(found.group()) - check["value"]) <= check["tol"] + 1e-9
     if check["type"] == "choice":
         return said.strip("().\"' ")[:1] == check["value"].lower()
-    return all(re.search(p, said) for p in map(str.lower, check.get("must", []))) and not any(
-        re.search(p, said) for p in map(str.lower, check.get("never", []))
-    )
+    found = lambda pattern: re.search(pattern, said, re.I)
+    return all(map(found, check.get("must", []))) and not any(map(found, check.get("never", [])))
 
 
 def ask(command: str, model: str, effort: str, how: str, prompt: str, box: Path) -> dict:
