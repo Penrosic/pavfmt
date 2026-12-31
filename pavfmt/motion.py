@@ -5,17 +5,17 @@ Pictures are compared at a short side of 270 px. Every number that leaves this m
 
 from __future__ import annotations
 
+from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 
 import cv2
 import numpy as np
 from scipy import ndimage
-from scipy.signal import savgol_filter
 
 from .core import Event, Job
 
-WORKERS = 3
+WORKERS = 3  # for whole pictures only: on small patches threads spend more time waiting for each other than working
 CELL = 6  # px here: change is judged per cell
 FAINT, CLEAR = 3.5, 7.0  # levels: a change must reach CLEAR somewhere, and is followed while it stays over FAINT
 GAP_MS = 90  # pauses shorter than this do not split one movement
@@ -207,6 +207,7 @@ class Tube:
     cells: np.ndarray
     peak: float
     calm: float = 0.0  # change per frame in its place just before or just after, whichever is stiller
+    busy: np.ndarray | None = None  # per frame of the shot, whether anything in its place changed
 
 
 def _activity(s: Stretch) -> np.ndarray:
@@ -235,6 +236,27 @@ def _tubes(s: Stretch, active: np.ndarray) -> tuple[list[Tube], np.ndarray, np.n
     labels, _ = ndimage.label(grown, np.ones((3, 3, 3), bool))
     labels *= low
     tubes = []
+    for tube, k in _cut_out(s, active, labels):
+        if tube.cells.mean() > 0.6 or s.ms[tube.last] - s.ms[tube.first] > LONG_MS:
+            # Many things in a row grew together. Busy and quiet stretches are taken apart and looked at on their own.
+            mine = labels == k
+            count = mine.sum((1, 2))
+            busy = count > max(8, 0.1 * count.max())
+            for stretch in (busy, ~busy):
+                pieces, _ = ndimage.label(ndimage.binary_dilation(mine & stretch[:, None, None], np.ones((1, 3, 3), bool)), np.ones((3, 3, 3), bool))
+                tubes += [piece for piece, _ in _cut_out(s, active, pieces * mine)]
+        else:
+            tubes.append(tube)
+    tubes = _chained(s, tubes)
+    for tube in tubes:
+        sides = [active[max(tube.first - 5, 1) : tube.first - 1], active[tube.last + 2 : tube.last + 6]]
+        tube.busy = active[:, tube.cells].max(1) > FAINT / 2
+        tube.calm = min((float(np.median(x.mean(0)[tube.cells])) for x in sides if len(x)), default=0.0)
+    return tubes, restless, whole
+
+
+def _cut_out(s: Stretch, active: np.ndarray, labels: np.ndarray) -> Iterator[tuple[Tube, int]]:
+    """The labelled patches that change clearly enough, each with its label."""
     for k, place in enumerate(ndimage.find_objects(labels), 1):
         if place is None:
             continue
@@ -247,12 +269,7 @@ def _tubes(s: Stretch, active: np.ndarray) -> tuple[list[Tube], np.ndarray, np.n
         cells = np.zeros(active.shape[1:], bool)
         cells[y, x] = mine.any(0)
         box = (max(0, (x.start - 2) * CELL), max(0, (y.start - 2) * CELL), min(s.w, (x.stop + 3) * CELL), min(s.h, (y.stop + 3) * CELL))
-        tubes.append(Tube(int(times[0]), int(times[-1]), box, cells, peak))
-    tubes = _chained(s, tubes)
-    for tube in tubes:
-        sides = [active[max(tube.first - 5, 1) : tube.first - 1], active[tube.last + 2 : tube.last + 6]]
-        tube.calm = min((float(np.median(x.mean(0)[tube.cells])) for x in sides if len(x)), default=0.0)
-    return tubes, restless, whole
+        yield Tube(int(times[0]), int(times[-1]), box, cells, peak), k
 
 
 def _chained(s: Stretch, tubes: list[Tube]) -> list[Tube]:
@@ -423,9 +440,12 @@ def _follow(s: Stretch, tube: Tube, thing: Thing, frames: range, alone: bool = F
     room = small(_room(s, tube)[crop]) > 0
     pose, speed, lost = np.array([*centre, 0, 0, 1.0]), np.zeros(5), 0
     used, poses, fits = [], [], []
-    stride = 1 + (tube.last - tube.first) // SAMPLES
+    stride = max(1 + (tube.last - tube.first) // SAMPLES, round(25 / s.frame_ms) if tube.last - tube.first > 16 else 1)
     for i in frames:
         if tube.first + 3 < i < tube.last - 3 and (i - tube.first) % stride:
+            continue
+        if used and not tube.busy[max(i, used[-1])] and abs(i - used[-1]) == 1 and s.moved(used[-1], i) < 0.05:
+            used, poses, fits = [*used, i], [*poses, pose], [*fits, fits[-1]]
             continue
         image, plate = small(s.luma[i][crop]), small(s.carried(thing.clean, thing.at, i)[crop])
         gap = np.abs(cv2.blur(image - plate, (3, 3)))
@@ -441,7 +461,7 @@ def _follow(s: Stretch, tube: Tube, thing: Thing, frames: range, alone: bool = F
         rated = [_rate(*look, bare, ahead * unit - half)]
         if rated[0][0] > -0.8 * nearby:
             rated += [_rate(*look, bare, start * unit - half) for start in (pose, _outline(gap, size, pose), _outline(near, size, pose)) if start is not None]
-        if min(rated, key=lambda r: r[0])[0] > -0.6 * nearby:
+        if min(rated, key=lambda r: r[0])[0] > -0.6 * nearby and (not fits or fits[-1] > 0.5):
             rated += [_rate(*look, bare, (pose + (0, 0, grow, turn, 0)) * unit - half) for grow, turn in WIDER]
         rated.sort(key=lambda r: r[0])
         if coarse > 1:
@@ -473,6 +493,8 @@ def _follow(s: Stretch, tube: Tube, thing: Thing, frames: range, alone: bool = F
         moving = [f for i, f in zip(used, fits) if tube.first <= i <= tube.last]
         if len(fits) % 4 == 0 and (np.mean(fits) < 0.5 or len(moving) > 3 and np.mean(moving) < 0.5):
             return None
+        if len(fits) > 4 and max(fits[-3:]) < 0.1:
+            break
         speed = np.array([*(found - pose)[:4], 0]) if len(poses) > 1 else speed
         pose = found
     there = np.flatnonzero(np.array(fits) > 0.3)
@@ -576,12 +598,11 @@ def _best_track(s: Stretch, tube: Tube, parts: list[tuple[np.ndarray, float]], a
         new = Thing(after, came if came.any() else changed, _without(s, after, before, left & ~came)), ahead[::-1]
         old_mask, old_came = (s.carried(m.astype(np.uint8), after, before) > 0 for m in (left if left.any() else changed, came & ~left))
         old = Thing(before, old_mask, _without(s, before, after, old_came)), ahead
-        tries = [new, old] if sum(o * p.sum() for p, o in parts) >= 0 else [old, new]
+        lean = sum(o * p.sum() for p, o in parts) / changed.sum()
+        tries = [new, old] if lean >= 0 else [old, new]
     best = None
     for thing, frames in tries:
         track = _follow(s, tube, thing, frames, alone)
-        if track and track.before and track.after and len(parts) == 1 and track.worth > 0.3:
-            track = _sharper(s, tube, track, changed, frames)
         if track and (best is None or _merit(track) > _merit(best)):
             best = track
         if best and best.worth > 0.97:
@@ -600,16 +621,6 @@ def _best_track(s: Stretch, tube: Tube, parts: list[tuple[np.ndarray, float]], a
 def _merit(track: Track) -> float:
     """Something that is there before and after is the better story than one thing fading while another comes."""
     return track.worth + 0.1 * (track.before and track.after)
-
-
-def _sharper(s: Stretch, tube: Tube, track: Track, changed: np.ndarray, frames: range) -> Track:
-    """The old and the new place overlap. Now that both are known, cut the thing out properly and follow it again."""
-    at, there = track.thing.at, track.carry(-1 if frames.step > 0 else 0)
-    mask = changed.astype(np.uint8)
-    own = (mask & _shift(mask, np.linalg.inv(there))) > 0
-    gone = (_shift(own.astype(np.uint8), there) > 0) & ~own
-    again = _follow(s, tube, Thing(at, own, _without(s, at, frames[-1], gone)), frames)
-    return again if again and again.worth > track.worth else track
 
 
 def _guest(s: Stretch, tube: Tube) -> Thing | None:
@@ -658,7 +669,7 @@ def _describe(s: Stretch, tube: Tube, track: Track, alive: bool = False) -> list
     solid = track.pose[:, 4] > 0.25
     if solid.sum() < 2:
         return []
-    pose, reach = _steadier(s, track), float(np.sqrt(track.size.prod()))
+    pose, reach = track.pose, float(np.sqrt(track.size.prod()))
     turned = abs(np.median(pose[solid][-3:, 3]) - np.median(pose[solid][:3, 3])) > np.radians(TURN)
     shape = np.column_stack([pose[:, :2], np.exp(pose[:, 2]) * reach / 2, pose[:, 3] * reach / 2])
     first, last = s.ms[max(tube.first - 1, 0)], s.ms[tube.last]
@@ -692,6 +703,9 @@ def _describe(s: Stretch, tube: Tube, track: Track, alive: bool = False) -> list
     fit["start"] = max(fit["start"], s.ms[0])
     if leaves:  # still on its way when it is last seen
         fit["end"] = s.ms[min(track.frames[-1] + 1, len(s) - 1)]
+    close = s.ms[-1] + s.frame_ms
+    cut_off = fit["end"] > close + s.frame_ms / 2  # the shot ends before the move does
+    fit["end"] = min(fit["end"], close)
     boxes = [_box(fit[side][:2], track.size * k, s.ratio) for side, k in zip(("from", "to"), scale)]
     for box in boxes:  # beyond the picture's edge a place is only a guess, so stop it there
         box[0], box[1] = (min(max(at, -size), round(full * s.ratio)) for at, size, full in zip(box[:2], box[2:], (s.w, s.h)))
@@ -706,6 +720,8 @@ def _describe(s: Stretch, tube: Tube, track: Track, alive: bool = False) -> list
             data["rotate"] = round(turn)
         if fit["overshoot"] and between > 3:
             data["overshoot"] = round(100 * fit["overshoot"], 1)
+        if cut_off:
+            data["cut_off"] = True
         if fit["ease"] != "linear":
             data["peak"] = round(fit["peak"])
         data |= {"curve": fit["alike"], "seen": [round(v) for v in fit["seen"]], "off": round(fit["rms"] * s.ratio, 1)}
@@ -729,22 +745,6 @@ def _inside(s: Stretch, track: Track, j: int) -> bool:
     """The picture's edge does not cut into the thing in row j."""
     half = track.size * np.exp(track.pose[j, 2]) / 2
     return bool((track.pose[j, :2] - half > 1).all() and (track.pose[j, :2] + half < (s.w - 2, s.h - 2)).all())
-
-
-def _steadier(s: Stretch, track: Track) -> np.ndarray:
-    """Poses on the screen, or on the scene when the thing belongs to it: whichever it rests in."""
-    i, reference = track.frames, track.frames[-1]
-    if s.moved(i[0], i[-1]) < 1:
-        return track.pose
-    onto = [s.carry(k, reference) for k in i]
-    scene = track.pose.copy()
-    for row, m in zip(scene, onto):
-        row[:2] = (m @ [*row[:2], 1])[:2]
-        row[2] += np.log(np.hypot(m[0, 0], m[1, 0]))
-        row[3] += np.arctan2(m[1, 0], m[0, 0])
-    ends = np.r_[0:3, len(i) - 3 : len(i)] if len(i) > 6 else np.arange(len(i))
-    drift = [np.abs(np.diff(p[ends[:3], :2], axis=0)).sum() + np.abs(np.diff(p[ends[3:], :2], axis=0)).sum() for p in (track.pose, scene)]
-    return scene if drift[1] < drift[0] else track.pose
 
 
 def _instant(s: Stretch, tube: Tube, parts: list[tuple[np.ndarray, float]], known: list[Thing]) -> list[Event]:
@@ -776,32 +776,34 @@ def _instant(s: Stretch, tube: Tube, parts: list[tuple[np.ndarray, float]], know
 
 def _crisp(s: Stretch, tube: Tube, parts: list[tuple[np.ndarray, float]]) -> bool:
     """In living footage only something large, hard-edged and quick counts as drawn. Parts of a person never do."""
-    area = sum(p.sum() for p, _ in parts)
-    lean = abs(sum(o * p.sum() for p, o in parts)) / max(area, 1)
-    return s.ms[tube.last] - s.ms[tube.first] < 1300 and tube.peak > 40 and area > LARGE * s.w * s.h and lean > 0.8
+    if not parts or s.ms[tube.last] - s.ms[tube.first] > 1300:
+        return False
+    mask = np.any([p for p, _ in parts], 0)
+    lean = abs(sum(o * p.sum() for p, o in parts)) / mask.sum()
+    contrast = cv2.absdiff(s.luma[tube.last], s.plate(max(tube.first - 1, 0), tube.last))[mask].mean()
+    return mask.sum() > LARGE * s.w * s.h and lean > 0.8 and contrast > 25
 
 
 def _things(s: Stretch, active: np.ndarray, sways: bool) -> tuple[list[Event], dict]:
     """Everything that changes inside one shot beside the camera, and a summary of what never settles."""
     tubes, restless, whole = _tubes(s, active)
     events, living = [], restless.copy()
-    alive = sways or float(np.median((active[1:] > FAINT).mean((1, 2)))) > 0.01
-    drawn = [t for t in tubes if s.ms[t.last] - s.ms[t.first] <= LONG_MS and restless[t.cells].mean() <= 0.6 and (t.calm < STILL or t.peak > 90) and t.cells.mean() < 0.6]
+    alive = sways or float(np.median((active[1:] > FAINT).mean((1, 2)))) > 0.022
+    fit = [t for t in tubes if s.ms[t.last] - s.ms[t.first] <= LONG_MS and restless[t.cells].mean() <= 0.6 and (t.calm < STILL or t.peak > 90) and t.cells.mean() < 0.6]
     most = 6 + round(3 * (s.ms[-1] - s.ms[0]) / 1000)
-    worthy = {id(t) for t in sorted(drawn, key=lambda t: -t.peak * np.sqrt(t.cells.sum()) / (1 + t.calm))[:most]}
+    worthy = {id(t) for t in sorted(fit, key=lambda t: -t.peak * np.sqrt(t.cells.sum()) / (1 + t.calm))[:most]}
 
     def one(tube: Tube, known: list[Thing]) -> bool:
         """Turn one tube into events. False when it is living movement that no single thing explains."""
         if id(tube) not in worthy:
             return False
         parts = _parts(s, tube, max(tube.first - 1, 0), tube.last)
-        if alive and not _crisp(s, tube, parts):
-            return False
+        drawn = not alive or _crisp(s, tube, parts)
         if tube.last == tube.first:
-            events.extend(_instant(s, tube, parts, known))
-            return True
-        good, parts = _recall(s, tube, parts, known)
-        if parts or not good:
+            events.extend(_instant(s, tube, parts, known) if drawn else [])
+            return drawn
+        good, parts = _recall(s, tube, parts, known)  # what is known to be drawn may move over living footage too
+        if drawn and (parts or not good):
             tracks = [_best_track(s, tube, parts)]
             if 1 < len(parts) < 5 and tube.calm < STILL and not alive and not (tracks[0] and tracks[0].worth > 0.6):
                 tracks = [_best_track(s, tube, [part], alone=False) for part in parts]
@@ -813,17 +815,13 @@ def _things(s: Stretch, active: np.ndarray, sways: bool) -> tuple[list[Event], d
                 known.append(_landed(s, track))
         return bool(good)
 
-    def together(group: list[Tube]) -> None:
-        """Tubes that share a place, in order, so that what came in is known when it moves on."""
-        known: list[Thing] = []
+    for group in _groups(tubes):
+        known: list[Thing] = []  # what came in is known when it moves on
         for tube in group:
             if not one(tube, known):
                 living[tube.cells] = True
-
-    with ThreadPoolExecutor(WORKERS) as pool:
-        list(pool.map(together, _groups(tubes)))
     events += _light(s, whole)
-    return _merged(events, s.frame_ms), {"living": round(float(living.mean()), 2)}
+    return events, {"living": round(float(living.mean()), 2)}
 
 
 def _light(s: Stretch, whole: np.ndarray) -> list[Event]:
@@ -838,34 +836,8 @@ def _light(s: Stretch, whole: np.ndarray) -> list[Event]:
     return out
 
 
-def _merged(events: list[Event], frame_ms: float) -> list[Event]:
-    """Pieces that start, travel and stop together are one thing."""
-    out: list[Event] = []
-    for e in sorted(events, key=lambda e: e.start):
-        twin = next((o for o in out if o.kind == e.kind == "move" and _together(o, e, frame_ms)), None)
-        if twin is None:
-            out.append(e)
-            continue
-        for side in ("box_from", "box_to"):
-            (x, y, w, h), (x1, y1, w1, h1) = twin.data[side], e.data[side]
-            left, top = min(x, x1), min(y, y1)
-            twin.data[side] = [left, top, max(x + w, x1 + w1) - left, max(y + h, y1 + h1) - top]
-    return out
-
-
-def _together(a: Event, b: Event, frame_ms: float) -> bool:
-    if abs(a.start - b.start) > 1.5 * frame_ms or abs(a.end - b.end) > 2.5 * frame_ms or "rotate" in a.data or "rotate" in b.data:
-        return False
-    if abs(a.data.get("scale", 1) - b.data.get("scale", 1)) > 0.05:
-        return False
-    (x, y, w, h), (x1, y1, w1, h1) = a.data["box_to"], b.data["box_to"]
-    if max(x1 - x - w, x - x1 - w1, y1 - y - h, y - y1 - h1) > 0.5 * min(w, h, w1, h1):
-        return False
-    one, two = (np.subtract(e.data["box_to"], e.data["box_from"])[:2] for e in (a, b))
-    return float(np.hypot(*(one - two))) < 0.12 * float(np.hypot(*one))
-
-
 def _groups(tubes: list[Tube]) -> list[list[Tube]]:
+    """Tubes that share a place, in order of time."""
     groups: list[tuple[np.ndarray, list[Tube]]] = []
     for tube in sorted(tubes, key=lambda t: t.first):
         touching = [g for g in groups if (g[0] & tube.cells).any()]
@@ -897,8 +869,15 @@ def _turns(line: np.ndarray, slack: float) -> list[int]:
 
 
 def _smooth(line: np.ndarray, frames: int) -> np.ndarray:
+    """Each value read off the parabola that fits its window best, and at the two ends off the outermost window's."""
     frames = min(frames | 1, len(line) - (len(line) + 1) % 2)
-    return savgol_filter(line, frames, 2) if frames > 3 else line
+    if frames < 4:
+        return line
+    half = frames // 2
+    powers = np.vander(np.arange(-half, half + 1), 3)
+    weights = powers @ np.linalg.pinv(powers)
+    windows = np.lib.stride_tricks.sliding_window_view(line, frames)
+    return np.concatenate([weights[:half] @ windows[0], windows @ weights[half], weights[half + 1 :] @ windows[-1]])
 
 
 def _strokes(line: np.ndarray, ms: np.ndarray, slack: float, least: float, a: int, b: int) -> list[tuple[int, int]]:
@@ -1136,9 +1115,12 @@ def _stretch(job: Job, a: float, b: float) -> tuple[list[Event], dict]:
 
 
 def run(job: Job) -> None:
-    spans = _spans(job)
-    with ThreadPoolExecutor(WORKERS) as pool:
-        found = list(pool.map(lambda span: _stretch(job, *span[1:]), spans))
+    spans, threads = _spans(job), cv2.getNumThreads()
+    cv2.setNumThreads(1)  # on pictures this small its own threads cost three times what they save
+    try:
+        found = [_stretch(job, a, b) for _, a, b in spans]
+    finally:
+        cv2.setNumThreads(threads)
     for (shot, *_), (events, about) in zip(spans, found):
         job.events += events
         if shot:

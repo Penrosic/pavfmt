@@ -26,7 +26,7 @@ Boxes are `[x, y, w, h]` in source pixels. Levels are dB. Pan runs from -1 (left
 | picture | `appear`, `vanish`, `change` | `box`, `style`, `what` |
 | picture | `freeze` | nothing at all changes |
 | picture | `speed` | `from`, `to` playback speed |
-| text | `text` | `text`, `box`, `height` (letter height in px), `colour`, `highlight` (colour of the newest or active word, when it has its own), `role`: caption, title, ui, label, mark. `enter`, `exit`, `words`: `[{text, start, end}]` when they arrive one by one |
+| text | `text` | `text`, `box`, `height` (letter height in px), `colour`, `highlight` (colour of the newest or active word, when it has its own), `role`: caption, title, ui, label, mark, scene. `scene` is print that was filmed, such as a sign or a package; level print in front of a still camera can still be called title or label. `enter`, `exit`, `words`: `[{text, start, end}]` when they arrive one by one |
 | voice | `speech` | one sentence: `text`, `speaker`, `wpm`, `tone` |
 | voice | `word` | `text`, `speaker`, `pitch` (semitones from that speaker's norm), `level` (dB from norm), `stretch` (times norm), `stressed`, `filler`, `sung`, `doubt` (may not have been said) |
 | voice | `pause`, `breath` | |

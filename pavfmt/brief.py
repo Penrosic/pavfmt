@@ -316,7 +316,7 @@ class Brief:
             counts.append(many(len(self.of("flash")), "flash", "flashes"))
         if "text" in has:
             scene = sum(e["data"].get("role") == "scene" for e in self.of("text"))
-            counts.append(many(len(self.of("text")) - scene, "added text", "added texts") + (f" and {scene} in the scene" if scene else ""))
+            counts.append(many(len(self.of("text")), "text on screen", "texts on screen") + (f", {scene} of them in the scene" if scene else ""))
         if not s["sound"]:
             counts.append("no sound track")
         if "speech" in has and s["sound"]:
@@ -821,7 +821,7 @@ def split(timeline: dict) -> list[list[float]]:
             near = [s["start"] for s in shots if abs(s["start"] - goal) < length / count / 3 and s["start"] > edges[-1]]
             edges.append(min(near, key=lambda ms: abs(ms - goal) + 60_000 * any(a < ms < b for a, b in talk), default=goal))
         parts = [list(p) for p in zip(edges, [*edges[1:], length])]
-        if size < 30_000 or all(len(_write(timeline, [], FULL, n, parts)) <= LIMIT for n in range(len(parts))):
+        if size < 30_000 or all(len(_write(timeline, [], FULL, n, parts, room=4000)) <= LIMIT for n in range(len(parts))):
             return parts
         size /= 1.5
 

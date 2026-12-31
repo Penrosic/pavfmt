@@ -17,14 +17,14 @@ def line(words: str, box, frame=0, conf=0.99, colour=(255, 255, 255), height=60)
 def test_reads_once_per_still_stretch_and_catches_short_ones():
     changes = np.zeros(200, int)
     changes[[50, 53, 120]] = 9
-    reads = reading_frames(changes, 15)
+    reads = reading_frames(changes, 1000 / 30)
     assert any(50 <= r < 53 for r in reads)
     assert any(0 <= r < 50 for r in reads) and any(120 <= r for r in reads)
     assert len(reads) < 12
 
 
 def test_reads_now_and_then_when_nothing_holds_still():
-    reads = reading_frames(np.full(300, 9), 15)
+    reads = reading_frames(np.full(300, 9), 1000 / 30)
     assert 15 <= len(reads) <= 21
 
 
@@ -126,3 +126,18 @@ def test_a_word_placed_past_the_ink_does_not_break_the_glow():
     glow = text.Glow(Track([one], after=9), one, 2)
     glow.look(0, np.zeros((200, 200), np.uint8))
     assert len(glow.levels[0]) == 2
+
+
+def test_text_that_stands_askew_or_goes_with_the_camera_was_filmed():
+    class Steps:
+        media = type("M", (), {"width": 1000, "height": 1000})
+        scan = type("S", (), {"step": np.array([[2.0, 0, 0, 0]] * 31)})
+
+    def seen(x, frame, tilt=0.0):
+        one = line("EXIT", (x, 100, x + 200, 160), frame)
+        one.found, one.tilt = one.box, tilt
+        return one
+
+    assert text._filmed(Steps, Track([seen(100, 0), seen(160, 30)]), [])
+    assert not text._filmed(Steps, Track([seen(100, 0), seen(100, 30)]), [])
+    assert text._filmed(Steps, Track([seen(100, 0, 12.0)]), [])

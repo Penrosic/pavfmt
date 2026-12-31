@@ -44,3 +44,9 @@ def test_each_cut_takes_the_nearest_change_of_voice():
     lines = [Event("voice", "speech", a, b, data={"speaker": who}, id=f"v{i}") for i, (a, b, who) in enumerate(talk)]
     _, sync = join([*lines, cut(4290, "c1"), cut(6080, "c2"), cut(8080, "c3")], 18000, 41.7)
     assert [(r["cut"], r.get("offset")) for r in sync["voice_at_cuts"]] == [("c1", -630), ("c2", 160), ("c3", None)]
+
+
+def test_a_sound_is_never_tied_to_print_in_the_filmed_scene():
+    sign = Event("text", "text", 1000, 3000, data={"text": "CRAZY", "role": "scene"}, id="t1")
+    links, sync = join([sign, effect(1020, "pop", "s1")], 5000, 33.3)
+    assert links == [] and sync["unpaired_sounds"] == ["s1"]

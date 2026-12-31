@@ -38,7 +38,8 @@ def anchors(events: list[Event]) -> list[tuple[float, str, Event]]:
         if e.kind in ("cut", "flash", "appear", "change"):
             found.append((e.start, e.kind, e))
         elif e.kind == "text":
-            found.append((e.start, "appear", e))
+            if e.data.get("role") != "scene":  # filmed print does not arrive, the camera finds it
+                found.append((e.start, "appear", e))
         elif e.kind == "transition":
             found.append(((e.start + e.end) / 2, "transition", e))
         elif e.kind == "camera" and e.end - e.start < 1000 and e.data.get("move", "").startswith("zoom"):

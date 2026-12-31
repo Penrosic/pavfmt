@@ -132,7 +132,7 @@ def test_print_on_things_is_told_apart_from_added_text():
     texts = [event("text", 1100, 2000, "text", id="text1", text="ALMOND", role="scene", box=[9, 9, 9, 9])]
     texts += [event("text", 1200, 1900, "text", id="text2", text="Step 2", role="title")]
     text = brief.render(timeline(SHOTS + texts), [])
-    assert "1 added text and 1 in the scene" in text
+    assert "2 texts on screen, 1 of them in the scene" in text
     assert "text: 1.20-1.90 “Step 2”, title · in the scene: “ALMOND” 1.10-2.00" in text
 
 

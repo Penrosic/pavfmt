@@ -71,7 +71,7 @@ The first part is a shot, an item from **To settle**, or a time. The second is t
 
 ## Long videos
 
-Over 10 minutes the brief is an overview: every title, name and sentence with its time, by part. For one question, find the moment there, then open only `PACK/parts/03.md`, or run `pavfmt at PACK A-B` for a short stretch. Its pictures are listed in that part.
+Over 10 minutes the brief is an overview: every title, name and sentence with its time, by part. For one question, find the moment there, then run `pavfmt at PACK A-B` for a stretch of up to half a minute, or open only its `PACK/parts/03.md`. Its pictures are listed in that part.
 
 To cover all of it, give each part to a helper: "Read PACK/parts/03.md, open the sheets it lists, settle its list, save with `pavfmt note`, answer in 10 lines." Then read the overview again: it holds what they found.
 
