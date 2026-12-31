@@ -243,3 +243,11 @@ def test_long_talk_without_stops_is_cut_at_its_pauses():
     said[16].text = "well,"
     assert [len(s) for s in speech.sentences(said)] == [17, 13]
     assert [len(s) for s in speech.sentences(said[:20])] == [20]
+
+
+def test_a_short_word_inside_a_sentence_stays_with_its_speaker():
+    said = words(("painter", 0, 0.6, 1), ("was", 0.7, 0.85, 1), ("somewhere", 1.3, 1.8, 1), ("yeah", 1.9, 2.1, 1), ("new.", 2.2, 2.5, 1), ("Who", 2.6, 2.8, 1), ("Me", 2.9, 3.2, 1))
+    for w, who in zip(said, (0, 1, 0, 1, 0, 1, 0)):
+        w.speaker = who
+    voices.take_back(said)
+    assert [w.speaker for w in said] == [0, 0, 0, 1, 0, 1, 0]

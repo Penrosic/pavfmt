@@ -173,13 +173,14 @@ def measure(job: Job, video: Path, folder: Path) -> dict:
             if beside in names and not (saved / f"{name}.json").is_file():
                 early.submit(lambda name=name: job.once(import_module(f".{name}", __package__).ahead))  # what fails here fails again in its stage, which says so
         run(job, names, saved, mark, done)
-    from . import captions, finish as shots_made, text  # not before the pictures are being read: text loads a lot
+    from . import captions, finish as shots_made, names as called, text  # not before the pictures are being read: text loads a lot
 
     for what, step in (
         ("Telling moving texts from other things", text.explain),
         ("Telling captions by what is being said", text.voiced),
         ("Taking misheard words from the captions", captions.run),
         ("Measuring how the shots were made and how it ends", shots_made.run),
+        ("Telling who is who", called.run),
     ):
         try:
             step(job)

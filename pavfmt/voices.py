@@ -14,6 +14,8 @@ RATE = 16000
 TURNS = ("onnx-community/Nemotron-3-Diarization-ONNX", "353b6f8ad2cac3580e982d7fbdf0a010786b0406")
 PRINT = ("onnx-community/wespeaker-voxceleb-resnet34-LM", "6a61a1833ff2583aabeba044f5c8221f00b67ceb")
 
+REPLIES = {"yeah", "yep", "yes", "no", "right", "ok", "okay", "sure", "exactly", "wow", "true", "really", "ja", "sí", "oui"}
+
 
 def power(sound: np.ndarray, window: np.ndarray, size: int, hop: int) -> np.ndarray:
     """Power spectrum of every window, first window at sample 0."""
@@ -92,6 +94,7 @@ def assign(sound: np.ndarray, words: list) -> list[tuple[float, float, int | Non
     for piece, who in zip(pieces, group(likeness)):
         for i in piece:
             words[i].speaker = int(who)
+    take_back(words)
     del print_of
     gc.collect()
     found = []
@@ -100,6 +103,16 @@ def assign(sound: np.ndarray, words: list) -> list[tuple[float, float, int | Non
         if not first & second:
             found.append((start, end, min(second, default=None)))
     return found
+
+
+def take_back(words: list) -> None:
+    """A short word in the middle of somebody's sentence is his own, however it was heard, unless it is one that listeners throw in."""
+    from .speech import FILLERS, ends, plain
+
+    for before, w, after in zip(words, words[1:], words[2:]):
+        lone = before.speaker == after.speaker != w.speaker and w.end - w.start < 0.5 and after.start - before.end < 2
+        if lone and not ends(before.text) and not ends(w.text) and plain(w.text) not in FILLERS | REPLIES:
+            w.speaker = before.speaker
 
 
 def one_voice(words: list, stretch: np.ndarray, local: np.ndarray, sure: np.ndarray) -> list[list[int]]:
