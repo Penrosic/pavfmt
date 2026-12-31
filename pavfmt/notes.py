@@ -51,7 +51,7 @@ def at(pack: Pack, given: str, heard: bool = False) -> str:
     late = given.isdigit() and int(given) * 1000 >= length  # "2026" is a word here
     if late or not is_time(given):
         advice = f"And the video is only {clock(length)} s long." if late else "Try one word of it: names are often misheard."
-        return find(pack.timeline, pack.findings, given) or f"“{given}” is not said or shown as measured. {advice}"
+        return find(pack.timeline, pack.findings, given) or f"“{given}” is not said, shown or heard as measured. {advice}"
     text = around(pack.timeline, *inside(pack, *when(given)), heard)
     if len(text) > LIMIT:
         text = text[:LIMIT].rsplit("\n", 1)[0] + "\nMore than fits. Ask for a shorter stretch."

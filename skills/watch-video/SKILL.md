@@ -28,7 +28,7 @@ First name for yourself what is still open: print too small to read on a sheet, 
 
 Then ask for all of it in one command, as small as it can be, open those pictures in one step, and answer. A crop costs about 300 tokens. A full frame, up to six frames on one sheet, or a stretch cost about 3,000. A second round is only for what the first one left unreadable.
 
-    pavfmt at PACK 6.75 14-16 "some words"           all that was measured at a time, in a stretch, and wherever words are said or shown
+    pavfmt at PACK 6.75 14-16 "some words"           all that was measured at a time, in a stretch, and wherever words are said or shown or a sound such as a bell is heard
     pavfmt look PACK 6.75 14.2 "some words"          those frames, and the one while the words are said or shown
     pavfmt look PACK 6.4-7.1 14.0-14.3 --every       every frame of these stretches
     pavfmt look PACK 6.4-9.1 --fps 10                ten a second

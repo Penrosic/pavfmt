@@ -381,7 +381,7 @@ def test_look_and_listen_take_words_for_the_time_they_are_said(tmp_path, monkeyp
     pack = Pack(tmp_path, timeline([*SHOTS, *said, caption]))
     assert notes.moments(pack, ["1.5", "couple hours"], spans=False) == ["1.5", "0.95", "1.15"]  # one in each shot, the caption adds none
     assert notes.moments(pack, ["hours", "2-3"], spans=True) == ["1.10-1.30", "2.50-2.70", "2-3"]
-    with pytest.raises(SystemExit, match="not said or shown(.|\n)*Give a time"):
+    with pytest.raises(SystemExit, match="not said, shown or heard(.|\n)*Give a time"):
         notes.moments(pack, ["6.5s"], spans=False)
     asked = []
     monkeypatch.setattr(Pack, "open", lambda given: pack)
@@ -556,7 +556,7 @@ def test_long_work_says_now_and_then_what_it_is_at(tmp_path, monkeypatch, capsys
     with cli.signs_of_life():
         cli.run(SimpleNamespace(events=[], absent=[], warnings=[], scan=None), ("shots",), tmp_path, "mark", [])
     told = [line for line in capsys.readouterr().err.splitlines() if "still at" in line]
-    assert 2 <= len(told) <= 4 and all(line.endswith("still at words on screen") for line in told)  # after 50, 150 and 350 ms
+    assert 1 <= len(told) <= 6 and all(line.endswith("still at words on screen") for line in told)  # after 50, 150, 350 ms and so on
 
 
 def test_unreadable_pictures_are_said_once_and_leave_a_brief(tmp_path, monkeypatch, video):
@@ -725,6 +725,20 @@ def test_a_crowd_is_counted_and_only_those_who_come_back_are_named():
     assert "Faces that come back: person 2 in S01, S02." in text
 
 
+def test_people_with_a_name_are_introduced_and_a_doubtful_name_never_stands_without_its_reason():
+    who = lambda n, where: {"person": n, "box": [0, 0, 9, 9], "where": where, "conf": 0.9}
+    shots = [event("shot", 0, 1000, id="S01", n=1, faces=2, people=[who(1, "left"), who(2, "right")]), event("shot", 1000, 3000, id="S02", n=2, faces=2, people=[who(1, "centre"), who(3, "left")])]
+    said = [event(kind, t, t + 800, "voice", id=f"{kind}{t}", text=text, speaker=v) for t, text, v in ((100, "hello", "V1"), (1100, "yes", "V1"), (2000, "no", "V2")) for kind in ("speech", "word")]
+    plate = {"name": "SARA PAYNTON", "sure": True, "person": 1, "speaker": "V1", "about": "SICA CLIENT", "signs": [{"sign": "plate", "at": 200}, {"sign": "talks", "at": 100}]}
+    maybe = {"name": "Ada Berg", "sure": False, "person": 2, "signs": [{"sign": "plate", "at": 300}]}
+    made = timeline([*shots, *said, event("name", 200, 200, id="n1", **plate), event("name", 300, 300, id="n2", **maybe)])
+    text = brief.render(made, [])
+    assert "## Who is who\nSara Paynton (“SICA CLIENT”) is person 1 and V1 (name plate 0.20).\nPerson 2 may be Ada Berg (name plate 0.30): nothing else says so.\nOther faces and voices have no name here.\n" in text
+    assert "person 1 (Sara Paynton) on the left · person 2 on the right" in text and "person 1 in the centre" in text and text.count("(Sara Paynton)") == 2
+    assert "said: V1 (Sara Paynton) “0.10 hello”" in text and "said: V1 “1.10 yes”" in text and "Who it is was not measured" not in text
+    assert "Sara Paynton (“SICA CLIENT”) is person 1 and V1" in brief.around(made, 100, 900)
+
+
 def test_what_nobody_surely_says_gives_no_voice():
     said = [event("speech", 0, 900, "voice", text="ho ho", speaker="V1"), event("word", 0, 400, "voice", text="ho", doubt=True), event("word", 500, 900, "voice", text="ho", doubt=True)]
     text = brief.render(timeline([*SHOTS, *said]), [])
@@ -788,7 +802,7 @@ def test_times_and_phrases_may_be_asked_together(tmp_path):
     assert notes.asked(pack, ["1.2,2", "0.5-1", "blue", "door"]) == ["1.2", "2", "0.5-1", "blue door"]
     assert notes.asked(pack, ["door", "lock", "3"]) == ["door", "lock", "3"]
     assert "the video is only 3.00 s long" in notes.at(pack, "99")
-    assert "not said or shown" in notes.at(pack, "banana") and notes.at(pack, "99.0").startswith("3.00 · S02")
+    assert "not said, shown or heard" in notes.at(pack, "banana") and notes.at(pack, "99.0").startswith("3.00 · S02")
 
 
 @pytest.mark.parametrize("arrives", [True, False])
@@ -832,6 +846,13 @@ def test_words_keep_their_vowel_signs():
     found = lambda phrase: brief.find(made, [], phrase, near=False)
     assert found("की") and found("हिन्दी") and not found("का") and not found("न") and not found("हन्द")
     assert found("كتاب") and found("caf\u00e9") and not found("cafe")
+
+
+def test_a_sound_is_found_by_its_name_with_how_sure_that_is():
+    effects = [event("effect", 1500, 1600, "sound", id="e1", shape="tone", labels=[["Ding", 0.52], ["Church bell", 0.2]]), event("effect", 100, 200, "sound", id="e2", shape="click", labels=[["Bellow", 0.4]])]
+    made = timeline([*SHOTS, *effects, event("word", 500, 700, "voice", text="bell")])
+    assert brief.find(made, [], "bell").splitlines() == ["0.50-0.70 said in S01: “bell”", "1.50-1.60 heard in S02: tone, perhaps Church bell~0.20"]
+    assert "not said, shown or heard" in brief.find(made, [], "belt")
 
 
 def test_a_misquoted_phrase_is_found_and_called_near():

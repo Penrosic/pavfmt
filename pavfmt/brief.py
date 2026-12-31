@@ -39,6 +39,11 @@ MOVES = {
     "shake": "picture shakes",
 }
 ACROSS = ("camera", "music", "section", "ambience", "duck", "silence")  # kinds that may run over many shots
+SIGNS = {  # how somebody's name is known
+    **dict.fromkeys(("plate", "series", "role"), "name plate"),
+    **dict.fromkeys(("says", "maybe says"), "introduction"),
+    "called": "called so",
+}
 LOOKS = {  # what is told of a shot only once for the whole video
     ("made", "graphics"): "Probably drawn or rendered on a computer",
     ("made", "still"): "Probably one still picture, held or moved",
@@ -175,6 +180,8 @@ def tell(e: dict, link: str = "", where=box, way=way) -> str:
         parts += [f"{d['beats_per_bar']} beats a bar"] if d.get("beats_per_bar", 4) != 4 else []
         parts += [d["key"] + (f" or {d['or_key']}" if d.get("or_key") and d.get("key_lead", 1) < 0.1 else "")] if d.get("key") else []
         parts += [d["character"] if isinstance(d["character"], str) else labels(d["character"])] if d.get("character") else []
+    elif kind == "name":
+        parts.append(person(d))
     elif kind == "stop":
         parts.append("the music is out")
     elif kind == "beat":
@@ -203,6 +210,22 @@ def tell(e: dict, link: str = "", where=box, way=way) -> str:
     else:
         parts.append(kind)
     return ", ".join(p for p in parts if p) + doubt(e)
+
+
+def called(name: str) -> str:
+    """A name as names are written, though its plate is in capitals."""
+    return name.title() if name.isupper() else name
+
+
+def person(d: dict) -> str:
+    """Whose name a face and a voice have, and how that is known."""
+    is_ = " and ".join(filter(None, [f"person {d['person']}" if d.get("person") else "", str(d.get("speaker") or "")]))
+    known = dict.fromkeys(f"{SIGNS[s['sign']]} {clock(s['at'])}" for s in d.get("signs", []) if s["sign"] in SIGNS)
+    signs = f" ({', '.join(list(known)[:2])})" if known else ""
+    about = f" (“{d['about']}”)" if d.get("about") else ""
+    if d.get("sure"):
+        return f"{called(d['name'])}{about} is {is_}{signs}"
+    return f"{is_[:1].upper()}{is_[1:]} may be {called(d['name'])}{about}{signs}: nothing else says so"
 
 
 def thing(d: dict) -> str:
@@ -344,6 +367,7 @@ class Brief:
         for e in sorted(mine, key=lambda e: e["start"]):
             self.kinds[e["kind"]].append(e)
         self.findings = {f["target"]: f for f in findings}
+        self.introduced: set[tuple] = set()  # people and voices whose name has been told
         self.read: list[set[str]] = []  # the texts told so far, in bits of three letters
         self.measured = set(self.source.get("measured", STAGES))
         self.kinds["camera"] = _steadiest(self.kinds["camera"])
@@ -497,9 +521,24 @@ class Brief:
         ]
         lines += ["A sound is loudest at its start unless \"loudest\" says otherwise."] if self.of("effect") else []
         lines += ["`pavfmt at PACK A-B` tells a stretch in full: boxes, frame numbers and every small movement."]
-        lines += ["Person 1 is the same face in every shot. Who it is was not measured."] if self.faces else []
+        lines += ["Person 1 is the same face in every shot." + ("" if self.who_is_who() else " Who it is was not measured.")] if self.faces else []
         lines += ["This brief was shortened to fit. `at` has the rest."] if self.detail < 2 else []
         return "\n".join(f"- {line}" for line in lines)
+
+    def who_is_who(self) -> list[str]:
+        """The people with a name who are seen or heard here."""
+        seen = {p["person"] for s in self.shots for p in s["data"].get("people") or [] if p["person"]}
+        named = [e["data"] for e in self.timeline["events"] if e["kind"] == "name" and (e["data"].get("person") in seen or e["data"].get("speaker") in self.speakers)]
+        rest = seen - {d.get("person") for d in named} or set(self.speakers) - {d.get("speaker") for d in named}
+        return [f"{person(d)}." for d in sorted(named, key=lambda d: not d.get("sure"))] + (["Other faces and voices have no name here."] if named and rest else [])
+
+    def name(self, key: str, of: int | str) -> str:
+        """The name of a person or a voice, where it is first needed."""
+        if (key, of) in self.introduced:
+            return ""
+        self.introduced.add((key, of))
+        found = next((e["data"] for e in self.timeline["events"] if e["kind"] == "name" and e["data"].get("sure") and e["data"].get(key) == of), None)
+        return f" ({called(found['name'])})" if found else ""
 
     def files(self) -> str:
         about = {
@@ -621,7 +660,7 @@ class Brief:
         named = defaultdict(list)
         for p in who:
             if p["person"] and (len(who) <= 3 or len(self.faces[p["person"]]) > 1):
-                named[p.get("where", "picture")].append(str(p["person"]))
+                named[p.get("where", "picture")].append(f"{p['person']}{self.name('person', p['person'])}")
         found = [f"person {', '.join(ids)} {'in' if place == 'centre' else 'on'} the {place}" for place, ids in named.items()]
         others = d.get("faces", 0) - sum(map(len, named.values()))
         return found + ([many(others, "more face" if found else "face")] if others > 0 else [])
@@ -915,7 +954,8 @@ class Brief:
         return [line for _, line in sorted(found)]
 
     def who(self, e: dict) -> str:
-        return f"{e['data'].get('speaker')} " if len(self.speakers) > 1 else ""
+        who = e["data"].get("speaker")
+        return f"{who}{self.name('speaker', who)} " if len(self.speakers) > 1 else ""
 
     def sentence(self, e: dict) -> str:
         """A sentence with the time of each word, where the next shots begin, its pauses, its end and how it is said."""
@@ -1238,6 +1278,7 @@ def _write(timeline: dict, findings: list[dict], detail: int, part: int | None =
     how = b.how() + ("\n- This is the overview. Find the moment under Parts, then open that part and the picture that shows the moment, both in one step." if b.overview else "")
     out = [title, "\n".join([*b.facts(), b.reading()]).rstrip(), "## How to read this\n" + how]
     out += [f"## Pictures\n{files}"] if (files := b.files()) else []
+    out += ["## Who is who\n" + "\n".join(w)] if (w := b.who_is_who()) else []
     out += ["## Across shots\n" + "\n".join(w)] if (w := b.whole()) else []
     out += ["## Unlike the rest\n" + " · ".join(o)] if (o := b.odd()) else []
     place = len(out)
@@ -1380,7 +1421,7 @@ def around(timeline: dict, start: float, end: float, heard: bool = False) -> str
 def find(timeline: dict, findings: list[dict], phrase: str, near: bool = True) -> str:
     """Every time a phrase is said, shown or noted, as lines."""
     like, rows = hits(timeline, findings, phrase, near)
-    head = [f"“{phrase}” is not said or shown as measured. Near it:"] if like and rows else []
+    head = [f"“{phrase}” is not said, shown or heard as measured. Near it:"] if like and rows else []
     return "\n".join(head + [line for _, _, line in rows])
 
 
@@ -1393,21 +1434,29 @@ def hits(timeline: dict, findings: list[dict], phrase: str, near: bool = True) -
     rows = {how: [(token, e) for e in b.of(kind) for token in tokens(e["data"]["text"])] for how, kind in (("said", "word"), ("shown", "text"))}
     places = [(how, i, j) for how, row in rows.items() for i, j in _places([token for token, _ in row], want)]
     noted = [f for f in findings if phrase.lower() in f["text"].lower()]
-    like = not places and not noted
+    heard = [(e, name, sure) for e in b.of("effect", "ambience") for name, sure in (x for x in e["data"].get("labels") or [] if not isinstance(x, str)) if want and want in _joined(tokens(name))]
+    like = not places and not noted and not heard
     if like and near:
         close = [(ratio, how, i, j) for how, row in rows.items() for ratio, i, j in _alike([token for token, _ in row], want, len(tokens(phrase)))]
         places = [place for _, *place in sorted(close, reverse=True)[:5]]
+    shot_at = lambda ms: b.shots[max(0, bisect_right(b.starts, ms + 1) - 1)]["id"]
     lines = [(f["start"], f["end"], f"{span(f)} a reader saw: {f['text']}") for f in noted]
+    lines += [(e["start"], e["end"], f"{span(e)} heard in {shot_at(e['start'])}: {e['data'].get('shape', 'background')}, perhaps {name}~{sure:.2f}") for e, name, sure in heard]
     for how, i, j in places:
         row = rows[how]
         first, last = row[i][1], row[j][1]
         if last["start"] - first["end"] > 2000:
             continue
         around = " ".join(dict.fromkeys(e["data"]["text"] for _, e in row[max(0, i - 4) : j + 5])) if how == "said" else first["data"]["text"]
-        shot = b.shots[max(0, bisect_right(b.starts, first["start"] + 1) - 1)]["id"]
+        shot = shot_at(first["start"])
         who = f" by {first['data']['speaker']}" if how == "said" and len(b.speakers) > 1 else ""
         lines.append((first["start"], last["end"], f"{clock(first['start'])}-{clock(last['end'])} {how}{who} in {shot}: “{around}”"))
     return like, sorted(lines)
+
+
+def _joined(tokens: list[str]) -> set[str]:
+    """Every run of whole words, written as one."""
+    return {"".join(tokens[i:j]) for i in range(len(tokens)) for j in range(i + 1, len(tokens) + 1)}
 
 
 def _places(tokens: list[str], want: str) -> list[tuple[int, int]]:
