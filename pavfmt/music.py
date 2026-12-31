@@ -83,7 +83,7 @@ def beat_features(mono: np.ndarray) -> np.ndarray:
 def beat_logits(mono: np.ndarray) -> np.ndarray:
     """(2, steps): how sure the model is of a beat and of a downbeat, above 0 meaning yes."""
     rows = beat_features(mono)
-    run = models.session(Path(__file__).parent / "weights" / "beats.onnx", 4).run
+    run = models.session(Path(__file__).parent / "weights" / "beats.onnx", min(4, models.THREADS)).run
     count = len(rows)
     starts = [0] if count <= WINDOW + 5 else list(range(-EDGE, count - EDGE, WINDOW - 2 * EDGE))
     if len(starts) > 1:

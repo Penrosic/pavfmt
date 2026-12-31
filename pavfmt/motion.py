@@ -273,9 +273,12 @@ def _tubes(s: Stretch, active: np.ndarray, events: list[Event]) -> tuple[list[Tu
     restless = (active > FAINT)[~whole].mean(0) > 0.5
     low[whole] = False
     reach = max(1, round(GAP_MS / s.frame_ms / 2))
-    grown = ndimage.binary_dilation(low, np.ones((1, 3, 3), bool))
-    padded = np.pad(grown, ((reach, reach), (0, 0), (0, 0)))
-    grown = ndimage.binary_closing(padded, np.ones((2 * reach + 1, 1, 1), bool))[reach:-reach]
+    # Close each cell's timeline independently. OpenCV can do the whole
+    # time-by-cell matrix in one pass, even at high frame rates.
+    grown = np.stack([cv2.dilate(row, BLOCK) for row in low.view(np.uint8)])
+    lines = grown.reshape(len(s), -1)
+    joined = cv2.morphologyEx(lines, cv2.MORPH_CLOSE, np.ones((2 * reach + 1, 1), np.uint8))
+    grown = joined.reshape(low.shape)
     labels, _ = ndimage.label(grown, np.ones((3, 3, 3), bool))
     labels *= low
     tubes = []

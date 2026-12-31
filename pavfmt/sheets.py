@@ -117,7 +117,7 @@ def save(image: Image.Image, path: Path, kind: str = "", sharp: bool = False) ->
 
     def pack(**how) -> bytes:
         out = io.BytesIO()
-        image.save(out, "webp", method=2 if sharp else 0, **how)
+        image.save(out, "webp", method=2, **how)
         return out.getvalue()
 
     data = pack(lossless=True, quality=50) if sharp else b""
@@ -488,7 +488,12 @@ def draw(timeline: dict, job: Job, folder: Path, samples: np.ndarray, rate: int)
 
     with ThreadPoolExecutor(max(2, min(4, (os.cpu_count() or 4) // 2))) as pool:
         wanted = set(needed) | set(strips) | set(stills)
-        for f in media.frames(width=w - 2, pick=wanted, full=set(stills)):
+        def width(i: int) -> int | None:
+            if i in stills:
+                return None
+            return w - 2 if i in strips or any(pages[n][0] != "film" for n in needed[i]) else fw - 2
+
+        for f in media.frames(width=width, pick=wanted):
             for k in stills.get(f.index, ()):
                 store("stills", f"stills/S{names[k]:02d}.webp", shots[k]["start"], shots[k]["end"], lambda image=f.image: full(image), [f.ms])
             image = shrink(f.image, w - 2, h) if f.index in stills else f.image

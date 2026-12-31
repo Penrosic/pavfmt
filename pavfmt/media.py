@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from itertools import chain
 from pathlib import Path
 from typing import NamedTuple
@@ -96,14 +96,13 @@ class Media:
         self,
         start: float = 0,
         end: float = float("inf"),
-        width: int | None = None,
+        width: int | Callable[[int], int | None] | None = None,
         fmt: str = "rgb24",
         pick: set[int] | None = None,
-        full: set[int] | None = None,
     ) -> Iterator[Frame]:
         """Every shown frame in [start, end) ms, upright, or only the indexes in `pick`.
 
-        `width` scales by area averaging except for indexes in `full`.
+        `width` scales by area averaging and can be chosen per index.
         """
         if pick is not None:
             if not pick:
@@ -127,7 +126,7 @@ class Media:
                     return
                 index = int(np.searchsorted(self.times, ms - 0.01))
                 if pick is None or index in pick:
-                    yield Frame(index, ms, self._pixels(frame, None if full and index in full else width, fmt))
+                    yield Frame(index, ms, self._pixels(frame, width(index) if callable(width) else width, fmt))
 
     def _decoded(self, box, stream) -> Iterator:
         """Decoded frames in order. A damaged spot is skipped and mentioned once."""

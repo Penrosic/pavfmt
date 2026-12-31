@@ -92,8 +92,9 @@ class Reader:
     def finder(self):
         return models.session(models.fetch(DETECT[0], "inference.onnx", DETECT[1]), THREADS)
 
+    @staticmethod
     @cache
-    def net(self, repo: str, revision: str):
+    def net(repo: str, revision: str):
         known = yaml.load(models.fetch(repo, "inference.yml", revision).read_bytes(), Loader=getattr(yaml, "CSafeLoader", yaml.SafeLoader))
         letters = ["", *map(str, known["PostProcess"]["character_dict"]), " "]
         return models.session(models.fetch(repo, "inference.onnx", revision), THREADS), letters
@@ -255,7 +256,17 @@ def look(job: Job, reader: Reader, moments: list[int], places: np.ndarray) -> di
         areas = _areas(places[asked + 1 : frame.index + 1].any(0), known, bgr.shape)
         share = sum(np.prod(a[2:] - a[:2]) for a in areas) / np.prod(picture[2:] - picture[:2])
         patience = 4000 if areas else 1900  # a still picture is looked at whole once, in case a part was read half faded
-        if whole < 0 or share > 0.6 or (frame.index - whole) * media.frame_ms > patience:
+        overdue = (frame.index - whole) * media.frame_ms > patience
+        if overdue and whole >= 0 and job.scan.small is not None:
+            # A periodic full read repairs a partial first look. Where the
+            # screen held, existing line crops are still the same evidence.
+            gap = cv2.absdiff(job.scan.small[whole], job.scan.small[frame.index])
+            if cv2.countNonZero(cv2.threshold(gap, 8, 1, cv2.THRESH_BINARY)[1]) < gap.size * 0.01:
+                changed = cv2.resize(gap, places.shape[:0:-1], interpolation=cv2.INTER_AREA) > 3
+                areas = _areas(changed | places[asked + 1 : frame.index + 1].any(0), known, bgr.shape)
+                overdue = False
+                whole = frame.index
+        if whole < 0 or share > 0.6 or overdue:
             areas, whole = [picture], frame.index
         asked = frame.index
         corners_here: list[np.ndarray] = []
@@ -1048,6 +1059,9 @@ class Follower:
         for i in sorted((i for i in self.frames if i < still), reverse=True):
             image = self.frames[i]
             like, strength, place = self.find(image, self.box, shift + speed, far if start == still else max(12, far // 2), scale)
+            if like > 0.95 and strength > 0.85 and np.abs(place - shift).max() <= 1 and scale == 1:
+                start = i
+                continue
             if like > 0.75 and strength > 0.3 and np.abs(place - shift).max() > 1:
                 speed, shift = place - shift, place
             else:
