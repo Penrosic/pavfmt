@@ -2,17 +2,37 @@
 
 from __future__ import annotations
 
+from bisect import bisect_left, bisect_right
 from itertools import groupby
 
 import numpy as np
 
-from .brief import SHORT, UNSURE, clock, many, shots_of, span
+from .brief import UNSURE, clock, many, shots_of, span
 from .pack import Pack
 from .words import tokens
 
 MOST = 12  # lines
 HOP = 10  # ms, one step of the sound's level
 READ = 5  # words a second that most people can read
+
+
+def doubled(ms: np.ndarray, change: np.ndarray, shots: list[dict]) -> list[list]:
+    """Frames shown again while the picture moves, as [ms, how many]. `change` is how much each frame differs from the one before."""
+    found = []
+    drops = np.flatnonzero(change[1:] < 0.2 * change[:-1]) + 1
+    for s in shots:
+        first, stop = np.searchsorted(ms, [s["start"] + 1, s["end"] - 1])  # the first frame of a shot changes by the cut
+        for i in drops[(drops >= first + 4) & (drops < stop)]:
+            for count in (1, 2, 3):
+                before, after = change[i - 4 : i][::-1], change[i + count : i + count + 4]
+                if i + count + 4 > stop:
+                    break
+                moving = np.concatenate([before, after])
+                coming = min(2 * before[0] - before[1], 2 * after[0] - after[1])  # a swing that turns back slows down first
+                if moving.min() > 1 and coming > 0.5 * np.median(moving) and change[i : i + count].max() < 0.2 * moving.min():
+                    found.append([round(float(ms[i]), 1), count])
+                    break
+    return found
 
 
 class Check:
@@ -47,25 +67,12 @@ class Check:
                 self.tell(s["start"], f"Black for {(s['end'] - s['start']) / 1000:.2f} s ({s['id']}). Is that meant?")
 
     def stutter(self) -> bool:
-        """Frames shown twice while the picture moves. Reads every frame, so only in videos up to a few minutes."""
-        if self.length > SHORT:
+        """Frames shown twice, which were found while the pack was made. Older packs do not say."""
+        if "doubled" not in self.timeline:
             return False
-        times, change, last = [], [], None
-        for f in self.pack.media.frames(width=160, fmt="gray"):
-            image = f.image.astype(np.int16)
-            times.append(f.ms)
-            change.append(0.0 if last is None else float(np.abs(image - last).mean()))
-            last = image
-        times, change, spots = np.array(times), np.array(change), []
-        for s in self.shots:
-            inside = np.flatnonzero((times > s["start"] + 1) & (times < s["end"] - 1))  # its first frame changes by the cut
-            for count in (1, 2, 3):
-                for i in inside[4 : -count - 3]:
-                    moving = min(change[i - 4 : i].min(), change[i + count : i + count + 4].min())
-                    if moving > 1 and change[i : i + count].max() < 0.2 * moving:
-                        spots.append((times[i], count))
+        spots = self.timeline["doubled"]
         if len(spots) > 3:
-            self.tell(min(spots)[0], f"The picture stops and goes on {len(spots)} times while it moves: {', '.join(clock(t) for t, _ in sorted(spots)[:8])}. Were frames dropped, or was the frame rate changed?")
+            self.tell(spots[0][0], f"The picture stops and goes on {len(spots)} times while it moves: {', '.join(clock(t) for t, _ in spots[:8])}. Were frames dropped, or was the frame rate changed?")
         else:
             for t, n in spots:
                 self.tell(t, f"The picture stops for {many(n, 'frame')} while it moves: a dropped frame?")
@@ -75,9 +82,11 @@ class Check:
 
     def texts(self) -> None:
         w, h = self.source["width"], self.source["height"]
-        for e in self.of("text"):
+        texts = self.of("text")
+        starts, ends = (sorted(e[side] for e in texts) for side in ("start", "end"))
+        for e in texts:
             d, long = e["data"], (e["end"] - e["start"]) / 1000
-            crowd = sum(o["start"] < e["end"] and o["end"] > e["start"] for o in self.of("text"))
+            crowd = bisect_left(starts, e["end"]) - bisect_right(ends, e["start"])  # shown at the same time, this one too
             if e["conf"] < UNSURE or d.get("role") not in ("title", "caption") or "box" not in d or crowd > 5:  # a page or a program is not there to be read
                 continue
             x, y, wide, high = d["box"]
@@ -147,14 +156,13 @@ class Check:
         self.strays()
         self.texts()
         done, blind = ["stray and black frames", "texts at the edge or too short"], []
-        try:
-            self.pack.media
-            (done if self.stutter() else blind).append("doubled frames")
-            if self.source["sound"]:
+        (done if self.stutter() else blind).append("doubled frames")
+        if self.source["sound"]:
+            try:
                 self.sound()
                 done.append("holes, jumps, clipping and sides of the sound")
-        except SystemExit:
-            blind += ["doubled frames", "the sound, because the video is gone"]
+            except SystemExit:
+                blind.append("the sound, because the video is gone")
         name, rows = self.source["file"], sorted(self.found)
         lines = [f"{name}: {many(len(rows), 'thing')} to look at. Any of them may be meant." if rows else f"{name}: nothing looks wrong."]
         lines += [f"{n}. {clock(at)} {text}" for n, (at, text) in enumerate(rows[:MOST], 1)]

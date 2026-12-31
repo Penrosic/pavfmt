@@ -95,7 +95,7 @@ def test_missing_added_and_swapped_shots_are_named_and_nothing_after_them_is_lat
     added = compare(a, pack("added", [*SHOTS[:2], (9, 800), *SHOTS[2:]], []))
     assert len(faults(added)) == 1 and "S03 (5.00-5.80) is not in the original" in added
     swap = compare(a, pack("swap", [SHOTS[0], SHOTS[2], SHOTS[1], *SHOTS[3:]], []))
-    assert len(faults(swap)) == 1 and "is in the wrong place" in swap
+    assert len(faults(swap)) == 1 and "S02 (2.00-3.50) is in the wrong place: it comes after your S03. Move it to 5.00." in swap
 
 
 def test_another_picture_in_the_same_place(pack):
@@ -122,6 +122,23 @@ def test_a_picture_that_is_scaled_or_darker(pack):
     assert "S02 is" in told and "too dark: raise its brightness" in told and "framed" not in told
 
 
+def test_print_in_a_wrong_picture_belongs_to_the_picture(pack):
+    wrong = [*SHOTS[:3], (9, 2500), *SHOTS[4:]]
+    told = compare(pack("a"), pack("b", wrong, [*THINGS, text("ACME TOURS", 6500, 9000, (40, 250, 60, 10))]))
+    assert len(faults(told)) == 1 and "shows another picture" in told
+    told = compare(pack("c"), pack("d", wrong, [*THINGS, text("ACME TOURS", 7500, 8500, (40, 250, 60, 10))]))
+    assert len(faults(told)) == 2  # this one comes and goes by itself
+
+
+def test_an_effect_that_goes_along_with_a_slower_move_is_not_wrong_too(pack):
+    card = lambda end: event("picture", "move", 3000, end, 20, box_from=[0, 100, 60, 40], box_to=[100, 100, 60, 40], ease="out", curve=["cubic"])
+    hit = [{"sound": "effect1", "picture": "move1", "moment": "stop", "point": "onset", "offset": 10, "conf": 0.9, "also": []}]
+    a = pack("a", things=[card(3500), effect(3510)], links=hit)
+    told = compare(a, pack("b", things=[card(3930), effect(3900)], links=hit))  # the end of a move is only known to 20 ms
+    assert len(faults(told)) == 1 and "takes 0.93 s: make it 0.50 s" in told
+    assert len(faults(compare(a, pack("c", things=[card(3930), effect(3700)], links=hit)))) == 2
+
+
 def test_texts(pack):
     a = pack("a")
     told = compare(a, pack("gone", things=THINGS[1:]))
@@ -133,14 +150,21 @@ def test_texts(pack):
 
 
 class Film:
-    """Frames that hold one still picture, with something else in a box when asked."""
+    """Frames that hold one still picture, with something else in a box when asked, and a hum with a knock at `knock` ms."""
 
-    def __init__(self, *box):
+    def __init__(self, *box, knock=None, without=(0, 0)):
+        self.sound = np.random.default_rng(3).normal(0, 0.02, 12 * 48000).astype(np.float32)
+        self.sound = np.delete(self.sound, slice(*(ms * 48 for ms in without)))
+        if knock is not None:
+            self.sound[knock * 48 : knock * 48 + 480] *= 2.5  # 10 ms, 8 dB over the hum
         self.times = np.arange(300) * 40.0
         self.image = np.random.default_rng(7).integers(0, 255, (32, 18, 3), np.uint8).repeat(10, 0).repeat(10, 1)
         if box:
             x, y, w, h = box
             self.image[y : y + h, x : x + w] = 255 - self.image[y : y + h, x : x + w]
+
+    def audio(self, rate, channels, start, end):
+        return self.sound[round(start * 48) : round(end * 48), None]
 
     def frames(self, start, end, pick):
         yield from (SimpleNamespace(index=i, ms=self.times[i], image=self.image) for i in sorted(pick) if start <= self.times[i] < end)
@@ -153,6 +177,22 @@ def test_the_frames_overrule_a_text_that_was_misread(pack):
     assert "same. All" in compare(a, b)
     b.media = Film(60, 205, 20, 10)
     assert len(faults(compare(a, b))) == 2
+
+
+def test_the_sound_overrules_an_effect_that_was_heard_in_only_one(pack):
+    a, b = pack("a"), pack("b", things=[*THINGS, effect(8000)])
+    assert "Sound at 8.00 is not in the original" in compare(a, b)
+    a.media = b.media = Film()
+    assert "same. All" in compare(a, b)
+    b.media = Film(knock=8000)
+    assert len(faults(compare(a, b))) == 1
+
+
+def test_sound_right_after_a_missing_shot_is_compared_on_its_own_side_of_the_edit(pack):
+    a, b = pack("a", things=[]), pack("b", SHOTS[:2] + SHOTS[3:], [effect(5030)])
+    a.media, b.media = Film(), Film(without=(5000, 6500))
+    told = compare(a, b)
+    assert len(faults(told)) == 1 and "S03 of the original is missing" in told
 
 
 def test_sound_that_is_late_as_a_whole_and_one_effect_that_is_early(pack):

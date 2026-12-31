@@ -6,7 +6,7 @@ moves everything after it, and that is one fault, not twenty. The rest is then c
 
 from __future__ import annotations
 
-from bisect import bisect_right
+from bisect import bisect_left, bisect_right
 from collections import defaultdict
 from dataclasses import dataclass, replace
 from difflib import SequenceMatcher
@@ -19,6 +19,7 @@ import cv2
 import numpy as np
 
 from .brief import CLEAR, STAGES, UNSURE, Brief, _covers, box, clock, colour, ease, many, shots_of, span, tell
+from .hearing import db, mean_near, mel
 from .links import POINT
 from .pack import Pack
 from .scan import BLOCK, block_likeness, likeness
@@ -110,9 +111,11 @@ class Fault:
     text: str
     sure: bool = True
     where: tuple = ()  # moments of the original, a box and a letter height: frames that look the same there acquit
+    heard: tuple = ()  # stretches of the original, start and end: sound that is the same there acquits
     because: tuple = ()  # faults that would explain this one
 
 
+@lru_cache(100_000)
 def plain(text: str) -> str:
     return " ".join(tokens(text))
 
@@ -152,6 +155,16 @@ def looks_same(one: np.ndarray | None, two: np.ndarray | None) -> bool:
     return bool(np.abs(one[:h, :w].mean((0, 1)) - two[:h, :w].mean((0, 1))).max() < 12 and (not len(found) or found[:2].mean() > 0.75))
 
 
+def sounds_same(one: np.ndarray, two: np.ndarray, louder: float) -> bool:
+    """The same sound in every band. Encoding again moves none by more than 3 dB for 15 ms, and a click that is missing under music moves some by 5 or more."""
+    if len(one) != len(two) or len(one) < 4800:
+        return False
+    one, two = (db(mel(sound, bands=24)[0]) for sound in (one, two))
+    loud = np.maximum(one, two - louder) > max(one.max(), two.max() - louder) - 45
+    gaps = [np.where(loud[2:-2], two[2 + lag : len(two) - 2 + lag] - louder - one[2:-2], 0) for lag in range(-2, 3)]
+    return bool(min(np.abs(mean_near(gap, 3)).max() for gap in gaps) < 4.5)
+
+
 def lab(code: str) -> np.ndarray:
     code = {"white": "#ffffff", "black": "#000000"}.get(code, code)
     rgb = np.float32([[[int(code[i : i + 2], 16) / 255 for i in (1, 3, 5)]]])
@@ -180,9 +193,14 @@ def align(cost: np.ndarray, alone: float = 0.5) -> list[tuple[int | None, int | 
     return row[::-1]
 
 
-def match(a: list, b: list, cost) -> tuple[list[tuple], list, list]:
-    """Pair two sets, cheapest first. A cost of 1 or more is no pair. Returns the pairs and what is left of each."""
-    rated = sorted((c, i, j) for i, x in enumerate(a) for j, y in enumerate(b) if (c := cost(x, y)) < 1)
+def match(a: list, b: list, cost, reach: float | None = None) -> tuple[list[tuple], list, list]:
+    """Pair two sets, cheapest first. A cost of 1 or more is no pair. Returns the pairs and what is left of each.
+
+    With `reach` they are events in the order of time, and those further apart in ms are never a pair.
+    """
+    starts = [y["start"] for y in b] if reach is not None else []
+    near = lambda x: range(bisect_left(starts, x["start"] - reach), bisect_right(starts, x["start"] + reach)) if starts else range(len(b))
+    rated = sorted((c, i, j) for i, x in enumerate(a) for j in near(x) if (c := cost(x, b[j])) < 1)
     pairs, left, right = [], dict(enumerate(a)), dict(enumerate(b))
     for _, i, j in rated:
         if i in left and j in right:
@@ -247,6 +265,11 @@ class Check:
         self.origin = {j: i for i, j in (self.pairs | self.moved).items()}
         self.known = sum(same[i, j] >= ALIKE for i, j in self.pairs.items()) + len(self.moved)
         self.other = {i for i, j in self.pairs.items() if self.pictures and self.alike[i, j] < ALIKE and not self.framing(i, j)}
+
+    @property
+    def replaced(self) -> bool:
+        """So many other pictures that somebody meant it."""
+        return len(self.other) >= max(2, 0.7 * len(self.pairs))
 
     def framing(self, i: int, j: int) -> tuple[float, float, float] | None:
         """How the copy frames the same picture: times larger, then pixels to the right and down. None when it is another picture."""
@@ -338,7 +361,7 @@ class Check:
         for i, j in self.moved.items():
             self.shift[i] = b.starts[j] - a.starts[i]
             self.lone(i, j, None, False)
-        self.most = max(map(abs, self.shift.values()), default=0)
+        self.reach = 20_000 + max(map(abs, self.shift.values()), default=0)  # further apart nothing is the same thing, whatever moved
         self.lengths(steps)
         for i, j in self.pairs.items():
             self.joins(i, j)
@@ -354,7 +377,8 @@ class Check:
         a, b = self.a, self.b
         before = f" your {b.shots[last]['id']}" if last is not None else ""
         if i is not None and j is not None:
-            place = f"after {a.shots[i - 1]['id']} of the original" if i else "first"
+            ahead = (self.pairs | self.moved).get(i - 1)
+            place = "first" if not i else f"after your {b.shots[ahead]['id']}" if ahead is not None else f"after {a.shots[i - 1]['id']} of the original"
             text = f"{b.shots[j]['id']} ({span(b.shots[j])}) is in the wrong place: it comes {place}. Move it to {clock(a.starts[i])}."
             self.judge(("shots", b.shots[j]["id"]), 2, 1, 1, "moved", b.starts[j], text)
         elif i is not None and i not in self.moved:
@@ -429,28 +453,30 @@ class Check:
 
     # What happens inside the shots
 
-    def late(self, x: float, y: float, reach: float = 60, more: tuple = ()) -> float:
-        """How much `y` comes after its time `x`. A thing may ride on its shot, on another event, or on the clock of the whole video."""
+    def late(self, x: float, y: float, reach: float = 60) -> float:
+        """How much `y` comes after its time `x`. A thing may ride on its shot or on the clock of the whole video."""
         ride = [self.shift[i] for i in range(self.a.shot_at(x - reach), self.a.shot_at(x + reach) + 1) if i in self.shift]
-        return min((y - x - s for s in (0, *ride, *more)), key=abs)
+        return min((y - x - s for s in (0, *ride)), key=abs)
 
-    def home(self, ms: float) -> float:
-        """A moment of the copy on the clock of the original."""
-        i = self.origin.get(self.b.shot_at(ms))
-        return ms - self.shift.get(i, 0)
-
-    def far(self, x: dict, y: dict) -> bool:
-        """Too far apart to be the same thing, whatever moved."""
-        return abs(y["start"] - x["start"]) > 20_000 + self.most
+    def back(self, y: dict) -> dict:
+        """An event of the copy on the clock of the original."""
+        by = self.shift.get(self.origin.get(self.b.shot_at(y["start"])), 0)
+        return y | {"start": y["start"] - by, "end": y["end"] - by}
 
     def lost(self, x: dict) -> bool:
         """It belongs to a shot that is missing or shows something else, which has been told."""
         i = self.a.shot_at(x["start"])
-        return i not in self.shift or x["track"] == "picture" and i in self.other
+        return i not in self.shift or i in self.other and self.within(x, self.a.shots[i])
 
     def foreign(self, y: dict) -> bool:
-        i = self.origin.get(self.b.shot_at(y["start"]))
-        return i is None or y["track"] == "picture" and i in self.other
+        j = self.b.shot_at(y["start"])
+        i = self.origin.get(j)
+        return i is None or i in self.other and self.within(y, self.b.shots[j])
+
+    def within(self, e: dict, shot: dict) -> bool:
+        """Part of the picture of its shot. So is print that is there as long as the shot, unless all pictures were replaced on purpose."""
+        whole = max(abs(e["start"] - shot["start"]), abs(e["end"] - shot["end"])) < 2 * self.frame
+        return e["track"] == "picture" or e["track"] == "text" and whole and not self.replaced
 
     def mark(self, fault: Fault | None, *events: dict) -> None:
         """What else is off at this time and place comes from this fault."""
@@ -463,15 +489,13 @@ class Check:
 
     def texts(self) -> None:
         def cost(x: dict, y: dict) -> float:
-            if self.far(x, y):
-                return 1
             gap = abs(self.late(x["start"], y["start"]))
             alike = likened(plain(x["data"]["text"]), plain(y["data"]["text"]))
             if alike >= 0.75:
                 return 1 - alike + min(0.5, gap / 10000)
             return 0.6 + gap / 2500 if _covers(x["data"].get("box"), y["data"].get("box") or [0] * 4) else 1
 
-        pairs, gone, added = match(self.a.of("text"), self.b.of("text"), cost)
+        pairs, gone, added = match(self.a.of("text"), self.b.of("text"), cost, self.reach)
         for x in gone:
             if not self.lost(x):
                 d = x["data"]
@@ -484,8 +508,7 @@ class Check:
         for y in added:
             if not self.foreign(y):
                 text = f"Text “{y['data']['text']}” ({span(y)}) is not in the original: take it out."
-                here = y | {"start": self.home(y["start"]), "end": self.home(y["end"])}
-                self.mark(self.judge(("texts", f"added {y['id']}"), 2, 1, 3, "text added", y["start"], text, y["conf"], where=self.where(here)), y)
+                self.mark(self.judge(("texts", f"added {y['id']}"), 2, 1, 3, "text added", y["start"], text, y["conf"], where=self.where(self.back(y))), y)
         for x, y in pairs:
             self.partner[x["id"]] = y
             self.text(x, y)
@@ -533,7 +556,7 @@ class Check:
 
     def movements(self) -> None:
         for kinds in (("camera",), ("move",), ("appear", "vanish", "change"), ("flash", "freeze", "speed")):
-            pairs, gone, added = match(self.a.of(*kinds), self.b.of(*kinds), self.apart)
+            pairs, gone, added = match(self.a.of(*kinds), self.b.of(*kinds), self.apart, self.reach)
             for x, y in pairs:
                 self.partner[x["id"]] = y
                 if max(self.a.notice[x["id"]], self.b.notice[y["id"]]) >= CLEAR and not self.lost(x):
@@ -544,13 +567,12 @@ class Check:
                     self.mark(self.judge(("movements", x["id"]), self.a.notice[x["id"]] + 1, 1, 5, f"{x['kind']} gone", x["start"], text, x["conf"], where=self.where(x), because=self.causes(x)), x)
             for y in added:
                 if self.b.notice[y["id"]] >= CLEAR and not self.foreign(y):
-                    here = y | {"start": self.home(y["start"]), "end": self.home(y["end"])}
                     text = f"Not in the original, at {span(y)}: {tell(y)}."
-                    self.mark(self.judge(("movements", f"added {y['id']}"), self.b.notice[y["id"]] + 1, 1, 5, f"{y['kind']} added", y["start"], text, y["conf"], where=self.where(here), because=self.causes(y)), y)
+                    self.mark(self.judge(("movements", f"added {y['id']}"), self.b.notice[y["id"]] + 1, 1, 5, f"{y['kind']} added", y["start"], text, y["conf"], where=self.where(self.back(y)), because=self.causes(y)), y)
 
     def apart(self, x: dict, y: dict) -> float:
         d, e = x["data"], y["data"]
-        if x["kind"] != y["kind"] or d.get("move") != e.get("move") or self.far(x, y):
+        if x["kind"] != y["kind"] or d.get("move") != e.get("move"):
             return 1
         gap = abs(self.late((x["start"] + x["end"]) / 2, (y["start"] + y["end"]) / 2))
         one, two = (v.get("box_to") or v.get("box") for v in (d, e))
@@ -600,8 +622,8 @@ class Check:
             text = f"The voice says “{said}” at {clock(at)}: it should say “{should}”." if one and two else f"“{should}” is not said: it belongs at {clock(at)}." if one else f"“{said}” at {clock(at)} is not said in the original."
             for e in one or two:
                 self.things["words"].add(e["id"] if one else f"added {e['id']}")
-            self.judge(("words", (one or two)[0]["id"]), 1 + len(one) + len(two), 1, 3, "words", at, text, min(e["conf"] for e in one + two))
-        effects, gone, added = match(self.a.of("effect"), self.b.of("effect"), self.unheard)
+            self.judge(("words", (one or two)[0]["id"]), 1 + len(one) + len(two), 1, 3, "words", at, text, min(e["conf"] for e in one + two), heard=self.hear(*(one or [self.back(e) for e in two])))
+        effects, gone, added = match(self.a.of("effect"), self.b.of("effect"), self.unheard, self.reach)
         self.partner |= {x["id"]: y for x, y in effects}
         groups = {
             "voice": [(x["start"], y["start"], x["err"] + y["err"]) for x, y in words],
@@ -623,7 +645,7 @@ class Check:
         for x, y in words:
             late = self.late(x["start"], y["start"], 300) - off["voice"]
             text = f"“{y['data']['text']}” is said {when(late)}: it belongs at {clock(x['start'])}, not {clock(y['start'])}."
-            self.judge(("words", x["id"]), late, x["err"] + y["err"] + 40, 5, "word", y["start"], text)
+            self.judge(("words", x["id"]), late, x["err"] + y["err"] + 40, 5, "word", y["start"], text, heard=self.hear(x))
         self.effects(effects, gone, added, off.get("effects", 0))
         self.music()
 
@@ -651,18 +673,21 @@ class Check:
     def effects(self, pairs: list[tuple], gone: list, added: list, off: float) -> None:
         for x in gone:
             if not self.lost(x):
-                self.judge(("sound effects", x["id"]), 3, 1, 3, "effect gone", x["start"], f"Sound missing at {clock(self.point(x))}: {tell(x)}, {self.beside(x)}.", x["conf"])
+                self.judge(("sound effects", x["id"]), 3, 1, 3, "effect gone", x["start"], f"Sound missing at {clock(self.point(x))}: {tell(x)}, {self.beside(x)}.", x["conf"], heard=self.hear(x))
         for y in added:
             if not self.foreign(y):
-                self.judge(("sound effects", f"added {y['id']}"), 2, 1, 3, "effect added", y["start"], f"Sound at {clock(self.point(y))} is not in the original: {tell(y)}.", y["conf"])
+                self.judge(("sound effects", f"added {y['id']}"), 2, 1, 3, "effect added", y["start"], f"Sound at {clock(self.point(y))} is not in the original: {tell(y)}.", y["conf"], heard=self.hear(self.back(y)))
         for x, y in pairs:
             link = self.a.links.get(x["id"], {"picture": ""})
             own, seen = self.a.by_id.get(link["picture"]), self.partner.get(link["picture"])
-            ride = (seen["start"] - own["start"], seen["end"] - own["end"]) if own and seen else ()
-            late = self.late(self.point(x), self.point(y), 300, ride) - off
+            late, limit = self.late(self.point(x), self.point(y), 300) - off, max(x["err"] + y["err"], self.frame / 2) + 5
+            if own and seen:  # it may go along with its picture, whose times are only as good as they were measured
+                rough = limit + own.get("err", 0) + seen.get("err", 0)
+                along = min((self.point(y) - self.point(x) - off - seen[k] + own[k] for k in ("start", "end")), key=abs)
+                late, limit = min((late, limit), (along, rough), key=lambda pair: abs(pair[0]) / pair[1])
             shape = "sound" if y["data"].get("shape") == "other" else y["data"].get("shape")
             text = f"The {shape} at {clock(self.point(y))} is {when(late)}: move it to {clock(self.point(x))}, {self.beside(x)}."
-            self.judge(("sound effects", x["id"]), late, max(x["err"] + y["err"], self.frame / 2) + 5, 4, "effect time", y["start"], text, min(x["conf"], y["conf"]))
+            self.judge(("sound effects", x["id"]), late, limit, 4, "effect time", y["start"], text, min(x["conf"], y["conf"]), heard=self.hear(x))
 
     def beside(self, x: dict) -> str:
         """Where the original has this sound, against its picture."""
@@ -689,38 +714,74 @@ class Check:
     def music(self) -> None:
         one, two = self.a.of("music"), self.b.of("music")
         for x in one[len(two) :]:
-            self.judge(("music", x["id"]), 8, 1, 3, "music", x["start"], f"Music is missing {span(x)}: {tell(x)}.", x["conf"])
+            self.judge(("music", x["id"]), 8, 1, 3, "music", x["start"], f"Music is missing {span(x)}: {tell(x)}.", x["conf"], heard=self.hear(x))
         for y in two[len(one) :]:
-            self.judge(("music", f"added {y['id']}"), 8, 1, 3, "music", y["start"], f"Music at {span(y)} is not in the original.", y["conf"])
+            self.judge(("music", f"added {y['id']}"), 8, 1, 3, "music", y["start"], f"Music at {span(y)} is not in the original.", y["conf"], heard=self.hear(self.back(y)))
         for x, y in zip(one, two):
             d, e, thing = x["data"], y["data"], ("music", x["id"])
             if d.get("tempo") and e.get("tempo"):
                 rate = min((d["tempo"] / e["tempo"] * k for k in (1, 2, 0.5)), key=lambda r: abs(r - 1))
-                self.judge(thing, rate - 1, 0.012, 3, "tempo", y["start"], f"The music runs at {e['tempo']:g} BPM: it should be {d['tempo']:g} (x{rate:.3f}).")
+                self.judge(thing, rate - 1, 0.012, 3, "tempo", y["start"], f"The music runs at {e['tempo']:g} BPM: it should be {d['tempo']:g} (x{rate:.3f}).", heard=self.hear(x))
             keys = [{v["key"], v.get("or_key", v["key"])} for v in (d, e) if v.get("key")]
             if len(keys) == 2:
-                self.judge(thing, not keys[0] & keys[1], 0.5, 6, "key", y["start"], f"The music is in {e['key']}, the original in {d['key']}: is it the same piece?")
+                self.judge(thing, not keys[0] & keys[1], 0.5, 6, "key", y["start"], f"The music is in {e['key']}, the original in {d['key']}: is it the same piece?", heard=self.hear(x))
         apart = lambda p, q: abs(self.late((p["start"] + p["end"]) / 2, (q["start"] + q["end"]) / 2, 300)) / 1500
-        for x in match(self.a.of("duck"), self.b.of("duck"), apart)[1]:
+        for x in match(self.a.of("duck"), self.b.of("duck"), apart, self.reach)[1]:
             if not self.lost(x) and x["data"].get("depth", 0) >= 8:
-                self.judge(("music", x["id"]), 2, 1, 6, "duck", x["start"], f"The music does not make room for the voice at {span(x)}: pull it down {x['data']['depth']:.0f} dB.", x["conf"])
-        one, two = (next((e["data"]["lufs"] for e in side.of("loudness") if "lufs" in e["data"]), None) for side in (self.a, self.b))
+                self.judge(("music", x["id"]), 2, 1, 6, "duck", x["start"], f"The music does not make room for the voice at {span(x)}: pull it down {x['data']['depth']:.0f} dB.", x["conf"], heard=self.hear(x))
+        one, two = self.lufs
         if one is not None and two is not None:
             text = f"The whole sound is {abs(two - one):.1f} dB too {'loud' if two > one else 'quiet'}: {two:.1f} LUFS, should be {one:.1f}."
             self.judge(("basics", "loudness"), two - one, 1.5, 8, "loudness", 0, text)
 
+    @cached_property
+    def lufs(self) -> list[float | None]:
+        return [next((e["data"]["lufs"] for e in side.of("loudness") if "lufs" in e["data"]), None) for side in (self.a, self.b)]
+
     # Proof
 
     def prove(self) -> None:
-        """Acquit what the frames do not confirm: at the moment and place in question both videos look the same."""
-        asked = [f for f in self.faults if f.where]
-        if not asked:
+        """Acquit what the videos do not confirm: at the moment and place in question both look or sound the same."""
+        if not any(f.where or f.heard for f in self.faults):
             return
         try:
             films = self.a.pack.media, self.b.pack.media
         except SystemExit:
-            self.blind.append("doubtful places on the frames, because a video is gone")
+            self.blind.append("doubtful places in the videos themselves, because one is gone")
             return
+        same = self.seen_same([f for f in self.faults if f.where], *films) | self.heard_same([f for f in self.faults if f.heard], *films)
+        self.faults = [f for f in self.faults if id(f) not in same]
+
+    def heard_same(self, asked: list[Fault], one, two) -> set[int]:
+        if self.b.time != 1:  # played faster, nothing sounds the same
+            return set()
+        louder = self.lufs[1] - self.lufs[0] if None not in self.lufs else 0
+
+        def same(start: float, end: float) -> bool:
+            start, end, k = max(0, start), min(end, self.a.length), self.a.shot_at((start + end) / 2)
+            tries = [(0.0, start, end)]
+            if k in self.shift:  # with its shot, as far as the shots around it moved by the same time: beyond that something was cut out or put in
+                by, first, last = self.shift[k], k, k
+                together = lambda i: i in self.shift and abs(self.shift[i] - by) < 2
+                while together(first - 1):
+                    first -= 1
+                while together(last + 1):
+                    last += 1
+                tries.append((by, max(start, self.a.starts[first]), min(end, self.a.shots[last]["end"])))
+            sound = lambda film, start, end: film.audio(48000, 1, start, end)[:, 0]
+            return any(sounds_same(sound(one, a, b), sound(two, a + by, b + by), louder) for by, a, b in tries if a + by >= 0 and b + by <= self.b.length)
+
+        return {id(f) for f in asked if all(same(*stretch) for stretch in f.heard)}
+
+    @staticmethod
+    def hear(*events: dict) -> tuple:
+        """The stretches that show whether two sounds are the same: all of a short one, three pieces of a long one."""
+        start, end = min(e["start"] for e in events), max(e["end"] for e in events)
+        if end - start <= 1500:
+            return ((start - 50, max(end, start + 50) + 50),)
+        return tuple((start + share * (end - start) - 250, start + share * (end - start) + 250) for share in (0.15, 0.5, 0.85))
+
+    def seen_same(self, asked: list[Fault], *films) -> set[int]:
         cuts = []
         for side, film in zip((self.a, self.b), films):
             wanted = defaultdict(list)
@@ -731,13 +792,11 @@ class Check:
                     wanted[int(np.abs(film.times * side.time - ms).argmin())].append((n, m))
             found, picks = {}, sorted(wanted)
             jumps = [k for k in range(1, len(picks)) if film.times[picks[k]] - film.times[picks[k - 1]] > 3000]
-            for first, stop in pairwise([0, *jumps, len(picks)]):  # reading on is cheaper than jumping only for a few seconds
+            for first, stop in pairwise([0, *jumps, len(picks)] if picks else []):  # reading on is cheaper than jumping only for a few seconds
                 for frame in film.frames(film.times[picks[first]] - 1, film.times[picks[stop - 1]] + 1, pick=set(picks[first:stop])):
                     found |= {(n, m): self.crop(side, frame.image, *asked[n].where[1:]) for n, m in wanted[frame.index]}
             cuts.append(found)
-        same = {n for n in range(len(asked)) if all(looks_same(cuts[0].get((n, m)), cuts[1].get((n, m))) for m in range(len(asked[n].where[0])))}
-        gone = {id(asked[n]) for n in same}
-        self.faults = [f for f in self.faults if id(f) not in gone]
+        return {id(f) for n, f in enumerate(asked) if all(looks_same(cuts[0].get((n, m)), cuts[1].get((n, m))) for m in range(len(f.where[0])))}
 
     def crop(self, side: Side, image: np.ndarray, place: list[float] | None, tall: float | None) -> np.ndarray:
         """That part of a frame, as large in both videos: letters two blocks high, other things fifteen blocks long."""
@@ -793,8 +852,7 @@ class Check:
 
     def report(self) -> str:
         a, b = self.a, self.b
-        replaced = len(self.other) >= max(2, 0.7 * len(self.pairs))
-        for i in () if replaced else self.other:
+        for i in () if self.replaced else self.other:
             one, two = a.shots[i], b.shots[self.pairs[i]]
             text = f"{two['id']} ({span(two)}) shows another picture than {one['id']} of the original. Look at stills/{two['id']}.webp and the original's stills/{one['id']}.webp."
             self.judge(("shots", two["id"]), 3, 1, 1, "picture", two["start"], text)
@@ -811,7 +869,7 @@ class Check:
             lines += [f"And {len(rows) - MOST} smaller ones. Fix these first, then compare again."] if len(rows) > MOST else []
         else:
             lines = [f"{name}: {'the same as far as it was measured' if self.blind else 'same'}. All {good} things fit within the measuring error."]
-        if replaced:
+        if self.replaced:
             lines.append(f"{len(self.other)} of {len(self.pairs)} shots show other pictures. Right if you replaced the footage.")
         if unsure := [f.text for f in self.faults if not f.sure]:
             lines.append(f"Too poorly measured to be sure, look yourself: {' '.join(unsure[:4])}" + (f" And {len(unsure) - 4} more." if len(unsure) > 4 else ""))

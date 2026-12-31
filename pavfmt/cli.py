@@ -170,6 +170,7 @@ def finish(timeline: dict, job: Job, folder: Path) -> dict:
     import numpy as np
 
     from . import sheets
+    from .check import doubled
 
     begun = time.time()
     if parts := brief.split(timeline):
@@ -183,6 +184,7 @@ def finish(timeline: dict, job: Job, folder: Path) -> dict:
         shutil.rmtree(folder / kind, ignore_errors=True)
     try:
         timeline["pictures"] = sheets.draw(timeline, job, folder, samples, rate)
+        timeline["doubled"] = doubled(job.scan.ms, job.scan.diff, brief.shots_of(timeline))
     except Exception as problem:  # a brief without pictures is worth more than none
         timeline["pictures"] = []
         timeline["warnings"].append(f"The pictures could not be drawn: {type(problem).__name__}: {problem}"[:300])
