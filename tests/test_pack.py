@@ -166,6 +166,19 @@ def test_print_on_things_is_told_apart_from_added_text():
     assert "text: 1.20-1.90 “Step 2”, title · in the scene: 1.10-2.00 “ALMOND”" in text
 
 
+@pytest.mark.parametrize(
+    ("ease", "curve", "power"),
+    [("in", ["cubic", "quad"], lambda p: p**3), ("out", ["quad"], lambda p: 1 - (1 - p) ** 2), ("in-out", ["expo"], lambda p: np.where(p < 0.5, 32 * p**6, 1 - 32 * (1 - p) ** 6)), ("overshoot", ["back"], lambda p: 1 + 2.70158 * (p - 1) ** 3 + 1.70158 * (p - 1) ** 2)],
+)
+def test_a_curve_is_given_as_numbers_that_draw_it(ease, curve, power):
+    x1, y1, x2, y2 = brief.bezier({"ease": ease, "curve": curve, "overshoot": 10})
+    s, p = np.linspace(0, 1, 1000), np.linspace(0, 1, 50)
+    along = lambda a, b: 3 * (1 - s) ** 2 * s * a + 3 * (1 - s) * s**2 * b + s**3
+    assert np.abs(np.interp(p, along(x1, x2), along(y1, y2)) - power(p)).max() < 0.02
+    slide = event("move", 1200, 1800, box_from=[0, 0, 9, 9], box_to=[90, 0, 9, 9], ease=ease, curve=curve)
+    assert "cubic-bezier(" in brief.around(timeline([*SHOTS, slide]), 1200, 1800)
+
+
 def test_a_moment_lists_what_is_there_and_how_far_the_neighbours_are():
     said = event("word", 1200, 1500, "voice", text="hello", speaker="A")
     text = brief.around(timeline([*SHOTS, said]), 1300, 1300)
@@ -239,6 +252,17 @@ def test_more_shots_than_cells_are_taken_from_the_whole_video():
     assert {int(t // 1000) for t in times[every]} == set(range(100))
 
 
+def test_a_wild_stretch_does_not_take_the_cells_of_a_calmer_one():
+    times = np.arange(0, 32_000, 40.0)
+    rng = np.random.default_rng(0)
+    looks = np.cumsum(rng.normal(0, 1, (800, 40)), 0).astype(np.float32)  # calm: slowly something else
+    looks[200:340] = rng.normal(0, 60, (140, 40))  # wild: always new
+    picked = times[sheets.choose(timeline([event("shot", 0, 32_000, id="S01", n=1)], 32_000), times, looks, np.ones(800), 0, 32_000, 20)]
+    assert len(picked) == 20 and np.diff([0, *picked, 32_000]).max() <= 4900
+    still = times[sheets.choose(timeline([event("shot", 0, 32_000, id="S01", n=1)], 32_000), times, np.zeros((800, 40), np.float32), np.ones(800), 0, 32_000, 20)]
+    assert len(still) == 1  # nothing to see twice
+
+
 def test_many_titles_get_more_pages():
     texts = [event("text", t, t + 900, "text", id=f"text{t}", text=f"title {t}", role="title") for t in range(0, 30_000, 1000)]
     assert sheets.moments(timeline([*SHOTS, *texts], 30_000), 0, 30_000) == 30
@@ -283,6 +307,17 @@ def test_listen_leaves_out_pictures_and_beats_but_no_word_that_is_said():
     events = [event("speech", 1000, 2000, "voice", text="Now beat the eggs"), event("beat", 1500, 1500, "music", down=True), event("camera", 1000, 2000, move="rotate", amount=7)]
     heard = brief.around(timeline([*SHOTS, *events]), 1000, 2000, heard=True)
     assert "Now beat the eggs" in heard and "first of its bar" not in heard and "turns" not in heard and "cut" not in heard
+
+
+def test_listen_tells_where_the_sound_jumps_up_outside_of_words():
+    rng, t = np.random.default_rng(0), np.arange(3 * 48000) / 48000
+    wave = rng.normal(0, 0.003, len(t))
+    wave += (t > 0.5) * np.exp(-(t - 0.5).clip(0) * 12) * 0.4 * np.sin(2 * np.pi * 80 * t)  # a boom
+    wave[round(1.2 * 48000) : round(1.23 * 48000)] += rng.normal(0, 0.1, round(0.03 * 48000))  # a click
+    wave += ((t > 2) & (t < 2.4)) * 0.3 * np.sin(2 * np.pi * 300 * t)  # a word
+    rows = look.rises(wave.astype(np.float32), [(2000, 2400)])
+    assert [name for _, _, name in rows] == ["low", "middle and high"]
+    assert abs(rows[0][0] - 500) < 12 and abs(rows[1][0] - 1200) < 12 and rows[0][1] > 15
 
 
 def test_listen_cuts_the_sound_on_the_picture_clock(pack):
@@ -335,6 +370,26 @@ def test_several_times_at_once_and_a_box_in_any_shell(pack, capsys, box):
     assert "1.20_40-20-100-40.webp" in found and "5 frames, 1.40 to 1.56" in found
     main(["at", str(pack.folder), "0.5,1.0-1.2"])
     assert capsys.readouterr().out.count("· S0") == 2
+
+
+def test_look_and_listen_take_words_for_the_time_they_are_said(tmp_path, monkeypatch):
+    from pavfmt.cli import closer
+
+    said = [event("word", t, t + 200, "voice", id=f"w{t}", text=w) for t, w in ((800, "a"), (900, "couple"), (1100, "hours"), (2500, "hours"))]
+    caption = event("text", 850, 1350, "text", text="couple hours", role="caption", box=[0, 0, 9, 9])
+    pack = Pack(tmp_path, timeline([*SHOTS, *said, caption]))
+    assert notes.moments(pack, ["1.5", "couple hours"], spans=False) == ["1.5", "0.95", "1.15"]  # one in each shot, the caption adds none
+    assert notes.moments(pack, ["hours", "2-3"], spans=True) == ["1.10-1.30", "2.50-2.70", "2-3"]
+    with pytest.raises(SystemExit, match="not said or shown(.|\n)*Give a time"):
+        notes.moments(pack, ["6.5s"], spans=False)
+    asked = []
+    monkeypatch.setattr(Pack, "open", lambda given: pack)
+    monkeypatch.setattr(look, "look", lambda pack, given, *rest: asked.append(given) or "")
+    monkeypatch.setattr(look, "listen", lambda pack, given: asked.append(given) or "")
+    closer(["look", "a.pavfmt", "couple", "hours"])
+    closer(["look", "a.pavfmt", "couple hours", "--every"])
+    closer(["listen", "a.pavfmt", "couple hours"])
+    assert asked == ["0.95,1.15", "0.90-1.30", "0.40-1.80"]
 
 
 def test_many_short_stretches_share_sheets(pack, capsys):
@@ -413,6 +468,11 @@ def test_a_file_given_as_the_folder_is_refused_in_words(tmp_path, video):
     (tmp_path / "notes.txt").write_text("x")
     with pytest.raises(SystemExit, match="Cannot write .*notes.txt. Use a folder"):
         main([str(video), "--out", str(tmp_path / "notes.txt")])
+
+
+def test_a_link_is_not_a_file(capsys):
+    with pytest.raises(SystemExit, match="fetch the video first"):
+        main(["https://example.org/a.mp4"])
 
 
 def test_a_second_run_reuses_the_pack(pack, video, capsys):

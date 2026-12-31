@@ -370,11 +370,14 @@ def choose(timeline: dict, times: np.ndarray, looks: np.ndarray, sharp: np.ndarr
             show(max(0, int(np.searchsorted(t, spot + 0.5, side="right")) - 1))
     gap = 2000 if end - start <= SHORT else max(10_000, (end - start) / most)
     while len(chosen) < most:
+        marks = np.sort([start, *t[chosen], end])
+        wide = int(np.diff(marks).argmax())
+        a, b = marks[wide], marks[wide + 1]
+        inside = np.abs(t - (a + b) / 2) < (b - a) / 4
         i = int((far * crisp).argmax())
-        if far[i] < enough:
-            marks = np.sort([*t[chosen], end])
-            wide = int(np.diff(marks).argmax())
-            a, b = marks[wide], marks[wide + 1]
+        if b - a > 3 * (end - start) / most and far[inside].max(initial=0) > enough / 2:  # one wild stretch must not take the cells of all others
+            i = int(np.where(inside, far * crisp, -1).argmax())
+        elif far[i] < enough:
             if b - a <= gap or far[(t > a) & (t < b)].max(initial=0) < 2:  # a held picture needs no second cell
                 break
             i = int(np.searchsorted(t, (a + b) / 2))

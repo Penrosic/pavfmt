@@ -105,7 +105,7 @@ def prepare(how: str, clip: str, data: Path, packs: Path | None, box: Path) -> s
         shutil.copytree(packs / name, box / name)
         shutil.copy(video, box / video.name)
         shutil.copy(Path(__file__).parents[1] / "skills" / "watch-video" / "SKILL.md", box / "HOW-TO-READ.md")
-        return MATERIAL[how].format(box=box / name, how=f"Start with {box}/HOW-TO-READ.md, then {box / name}/brief.md.")
+        return MATERIAL[how].format(box=box / name, how=f"Open {box}/HOW-TO-READ.md and {box / name}/brief.md with Read, in one step, before anything else.")
     return MATERIAL[how].format(box=box, how="{how}")
 
 

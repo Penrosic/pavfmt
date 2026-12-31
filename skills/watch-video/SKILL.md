@@ -14,6 +14,8 @@ If the command is missing, install it once: `uv tool install git+https://github.
 
     pavfmt VIDEO
 
+VIDEO is a file. pavfmt fetches nothing: for a link, ask the user for the file, or get it first if they may have it.
+
 This prints the brief and saves everything in the folder `VIDEO.pavfmt`, called PACK below. Read the whole print, uncut by `head` or `tail`. `PACK/brief.md` is the same text, for when you cannot run commands. A new video takes minutes: give the command ten, or run it in the background. If it is cut off, run it again: it goes on where it stopped.
 
 Then open every file in `PACK/sheets/`, all in one step, also when the brief seems to be enough: it has no words for who and what is in the picture. Each cell shows its time and shot above, and under it what is said until the next cell. A yellow bar marks the first cell of a shot. If PACK is there already, open `PACK/brief.md` and `PACK/sheets/01.webp` in one step, and the other sheets the brief names in the next.
@@ -25,14 +27,14 @@ Then open every file in `PACK/sheets/`, all in one step, also when the brief see
 Go on only if a part of the answer is still missing or marked `?`: print too small to read on a sheet, a detail between two cells, how one join or fast move goes frame by frame. Ask for all of it in one step, with every time in one command:
 
     pavfmt at PACK 6.75 14-16 "some words"           all that was measured at a time, in a stretch, and wherever words are said or shown
-    pavfmt look PACK 6.75 14.2 20.6                  those frames, full size
+    pavfmt look PACK 6.75 14.2 "some words"          those frames, full size, and the one while the words are said or shown
     pavfmt look PACK 6.4-7.1 14.0-14.3 --every       every frame of these stretches
     pavfmt look PACK 6.4-9.1 --fps 10                ten a second
     pavfmt look PACK 6.75 14.2 --box 640,1000,165,80 only that part, from the original pixels: small print, a face
     pavfmt look PACK 6.70,6.77 --diff                two frames and what changed between them
     pavfmt listen PACK 6-9                           the sound as a picture, as text and as a .wav
 
-`at` costs almost nothing and gives the boxes for `--box`. `look` and `listen` write a picture and print where it is. Open it: you have seen nothing until you do. Times are seconds, boxes are x,y,width,height in pixels of the video.
+For a few seconds `at` costs almost nothing, and it gives the boxes for `--box`. `look` and `listen` write a picture and print where it is. Open it: you have seen nothing until you do. Times are seconds, boxes are x,y,width,height in pixels of the video.
 
 The brief names the pictures, so do not list the folder. `PACK/stills/` has one full-size frame per shot, in videos of up to 60 shots. `PACK/sound/` draws the whole sound of a video of up to a minute: open it only for what a sound is like, its times are in the brief. `timeline.json` is for programs: `at` says the same in words.
 

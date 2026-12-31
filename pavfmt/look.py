@@ -154,6 +154,29 @@ def change(a, b, box) -> Image.Image:
     return page
 
 
+def rises(sound: np.ndarray, known: list[tuple[float, float]], most: int = 12) -> list[tuple[float, float, str]]:
+    """The strongest jumps in level as (ms, dB, low, middle or high), but for those that begin with or in what is `known`: words and beats."""
+    hop, wide = 240, 480  # 5 and 10 ms
+    if len(sound) < 40 * hop:
+        return []
+    rows = np.lib.stride_tricks.sliding_window_view(sound, wide)[::hop] * np.hanning(wide).astype(np.float32)
+    power = np.abs(np.fft.rfft(rows, axis=1)) ** 2
+    bands = np.stack([power[:, a:b].sum(1) for a, b in ((0, 3), (3, 30), (30, None))], 1)  # 100 Hz a bin
+    level = 10 * np.log10(np.maximum(bands, 1e-6 * bands.max() + 1e-12))  # what lies 60 dB under the loudest is silence
+    total = np.vstack([np.zeros(3), np.cumsum(level, 0)])
+    mean = lambda a, b: (total[b] - total[a]) / (b - a)[:, None]  # over the 40 ms after a moment, against the 60 ms before it
+    k = np.arange(12, len(level) - 8)
+    step = mean(k, k + 8) - mean(k - 12, k)
+    best, found = step.max(1), []
+    for i in np.argsort(-best):
+        ms = float(k[i] * 5 + 5)
+        if best[i] < 9 or len(found) == most:
+            break
+        if all(abs(ms - at) > 80 for at, _, _ in found) and not any(a - 40 < ms < b for a, b in known):
+            found.append((ms, float(best[i]), " and ".join(name for name, by in zip(("low", "middle", "high"), step[i]) if by > best[i] - 6)))
+    return sorted(found)
+
+
 def listen(pack: Pack, given: str) -> str:
     start, end = inside(pack, *when(given))
     media = pack.media
@@ -179,4 +202,8 @@ def listen(pack: Pack, given: str) -> str:
         f.setframerate(48000)
         f.writeframes(clip.tobytes())
     heard = at(pack, given, heard=True).splitlines()
+    known = [(e["start"] - start + before, max(e["end"], e["start"] + 40) - start + before) for e in pack.timeline["events"] if e["kind"] in ("word", "beat")]
+    jumps = [(ms - before + start, by, band) for ms, by, band in rises(stereo.mean(1), known)]
+    if told := [f"{clock(ms)} +{by:.0f} dB {band}" for ms, by, band in jumps if start <= ms < end]:
+        heard.append(f"  sudden rises, but for words and beats, to 0.01 s: {', '.join(told)}")
     return f"{pack.folder / name}.webp · {cost:,} tokens\n{pack.folder / name}.wav · for a reader that can hear\n" + "\n".join(heard[:80])

@@ -25,7 +25,8 @@ HELP = """pavfmt VIDEO [--out DIR] [--again]        make the pack and print its 
             [--sound N]                   from the N-th sound track, where the video has several
 pavfmt at PACK 6.75                       every event at a moment, or in a range such as 6-9
 pavfmt at PACK "some words"               every time they are said or shown
-pavfmt look PACK 6.75                     a full-size frame; 6.4-7.1 for a sheet of a stretch
+pavfmt look PACK 6.75                     a full-size frame; 6.4-7.1 for a sheet of a stretch;
+                                          "some words" for the frame while they are said or shown
             [--every | --fps N]           all frames of the stretch, or N a second
             [--box x,y,w,h]               that part only, from the original pixels
             [--diff]                      with two times, 6.70,6.77: what changed
@@ -217,7 +218,8 @@ def make(video: Path, out: Path | None, again: bool, track: int | None = None) -
     import shutil
 
     if not video.is_file():
-        raise SystemExit(f"There is no file {video}.")
+        link = " pavfmt reads files, not links: fetch the video first." if re.match(r"https?:", str(video)) else ""
+        raise SystemExit(f"There is no file {video}.{link}")
     folder = folder_for(video, out)
     if not again and (kept := Pack.kept(folder, video, track)):
         return show(kept)
@@ -264,7 +266,7 @@ def closer(args: list[str]) -> str:
     from . import look
 
     if a.command == "listen":
-        return "\n\n".join(look.listen(pack, w) for w in what)
+        return "\n\n".join(look.listen(pack, w) for w in notes.moments(pack, what, spans=True, around=500))
     try:
         box = [round(float(n)) for n in numbers[:4]]
     except (ValueError, OverflowError):
@@ -273,6 +275,7 @@ def closer(args: list[str]) -> str:
         raise SystemExit("--box needs four numbers: x,y,width,height. Width and height are at least 1.")
     if a.fps is not None and not 0 < a.fps <= 1000:
         raise SystemExit("--fps needs a number of frames a second, such as 10.")
+    what = notes.moments(pack, what, spans=a.every or bool(a.fps))
     moments = [w for w in what if "-" not in w]
     spans = [w for w in what if "-" in w]
     asked = ([",".join(moments)] if moments else []) + ([" ".join(spans)] if spans else [])

@@ -27,7 +27,7 @@ Put a copy of [../scripts/redraw.py](../scripts/redraw.py) beside your script. Y
 
 - **Background**: the frame from before the graphics come or after they go. A thing with fine edges, such as a pointer or a logo you may use, is cut out of a frame.
 - **Fonts**: one `font` call for each style of text, ten seconds each. Under 15 px letters are too small to tell: take the font of their neighbours. Several fonts share the same letters, so an equal error is no doubt.
-- **Moves**: take time and curve from the brief. `curve` in `timeline.json` names the power: 2 quad, 3 cubic, 4 quart. Cubic is the usual one. Then run `follow` over each move once. What slides in from outside keeps its full size and starts just outside, so its real start is a little before it is first seen.
+- **Moves**: take time and curve from the brief. `at` writes the curve as a cubic-bezier, and `curve` in `timeline.json` names its power: 2 quad, 3 cubic, 4 quart. Cubic is the usual one. Then run `follow` over each move once. What slides in from outside keeps its full size and starts just outside, so its real start is a little before it is first seen.
 - **Measure what a line leaves open**: how a text comes in when the brief names no way, how long a fade takes, where a slide starts, letters a second, colours of a panel, corners. For sounds: pitch, how fast it dies away, how loud the background is.
 - **Footage that seems still** may sway by a few pixels. If `apart` is bad everywhere and not in one place, that is why.
 - **If the brief lets a thing go and a later cell still shows it**, the picture is right.

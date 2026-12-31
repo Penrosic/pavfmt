@@ -1307,11 +1307,33 @@ def _first(text: str, words: int) -> str:
     return text if len(row) <= words else " ".join(row[:words]) + "…”"
 
 
+# How a move that speeds up, or is slow at both ends, is written in web and motion tools, by the power of its curve. At most 1.5% off.
+BEZIER = {
+    "in": {"sine": (0.03, 0, 0.38, 0.01), "quad": (0.33, 0, 0.67, 0.33), "cubic": (0.33, 0, 0.67, 0), "quart": (0.43, 0.01, 0.73, -0.08), "expo": (0.47, 0.05, 0.8, -0.26)},
+    "in-out": {"sine": (0.39, 0.09, 0.61, 0.91), "quad": (0.48, 0.04, 0.52, 0.96), "cubic": (0.62, -0.04, 0.38, 1.04), "quart": (0.71, -0.09, 0.29, 1.09), "expo": (0.82, -0.15, 0.18, 1.15)},
+}
+
+
+def bezier(d: dict) -> tuple[float, ...] | None:
+    """The four numbers of the curve of a move. Of several that fit as well the usual one, cubic, or the one in the middle."""
+    names = d.get("curve") or []
+    if d.get("ease") == "overshoot":
+        past = d.get("overshoot", 10)
+        return 0.33, 1.27 if past < 6 else 1.57 if past < 17 else 2, 0.67, 1
+    table = BEZIER["in" if d.get("ease") == "out" else d.get("ease", "")] if d.get("ease") in ("in", "out", "in-out") and names else {}
+    fits = [name for name in table if name in names]
+    if not fits:
+        return None
+    x1, y1, x2, y2 = table["cubic" if "cubic" in fits else fits[len(fits) // 2]]
+    return (round(1 - x2, 2), round(1 - y2, 2), round(1 - x1, 2), round(1 - y1, 2)) if d["ease"] == "out" else (x1, y1, x2, y2)
+
+
 def _numbers(d: dict) -> str:
     """What only someone who copies or crops needs."""
     found = [f"at {box(d['box'])}", f"letters {d['height']:.0f} px high"] if "box" in d and "height" in d else []
     found += [d["colour"]] if d.get("colour") else []
     found += [f"frame {d['frame']}"] if "frame" in d else []
+    found += [f"cubic-bezier({', '.join(f'{v:g}' for v in curve)})"] if (curve := bezier(d)) else []
     return "".join(f", {x}" for x in found)
 
 
@@ -1351,20 +1373,27 @@ def around(timeline: dict, start: float, end: float, heard: bool = False) -> str
 
 
 def find(timeline: dict, findings: list[dict], phrase: str, near: bool = True) -> str:
-    """Every time a phrase is said, shown or noted. It may run over several captions or words.
+    """Every time a phrase is said, shown or noted, as lines."""
+    like, rows = hits(timeline, findings, phrase, near)
+    head = [f"“{phrase}” is not said or shown as measured. Near it:"] if like and rows else []
+    return "\n".join(head + [line for _, _, line in rows])
 
-    When it is nowhere, what comes `near` it: names are misheard and people misquote."""
+
+def hits(timeline: dict, findings: list[dict], phrase: str, near: bool = True) -> tuple[bool, list[tuple[float, float, str]]]:
+    """Start, end and a line for every time a phrase is said, shown or noted. It may run over several captions or words.
+
+    When it is nowhere, what comes `near` it, and True: names are misheard and people misquote."""
     want = "".join(tokens(phrase))
     b = Brief(timeline, findings, FULL, 0, timeline["source"]["duration"])
     rows = {how: [(token, e) for e in b.of(kind) for token in tokens(e["data"]["text"])] for how, kind in (("said", "word"), ("shown", "text"))}
-    hits = [(how, i, j) for how, row in rows.items() for i, j in _places([token for token, _ in row], want)]
+    places = [(how, i, j) for how, row in rows.items() for i, j in _places([token for token, _ in row], want)]
     noted = [f for f in findings if phrase.lower() in f["text"].lower()]
-    like = not hits and not noted
+    like = not places and not noted
     if like and near:
         close = [(ratio, how, i, j) for how, row in rows.items() for ratio, i, j in _alike([token for token, _ in row], want, len(tokens(phrase)))]
-        hits = [hit for _, *hit in sorted(close, reverse=True)[:5]]
-    lines = [(f["start"], f"{span(f)} a reader saw: {f['text']}") for f in noted]
-    for how, i, j in hits:
+        places = [place for _, *place in sorted(close, reverse=True)[:5]]
+    lines = [(f["start"], f["end"], f"{span(f)} a reader saw: {f['text']}") for f in noted]
+    for how, i, j in places:
         row = rows[how]
         first, last = row[i][1], row[j][1]
         if last["start"] - first["end"] > 2000:
@@ -1372,9 +1401,8 @@ def find(timeline: dict, findings: list[dict], phrase: str, near: bool = True) -
         around = " ".join(dict.fromkeys(e["data"]["text"] for _, e in row[max(0, i - 4) : j + 5])) if how == "said" else first["data"]["text"]
         shot = b.shots[max(0, bisect_right(b.starts, first["start"] + 1) - 1)]["id"]
         who = f" by {first['data']['speaker']}" if how == "said" and len(b.speakers) > 1 else ""
-        lines.append((first["start"], f"{clock(first['start'])}-{clock(last['end'])} {how}{who} in {shot}: “{around}”"))
-    head = [f"“{phrase}” is not said or shown as measured. Near it:"] if like and lines else []
-    return "\n".join(head + [line for _, line in sorted(lines)])
+        lines.append((first["start"], last["end"], f"{clock(first['start'])}-{clock(last['end'])} {how}{who} in {shot}: “{around}”"))
+    return like, sorted(lines)
 
 
 def _places(tokens: list[str], want: str) -> list[tuple[int, int]]:

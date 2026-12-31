@@ -6,7 +6,7 @@ import re
 from itertools import groupby
 from pathlib import Path
 
-from .brief import LIMIT, all_items, around, clock, find, left, settle, shots_of
+from .brief import LIMIT, all_items, around, clock, find, hits, left, settle, shots_of
 from .pack import Pack
 
 
@@ -56,6 +56,26 @@ def at(pack: Pack, given: str, heard: bool = False) -> str:
     if len(text) > LIMIT:
         text = text[:LIMIT].rsplit("\n", 1)[0] + "\nMore than fits. Ask for a shorter stretch."
     return text
+
+
+def moments(pack: Pack, what: list[str], spans: bool, around: float = 0) -> list[str]:
+    """What `look` and `listen` are asked for, phrases turned into the time they are said or shown: a stretch, or a moment in each shot it runs through."""
+    found: list[str] = []
+    for given in asked(pack, what):
+        if is_time(given):
+            found.append(given)
+            continue
+        like, rows = hits(pack.timeline, pack.findings, given)
+        if like:
+            raise SystemExit(f"{at(pack, given)}\nGive a time as 6.75, a range as 6.4-7.1, or words as they are said.")
+        times: list[tuple[float, float]] = []
+        for start, end, _ in sorted(rows, key=lambda row: row[1] - row[0]):  # what is said and shown at once counts where it is said
+            if end - start < 60_000 and all(end <= a or start >= b for a, b in times):
+                times.append((start, end))
+        for start, end in sorted(times)[:12]:
+            inside = [(max(start, s["start"]), min(end, s["end"])) for s in shots_of(pack.timeline) if s["start"] < end - 1 and s["end"] > start + 1]
+            found += [f"{clock(max(0, start - around))}-{clock(end + around)}"] if spans else [clock((a + b) / 2) for a, b in inside[:6]]
+    return found
 
 
 def open_items(pack: Pack, part: str) -> str:
