@@ -39,9 +39,9 @@ def test_frames_keep_the_files_own_times_and_count_from_the_first(tmp_path):
 
 
 def test_reading_from_a_key_frame_starts_there(tmp_path):
-    media = film(tmp_path / "a.mkv", [100 + 40 * i for i in range(20)])
-    assert media.keys.tolist() == media.times.tolist()  # this codec stores only whole pictures
-    assert next(media.frames(start=media.keys[7])).index == 7
+    media = film(tmp_path / "a.mkv", [100 + 40 * i for i in range(30)])
+    assert media.keys[0] == 0 and set(media.keys) < set(media.times)
+    assert next(media.frames(start=media.keys[-1])).ms == media.keys[-1]
 
 
 def test_whole_millisecond_times_do_not_bend_the_frame_rate(tmp_path):
