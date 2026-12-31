@@ -149,8 +149,15 @@ class Reader:
         return found
 
 
-def run(job: Job) -> None:
+def ahead(job: Job) -> Reader:
+    """A reader with its models loaded, while the pictures are still being read."""
     reader = Reader()
+    reader.finder, reader.net(*DRAFT), reader.net(*READ)
+    return reader
+
+
+def run(job: Job) -> None:
+    reader = job.once(ahead)
     places = stroke_changes(job)
     moments = reading_frames(places, job.media.frame_ms)
     tracks = count(job, reader, link(job, look(job, reader, moments, places), moments))

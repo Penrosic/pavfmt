@@ -22,7 +22,7 @@ if TYPE_CHECKING:  # so that `at` and `note` answer at once
     from .core import Event, Job
 
 NEXT = {"shots": ("motion", "text", "people"), "speech": ("music",), "music": ("sound",)}  # analysers that build on another
-AHEAD = ("music", "sound")  # analysers with a part `ahead` that needs no other: worked out while the words are being recognised
+AHEAD = {"text": "shots", "music": "speech", "sound": "speech"}  # analysers with a part `ahead` that needs no other, begun beside these
 NEEDS = {"shots": ("scan", "pictures"), "speech": ("mono16", "sound")}  # what they all read first
 
 HELP = """pavfmt VIDEO [--out DIR] [--again]        make the pack and print its brief
@@ -169,8 +169,8 @@ def measure(job: Job, video: Path, folder: Path) -> dict:
     mark, saved, done = f"{SCHEMA} {tool()} {fingerprint(video)} {job.media.track}", folder / ".work", []
     names = ("shots", "speech") if job.media.has_audio else ("shots",)
     with ThreadPoolExecutor(len(AHEAD)) as early:
-        for name in AHEAD:
-            if "speech" in names and not (saved / f"{name}.json").is_file():
+        for name, beside in AHEAD.items():
+            if beside in names and not (saved / f"{name}.json").is_file():
                 early.submit(lambda name=name: job.once(import_module(f".{name}", __package__).ahead))  # what fails here fails again in its stage, which says so
         run(job, names, saved, mark, done)
     from . import captions, finish as shots_made, text  # not before the pictures are being read: text loads a lot
