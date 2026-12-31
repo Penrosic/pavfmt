@@ -9,6 +9,7 @@ import pytest
 from av.video.reformatter import ColorTrc
 
 from pavfmt.media import Media, _to_sdr, _turn
+from pavfmt.scan import Scan
 
 
 def film(path, times_ms, sound_from=None, size=(64, 48), stretch=1, codec="ffv1"):
@@ -315,6 +316,17 @@ def test_what_is_not_a_video_says_what_it_is(tmp_path):
             Media(tmp_path / name)
 
 
+def test_a_copy_protected_file_is_refused_as_that(tmp_path):
+    lock = {"encryption_scheme": "cenc-aes-ctr", "encryption_key": "76a6c65c5ea762046bd749a2e632ccbb", "encryption_kid": "a7e61c373e219033c21091fa607bf3b8"}
+    with av.open(str(tmp_path / "a.mp4"), "w", options=lock) as box:
+        v = box.add_stream("libx264", 25, width=64, height=48, pix_fmt="yuv420p")
+        for i in range(20):
+            box.mux(v.encode(av.VideoFrame.from_ndarray(np.full((48, 64, 3), 10 * i, np.uint8), "rgb24")))
+        box.mux(v.encode(None))
+    with pytest.raises(ValueError, match="copy-protected"):
+        Media(tmp_path / "a.mp4")
+
+
 def test_a_file_without_one_whole_picture_is_refused(tmp_path):
     data = bytearray(recording(tmp_path / "a.mp4", [], options={"x264-params": "keyint=50"}).read_bytes())
     at = data.index(b"mdat") + 4
@@ -360,3 +372,11 @@ def test_picked_frames_are_the_same_and_the_others_are_not_all_decoded(tmp_path,
     picked = {f.index: f.image for f in media.frames(pick=wanted)}
     assert set(picked) == wanted and all(np.array_equal(picked[i], every[i]) for i in wanted)
     assert codec != "libx264" or name.endswith(".ts") or len(out) < 55
+
+
+@pytest.mark.parametrize("times", [[0] * 30, [0] * 20 + [40] * 10])
+def test_frames_that_all_carry_one_time_are_counted(tmp_path, times):
+    media = film(tmp_path / "a.mkv", times)
+    assert len(media.times) == 30 and [f.index for f in media.frames()] == list(range(30))
+    assert media.fps == 25 and "evenly spaced, 25 a second" in media.warnings[0]
+    assert [round(f.image.mean() / 10) for f in media.frames(pick={3, 9})] == [3, 9] and Scan(media).luma[20].any()

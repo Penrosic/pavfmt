@@ -141,6 +141,8 @@ class Media:
             tick = float(p.time_base) * 1000
             stays = (p.duration or 0) * tick
             if p.stream.index == self.picture:
+                if not rows and p.has_sidedata("encryption_info"):
+                    raise ValueError("it is copy-protected, so its pictures cannot be read")
                 rows.append((p.pts, p.dts, p.is_keyframe, stays, p.is_discard))
             elif p.pts is not None and not p.is_discard:
                 heard.append((p.pts * tick, p.pts * tick + stays))
@@ -149,12 +151,15 @@ class Media:
         if not rows:
             raise ValueError("it holds no pictures")
         # AVI stores an order and no times, and what is made of that goes wrong. Frames without times are counted as they come.
-        self.counted = box.format.name == "avi" or any(r[0] is None for r in rows)
-        ordered = all(r[1] is not None for r in rows)
+        alike = len({r[0] for r in rows}) < len(rows) / 2  # most carry the time of another
+        self.counted = box.format.name == "avi" or alike or any(r[0] is None for r in rows)
+        ordered = not alike and all(r[1] is not None for r in rows)
         tick = float(stream.time_base) * 1000
         if self.counted and not ordered:
             begin = next((r[0] for r in rows if r[0] is not None), 0) * tick
-            times = begin + np.arange(len(rows)) * (rows[0][3] or 40)
+            step = rows[0][3] if rows[0][3] >= 4 else 40
+            times = begin + np.arange(len(rows)) * step
+            self.warnings.append(f"The file does not say when its frames are shown. They are told as evenly spaced, {1000 / step:g} a second.")
         else:
             times = np.array([r[self.counted] * tick for r in rows])
         shown = np.sort(times) if self.counted else np.unique(times)  # where recordings overlap, the later frame covers the earlier
