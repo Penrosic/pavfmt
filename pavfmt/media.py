@@ -18,6 +18,8 @@ from av.stream import Disposition
 from av.video.reformatter import ColorTrc, Colorspace, Interpolation
 
 HDR = (ColorTrc.SMPTE2084, ColorTrc.ARIB_STD_B67)
+PLANAR = {"yuv420p", "yuvj420p", "yuv422p", "yuvj422p", "yuv444p", "yuvj444p"}  # 8 bits, grey in a plane of its own
+STUDIO = ((np.arange(256) - 16) * 255 / 219).round().clip(0, 255).astype(np.uint8)  # 16 to 235 stretched to 0 to 255
 HOLD = 200  # ms the sound may stick out before or after the picture and still count as together: codecs pad it by up to 100
 WAIT = 64  # packets until a decoder must have shown something: threads and reordering hold back up to 40 frames
 LARGE = 1 << 28  # bytes: 12 minutes of stereo
@@ -236,7 +238,7 @@ class Media:
         try:
             for a, b in [(start, end)] if pick is None else self._spans(pick, start, end):
                 first = int(np.searchsorted(self.times, a - 0.01))
-                box, found = self._reach(box, first)
+                box, found = self._reach(box, first, pick)
                 for index, frame in found:
                     if index < first:
                         continue
@@ -264,39 +266,54 @@ class Media:
         code.thread_type, code.thread_count = "AUTO", 4  # each holds a few frames: 20 were no faster and took 150 MB more at 1080p
         return box
 
-    def _reach(self, box, first: int) -> tuple:
+    def _reach(self, box, first: int, pick: Iterable[int] | None = None) -> tuple:
         """The open file, and (index, decoded frame) from a place in it no later than frame `first`."""
         near, back = sum(d.index <= first for d in self.doors), 1
         while True:
             door = self.doors[max(0, near - back)]
             if not box or not door.index:
                 box = self._open()
-            frames = self._from(box, door)
+            frames = self._from(box, door, pick)
             found = next(frames, None)
             if not door.index or found and found[0] <= first:
                 return box, chain([found] if found else [], frames)
             back *= 2  # where the picture is renewed in stripes, no frame is whole for a while after the door: begin further back
 
-    def _from(self, box, door: Door) -> Iterator:
-        """(index, decoded frame) from a key frame on. The first door is the start of a file just opened."""
+    def _from(self, box, door: Door, pick: Iterable[int] | None = None) -> Iterator:
+        """(index, decoded frame) from a key frame on. The first door is the start of a file just opened.
+        With `pick`, frames that no other frame is built from may be missing."""
         stream, packets = box.streams[self.picture], None
         if door.index:
             box.seek(door.aim, stream=stream, backward=True)
             if not (packets := self._after(box, door)):  # this kind of file cannot be jumped in
                 self.doors = self.doors[:1]
-                yield from self._from(self._open(), self.doors[0])
+                yield from self._from(self._open(), self.doors[0], pick)
                 return
             packets = takewhile(lambda _: index >= door.index or next(fed) < WAIT, packets)
         tick, index, fed = float(stream.time_base) * 1000, door.index - 1, count()
+        if pick is not None and not self.counted:
+            packets = self._lean(stream, packets or self._packets(box, self.picture), pick)
         for frame in self._decoded(box, self.picture, packets):
             if self.counted:
                 index += 1
             elif frame.pts is None:
                 continue
             else:
-                index = int(np.searchsorted(self.times, frame.pts * tick - self.origin + 0.01, "right")) - 1
+                index = self._index(frame.pts * tick)
             if 0 <= index < len(self.times):
                 yield index, frame
+
+    def _index(self, ms: float) -> int:
+        """The frame shown at a time of the file's own clock."""
+        return int(np.searchsorted(self.times, ms - self.origin + 0.01, "right")) - 1
+
+    def _lean(self, stream, packets: Iterator, pick: Iterable[int]) -> Iterator:
+        """The packets, with the decoder told to leave out every frame that is not wanted and that no other is built from.
+        That is a third of the work."""
+        tick = float(stream.time_base) * 1000
+        for p in packets:
+            stream.codec_context.skip_frame = "DEFAULT" if p.pts is None or self._index(p.pts * tick) in pick else "NONREF"
+            yield p
 
     def _after(self, box, door: Door) -> Iterator | None:
         """Packets from the key frame on. Transport streams land near it, on any frame."""
@@ -326,8 +343,11 @@ class Media:
         turned, across, down = _turn(frame)
         space = Colorspace.ITU709 if frame.colorspace == 2 and frame.height >= 720 else None
         hdr = frame.color_trc in HDR
-        small = frame.reformat(*(inner[::-1] if turned else inner), "rgb24" if hdr else fmt, src_colorspace=space, interpolation=Interpolation.AREA)
-        image = small.to_ndarray()
+        size = inner[::-1] if turned else inner
+        if fmt == "gray" and not hdr and frame.format.name in PLANAR:
+            image = _luma(frame, size)
+        else:
+            image = frame.reformat(*size, "rgb24" if hdr else fmt, src_colorspace=space, interpolation=Interpolation.AREA).to_ndarray()
         if hdr:
             image = _to_sdr(image, frame.color_trc)
             if fmt != "rgb24":
@@ -422,6 +442,14 @@ def _agree(sound: np.ndarray, rate: int) -> None:
             whole[hop:] += parts[1::2].reshape(-1)[:-hop]
             change[at : at + long] = whole[hop + at - low :][: len(change[at : at + long])]
     sound[:, 1] += change
+
+
+def _luma(frame, size: tuple[int, int]) -> np.ndarray:
+    """The grey picture a frame holds anyway, scaled. Turning its colours into grey costs ten times as much."""
+    plane = frame.planes[0]
+    luma = np.frombuffer(plane, np.uint8).reshape(-1, plane.line_size)[: frame.height, : frame.width]
+    luma = cv2.resize(luma, size, interpolation=cv2.INTER_AREA) if size != (frame.width, frame.height) else luma.copy()
+    return luma if frame.color_range == 2 or frame.format.name.startswith("yuvj") else cv2.LUT(luma, STUDIO)
 
 
 def _to_sdr(image: np.ndarray, curve: int) -> np.ndarray:
