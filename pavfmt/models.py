@@ -18,11 +18,15 @@ def fetch(repo: str, file: str, revision: str) -> Path:
         return Path(hf_hub_download(repo, file, revision=revision))
 
 
-def session(path: Path, threads: int = THREADS) -> ort.InferenceSession:
-    options = ort.SessionOptions()
-    options.intra_op_num_threads = threads
-    options.log_severity_level = 3
-    options.enable_cpu_mem_arena = False  # the arena keeps over 1 GB after long inputs
+def options(threads: int = THREADS) -> ort.SessionOptions:
+    how = ort.SessionOptions()
+    how.intra_op_num_threads = threads
+    how.log_severity_level = 3
+    how.enable_cpu_mem_arena = False  # the arena keeps over 1 GB after long inputs
     # waiting threads would otherwise burn the CPU that the other chain needs
-    options.add_session_config_entry("session.intra_op.allow_spinning", "0")
-    return ort.InferenceSession(str(path), options, providers=["CPUExecutionProvider"])
+    how.add_session_config_entry("session.intra_op.allow_spinning", "0")
+    return how
+
+
+def session(path: Path, threads: int = THREADS) -> ort.InferenceSession:
+    return ort.InferenceSession(str(path), options(threads), providers=["CPUExecutionProvider"])
