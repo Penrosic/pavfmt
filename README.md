@@ -31,6 +31,7 @@ pavfmt at reel.mp4 6.75              everything measured at that moment
 pavfmt at reel.mp4 "some words"      when they are said or shown
 pavfmt look reel.mp4 6.4-7.1 --every every frame of a stretch
 pavfmt listen reel.mp4 6-9           the sound as a picture and a .wav
+pavfmt note reel.mp4                 what is left for a reader with eyes to say
 pavfmt note reel.mp4 notes.txt       add what a reader saw to the brief
 pavfmt export reel.mp4               the edit as files for Premiere Pro, DaVinci Resolve and Final Cut Pro
 pavfmt style a.mp4 b.mp4 c.mp4       what several videos have in common

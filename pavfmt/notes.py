@@ -6,7 +6,7 @@ import re
 from itertools import groupby
 from pathlib import Path
 
-from .brief import LIMIT, all_items, around, clock, find, shots_of
+from .brief import LIMIT, all_items, around, clock, find, left, settle, shots_of
 from .pack import Pack
 
 
@@ -56,6 +56,12 @@ def at(pack: Pack, given: str) -> str:
     return text
 
 
+def open_items(pack: Pack, part: str) -> str:
+    """What a reader with eyes should still answer, in the whole pack or in one part."""
+    rows = [i for i in left(pack.timeline, pack.findings) if i["id"].startswith(part)]
+    return settle(rows) or "Nothing is open."
+
+
 def note(pack: Pack, file: Path) -> str:
     """Lines of `target | picture | what was seen`. A bad line stops nothing: the good ones are kept."""
     data = file.read_bytes()
@@ -72,9 +78,8 @@ def note(pack: Pack, file: Path) -> str:
             wrong.append(f"not saved: {line[:80]}\n  {problem}")
     if rows:
         pack.add(rows)
-    told = {f["target"] for f in pack.findings}
-    left = [i["id"] for i in all_items(pack.timeline) if i["id"] not in told and not (i["shots"] and told.issuperset(i["shots"]))]
-    return "\n".join([f"{len(rows)} saved in {pack.folder / 'brief.md'}", *wrong] + ([f"open: {', '.join(left)}"] if left else []))
+    still = [i["id"] for i in left(pack.timeline, pack.findings)]
+    return "\n".join([f"{len(rows)} saved in {pack.folder / 'brief.md'}", *wrong] + ([f"open: {', '.join(still)}"] if still else []))
 
 
 def finding(pack: Pack, line: str) -> dict:

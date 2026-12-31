@@ -126,8 +126,20 @@ def test_the_overview_finds_any_sentence_title_or_sudden_thing():
     assert len(made["parts"]) == 4 and len(overview) <= brief.LIMIT
     third = overview.split("parts/03.md")[1].split("parts/04.md")[0]
     assert "  431.25 shows “NO LIMITS”" in third and "  300.00 3-frame insert S51" in overview
-    assert all(f"  {t}.00 V1: “sentence number {t // 6}”" in overview for t in range(0, 720, 6))
+    assert "\n  0.00 V1: “sentence number 0” · 6.00 “sentence number 1” · " in overview
+    assert all(re.search(rf"\b{t}\.00 (V1: )?“sentence number {t // 6}”", overview) for t in range(0, 720, 6))
     assert "saw: A cook talks" in overview
+
+
+def test_the_overview_leaves_out_captions_and_joins_what_comes_at_once():
+    talk = [event("speech", 1000, 2000, "voice", text="now add one bell", speaker="V1")]
+    talk += [event("word", 1000 + 200 * i, 1150 + 200 * i, "voice", id=f"w{i}", text=w, speaker="V1") for i, w in enumerate("now add one bell".split())]
+    texts = [event("text", t, t + 900, "text", id=f"t{i}", text=x, role="title") for i, (t, x) in enumerate(((1200, "Add one"), (5000, "Export"), (5001, "Version 3.9"), (8000, "Done")))]
+    parts = [[0, 300_000], [300_000, 660_000]]
+    pictures = [{"file": "parts/01-01.webp", "kind": "sheets", "part": 0, "start": 0, "end": 300_000, "tokens": 9}]
+    text = brief.render(timeline([event("shot", 0, 660_000, id="S01", n=1), *talk, *texts], 660_000, parts=parts, pictures=pictures), [])
+    assert "  1.00 V1: “now add one bell”\n  5.00 shows “Export” / “Version 3.9” · 8.00 “Done”\n" in text
+    assert "parts/01.md 0.00-300.00 · S01-S01 · 0 sound effects · pictures parts/01-01.webp from 0.00\n" in text
 
 
 def test_print_on_things_is_told_apart_from_added_text():
@@ -289,6 +301,9 @@ def test_notes_reach_the_brief_and_unsupported_ones_do_not(pack, tmp_path):
     assert "  saw: A plain grey wall" in text and "  saw 1.40-2.00: The bar slides down" in text
     assert "wrong picture" not in text
     assert "1 of 2 shots" in text
+    still = notes.open_items(pack, "")
+    assert "W1 S01-S02 in sheets/01.webp" in still and "W2 0.00-3.00 Last: what is it for" in still
+    assert notes.open_items(pack, "P1W") == "Nothing is open."
 
 
 @pytest.mark.parametrize("box", [["--box", "40,20,100,40"], ["--box", "40,", "20,", "100,", "40"]])
@@ -488,7 +503,45 @@ def test_a_part_leaves_out_what_ended_where_it_begins():
 def test_lines_that_come_up_together_are_told_from_top_to_bottom():
     low, high = (event("text", a, 2500, "text", id=f"text{a}", text=t, role="title", box=[40, y, 90, 20]) for a, t, y in ((1200, "small print", 250), (1230, "headline", 40)))
     text = brief.render(timeline([*SHOTS, low, high]), [])
-    assert text.index("“headline”") < text.index("“small print”")
+    assert "text: 1.20-2.50 “headline”, title, top · with it “small print”, title, bottom\n" in text
+    low["end"] = 1900
+    assert "1.20-2.50 “headline”, title, top · with it until 1.90 “small print”" in brief.render(timeline([*SHOTS, low, high]), [])
+
+
+def test_a_page_of_text_stands_where_it_comes_in_time():
+    page = [event("text", 2000, 2900, "text", id=f"p{i}", text=f"row {i}", role="ui", box=[10, 40 * i, 50, 9], height=9) for i in range(5)]
+    text = brief.render(timeline([*SHOTS, event("text", 1200, 1700, "text", text="Menu", role="title"), *page]), [])
+    assert "text: 1.20-1.70 “Menu”, title · 2.00-2.90 a page of text, top left: “row 0”" in text
+
+
+def test_a_name_that_is_a_guess_stays_out_of_the_brief():
+    pop = event("effect", 1500, 1600, "sound", shape="pop", labels=[["Chewing", 0.62], ["Typing", 0.2]])
+    hum = event("ambience", 0, 3000, "sound", id="hum", labels=[["Bus", 0.17]])
+    made = timeline([*SHOTS, pop, hum])
+    text = brief.render(made, [])
+    assert "pop, Chewing~0.62\n" in text and "background: steady noise" in text and "Typing" not in text
+    assert "Typing~0.20" in brief.around(made, 1500, 1600)
+
+
+WHOLE = [0, 0, 180, 320]
+
+
+@pytest.mark.parametrize(
+    ("kind", "data", "says"),
+    [
+        ("change", {"box": [60, 140, 10, 10], "style": "cut", "times": 10, "every": 1000, "colour": "#20c040"}, "something green beside “Export” blinks 10 times, every 1.00 s, at centre"),
+        ("change", {"box": WHOLE, "style": "cut", "times": 12}, "the whole picture blinks 12 times"),
+        ("change", {"box": WHOLE, "style": "fade", "light": 0.42}, "the whole picture gets darker, x0.42 as bright (fade)"),
+        ("move", {"box_from": [0, 140, 40, 40], "box_to": [140, 140, 40, 40], "times": 5}, "something moves to and fro 5 times left → right"),
+        ("text", {"text": "45 → 36", "role": "ui", "counts": {"from": "45", "to": "36", "per_second": -1.0}}, "“45 → 36”, counts down 1 a second, ui"),
+        ("freeze", {}, "picture frozen, as if playback stopped"),
+        ("overlap", {"speaker": "V2"}, "V2 talks at the same time"),
+    ],
+)
+def test_events_in_plain_words(kind, data, says):
+    track = {"text": "text", "overlap": "voice"}.get(kind, "picture")
+    title = event("text", 1210, 2500, "text", id="title", text="Export", role="title", box=[40, 140, 90, 40])
+    assert f"1.20-2.20 {says}" in brief.render(timeline([*SHOTS, event(kind, 1200, 2200, track, **data), title]), [])
 
 
 def test_times_and_phrases_may_be_asked_together(tmp_path):

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
 import sys
 import time
 from importlib import import_module
@@ -31,6 +32,7 @@ pavfmt look PACK 6.75                     a full-size frame; 6.4-7.1 for a sheet
 pavfmt listen PACK 6-9                    the sound as a picture, as text and as a .wav
             at, look and listen take several at once: at PACK 3.2 6.4-7.1 "some words"
 pavfmt note PACK FILE                     add what you saw to the brief: lines of  target | picture | text
+            without FILE                  what is still to be looked at; P3 for part 3 of a long video
 pavfmt export PACK                        the edit as files for Premiere Pro, DaVinci Resolve and Final Cut Pro
 pavfmt style PACK PACK ...                what several videos have in common: habits, numbers, ranges
             [--check PACK]                where one more video leaves that style, and by how much
@@ -213,8 +215,10 @@ def closer(args: list[str]) -> str:
     # a box may be written with spaces, or stand before the time
     numbers = [n for n in ",".join(a.box).split(",") if n]
     what = numbers[4:] + a.what
+    if a.command == "note" and (not what or re.fullmatch(r"P\d+", what[0])):
+        return notes.open_items(Pack.open(a.pack), f"{what[0]}W" if what else "")
     if not what:
-        raise SystemExit(f"Say what: pavfmt {a.command} PACK {'FILE' if a.command == 'note' else '6.4-7.1'}")
+        raise SystemExit(f"Say what: pavfmt {a.command} PACK 6.4-7.1")
     if a.command == "note":
         if not Path(what[0]).is_file():
             raise SystemExit(f"There is no file {what[0]}. Write the lines to a file first.")
