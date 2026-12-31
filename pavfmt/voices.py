@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import gc
+from concurrent.futures import ThreadPoolExecutor
 from functools import cache
 
 import numpy as np
@@ -81,7 +82,8 @@ def assign(sound: np.ndarray, words: list) -> list[tuple[float, float, int | Non
     def compare(stretch: np.ndarray, local: np.ndarray, sure: np.ndarray, trust: float) -> tuple[list[list[int]], np.ndarray]:
         pieces = one_voice(words, stretch, local, sure)
         length = np.maximum([words[p[-1]].end - words[p[0]].start for p in pieces], 0.2)
-        prints = np.stack([heard(p[0], p[-1]) for p in pieces])
+        with ThreadPoolExecutor(3) as pool:
+            prints = np.stack(list(pool.map(lambda p: heard(p[0], p[-1]), pieces)))
         busiest = np.array([np.bincount(local[p], sure[p]).argmax() for p in pieces])
         return pieces, same_voice(prints @ prints.T, length, stretch[[p[0] for p in pieces]], busiest, trust * np.array([sure[p].mean() for p in pieces]))
 
