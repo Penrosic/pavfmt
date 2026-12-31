@@ -46,12 +46,15 @@ def run(job: Job) -> None:
         job.absent.append(f"Voice: {len(sound) / RATE:.1f} s of sound is too short to tell.")
         return
     chance = voice_chance(sound)
-    heard = lambda a, b: chance[int(a * RATE / STEP) : int(b * RATE / STEP) + 1].max(initial=0) >= 0.3
-    parts = [(a, b) for a, b in chunks(chance, len(sound) / RATE) if heard(a, b)]
+    talk = Talk(sound, chance)
     with ThreadPoolExecutor(1) as aside:
-        curve = aside.submit(prosody.Curve, sound, parts)
-        words, unknown = recognise(sound, parts, chance)
+        curve = aside.submit(prosody.Curve, sound, [span for part in talk.parts for span in talk.spans(*part)])
+        words, unknown = recognise(talk.sound, talk.parts, talk.chance)
         curve = curve.result()
+    for w in words:
+        start = talk.when(w.start)
+        w.start, w.end = start, start + w.end - w.start
+    unknown = {name: [span for part in parts for span in talk.spans(*part)] for name, parts in unknown.items()}
     words = backed(words, chance)
     hold(words, chance)
     prosody.read_numbers(words)
@@ -103,6 +106,7 @@ def voice_chance(sound: np.ndarray) -> np.ndarray:
     rows = -(-steps // size)
     padded = np.zeros(64 + (lead + rows * size) * STEP, np.float32)
     padded[64 + lead * STEP :][: len(sound)] = sound
+    padded[64 : 64 + lead * STEP] = np.resize(sound, lead * STEP)  # out of silence, any sound that sets in passes for a voice
     begin = np.arange(rows)[:, None] * size * STEP + np.arange(64 + STEP)
     state, out = np.zeros((2, rows, 128), np.float32), np.zeros((rows, size), np.float32)
     for t in range(lead + size):
@@ -110,6 +114,30 @@ def voice_chance(sound: np.ndarray) -> np.ndarray:
         if t >= lead:
             out[:, t - lead] = heard[:, 0]
     return out.reshape(-1)[:steps]
+
+
+class Talk:
+    """The sound with long stretches without a voice cut down to a second, so that words cost by how much is said."""
+
+    def __init__(self, sound: np.ndarray, chance: np.ndarray):
+        keep = np.ones(len(chance), bool)
+        for a, b in runs(chance < 0.3):
+            if b - a > 3 * RATE / STEP:
+                keep[a + 16 * (a > 0) : b - 16 * (b < len(chance))] = False
+        self.steps, self.chance = np.flatnonzero(keep), chance[keep]
+        self.sound = sound if keep.all() else np.concatenate([sound[a * STEP : b * STEP] for a, b in runs(keep)] or [sound[:0]])
+        heard = lambda a, b: (self.chance[int(a * RATE / STEP) : int(b * RATE / STEP) + 1] > 0.5).sum() > 2  # 0.1 s, less is no word
+        self.parts = [(a, b) for a, b in chunks(self.chance, len(self.sound) / RATE) if heard(a, b)]
+
+    def when(self, at: float) -> float:
+        """Second of the whole sound for a second of the shortened one."""
+        step = min(int(at * RATE / STEP), len(self.steps) - 1)
+        return at + float(self.steps[step] - step) * STEP / RATE
+
+    def spans(self, start: float, end: float) -> list[tuple[float, float]]:
+        """The stretches of the whole sound that a stretch of the shortened one is made of."""
+        steps = self.steps[int(start * RATE / STEP) : -(-int(end * RATE) // STEP)]
+        return [(float(s[0]) * STEP / RATE, float(s[-1] + 1) * STEP / RATE) for s in np.split(steps, np.flatnonzero(np.diff(steps) > 1) + 1)]
 
 
 def chunks(chance: np.ndarray, length: float, least: float = 8, most: float = 30) -> list[tuple[float, float]]:

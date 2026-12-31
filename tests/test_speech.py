@@ -136,3 +136,18 @@ def test_sound_too_short_to_judge_is_said_to_be():
     job = SimpleNamespace(media=SimpleNamespace(has_audio=True), mono16=np.zeros(4800, np.float32), absent=[], events=[], warnings=[])
     speech.run(job)
     assert job.absent == ["Voice: 0.3 s of sound is too short to tell."] and not job.events
+
+
+def test_long_stretches_without_a_voice_are_not_read():
+    chance = np.zeros(round(60 * RATE / speech.STEP))
+    for a, b in ((300, 400), (460, 500), (1500, 1600)):  # 9.6 to 12.8, 14.7 to 16 and 48 to 51.2 s
+        chance[a:b] = 1
+    sound = np.repeat(np.arange(len(chance), dtype=np.float32), speech.STEP)
+    talk = speech.Talk(sound, chance)
+    assert len(talk.sound) == (16 + 200 + 32 + 100 + 16) * speech.STEP and len(talk.parts) == 1
+    for at in (1, 5, 8.5, 11):  # each step of this sound holds its own number
+        assert talk.sound[int(at * RATE)] == int(talk.when(at) * RATE / speech.STEP)
+    assert [(round(a, 2), round(b, 2)) for a, b in talk.spans(*talk.parts[0])] == [(9.09, 16.51), (47.49, 51.71)]
+    assert speech.Talk(sound, np.zeros(len(chance))).parts == []
+    chance[:] = 0.45  # nothing here is surely a voice
+    assert speech.Talk(sound, chance).parts == []
