@@ -128,16 +128,16 @@ def listen(pack: Pack, given: str) -> str:
         raise SystemExit("Give a range of at least 0.2 s, such as 6-9.")
     if end - start > 60_000:
         raise SystemExit("At most 60 s at a time.")
-    stereo = media.audio(48000, 2)
-    low, high = round(start * 48), round(end * 48)
+    before = min(start, 200)  # the spectrogram's first window reaches back
+    stereo = media.audio(48000, 2, start - before, end + 200)
     ratio = media.width / media.height
     wanted = {frame_at(media, ms): ms for ms in strip_times(ratio, start, end)}
     small = max(64, round(3 * TILE * ratio))
     frames = {wanted[f.index]: f.image for f in media.frames(max(0, start - 1000), end + 1000, width=small, pick=set(wanted))}
-    track = Track(pack.timeline, stereo.mean(1), 48000)
+    track = Track(pack.timeline, stereo.mean(1), 48000, start - before)
     name = f"look/sound_{clock(start)}-{clock(end)}"
     cost = save(sound_picture(track, start, end, frames), pack.folder / f"{name}.webp")
-    clip = np.clip(stereo[low:high] * 32767, -32768, 32767).astype("<i2")
+    clip = np.clip(stereo[round(before * 48) : round((before + end - start) * 48)] * 32767, -32768, 32767).astype("<i2")
     with wave.open(str(pack.folder / f"{name}.wav"), "wb") as f:
         f.setnchannels(2)
         f.setsampwidth(2)

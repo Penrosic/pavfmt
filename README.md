@@ -4,25 +4,24 @@ pavfmt turns a video and its sound into a pack that an AI can read and look at: 
 
 ## Install
 
-You need [uv](https://docs.astral.sh/uv/). It runs on Windows, macOS and Linux without a graphics card.
+You need [uv](https://docs.astral.sh/uv/). pavfmt runs on Windows, macOS and Linux without a graphics card.
 
 ```
 uv tool install git+https://github.com/Penrosic/pavfmt
 ```
 
-The first run downloads the models. After that it works offline. Your video never leaves your computer.
+Then give your agent the skill:
 
-## Use it with an agent
-
-Copy the folder `skills/watch-video` to where your agent looks for skills:
-
-| Agent | Folder |
+| Agent | Run |
 |---|---|
-| Claude Code | `~/.claude/skills/` |
-| Codex | `~/.agents/skills/` |
-| Gemini CLI | `~/.agents/skills/` or `~/.gemini/skills/` |
+| Claude Code | `/plugin install pavfmt --marketplace Penrosic/pavfmt` |
+| Codex | `codex plugin marketplace add Penrosic/pavfmt`, then `codex plugin add pavfmt@penrosic` |
+| Gemini CLI | `gemini extensions install https://github.com/Penrosic/pavfmt` |
+| Others | Copy `skills/watch-video` to the folder your agent reads skills from |
 
-Then give it a video: "Break down reel.mp4", "What is said at 0:12?", "Rebuild this intro".
+Now give it a video: "Break down reel.mp4", "What is said at 0:12?", "Rebuild this intro".
+
+The first run downloads the models. After that it works offline. Your video is not uploaded by pavfmt; your agent sends what it reads to its own model.
 
 ## Use it yourself
 

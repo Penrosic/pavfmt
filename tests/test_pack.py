@@ -1,3 +1,4 @@
+import wave
 from pathlib import Path
 
 import av
@@ -28,7 +29,7 @@ def video(tmp_path_factory) -> Path:
         wave = np.sin(np.arange(3 * 48000) * 2 * np.pi * 440 / 48000) * 0.3
         wave[:48000] = 0
         block = av.AudioFrame.from_ndarray(wave.astype(np.float32)[None], "fltp", "mono")
-        block.rate = 48000
+        block.rate, block.pts = 48000, 0  # without a time the encoder's lead-in is not cut off again
         box.mux(sound.encode(block))
         box.mux([*pictures.encode(None), *sound.encode(None)])
     return path
@@ -185,6 +186,29 @@ def test_look_crops_from_the_original_and_shows_every_frame(pack):
     assert crop.width % 100 == crop.height % 40 == 0
     assert np.array(crop)[crop.height // 2, crop.width // 2].min() > 230
     assert "10 frames, 1.40 to 1.76" in look.look(pack, "1.4-1.8", every=True)
+
+
+def test_listen_cuts_the_sound_on_the_picture_clock(pack):
+    look.listen(pack, "0.9-1.4")
+    with wave.open(str(pack.folder / "look/sound_0.90-1.40.wav")) as f:
+        heard = np.frombuffer(f.readframes(-1), np.int16).reshape(-1, 2)[:, 0].astype(float)
+    assert len(heard) == 24000 and np.flatnonzero(np.abs(heard) > 2000)[0] / 48 == pytest.approx(100, abs=3)
+
+
+def test_only_what_a_viewer_notices_is_told_and_the_rest_is_counted():
+    small = [event("move", 1100 + 10 * i, 1400, id=f"move{i}", box_from=[10, 10, 4, 4], box_to=[14, 10, 4, 4]) for i in range(7)]
+    large = event("move", 1200, 1700, id="move9", box_from=[0, 0, 90, 90], box_to=[90, 200, 90, 90], ease="out")
+    text = brief.render(timeline([*SHOTS, *small, large]), [])
+    assert "1.20-1.70 something moves 0,0,90,90 → 90,200,90,90, slowing down · 7 smaller movements" in text
+
+
+def test_a_shared_look_is_told_once():
+    usual = {"role": "label", "box": [60, 400, 200, 30], "height": 27, "colour": "#fefefe"}
+    names = [event("text", 100 * i, 100 * i + 90, "text", id=f"text{i}", text=f"name {i}", **usual) for i in range(4)]
+    odd = event("text", 2000, 2900, "text", id="text9", text="other", role="label", box=[60, 900, 200, 60], height=60, colour="#d01010")
+    text = brief.render(timeline([*SHOTS, *names, odd]), [])
+    assert "0.10-0.19 “name 1”, label ·" in text and "“other”, label, at 60,900,200,60, red, letters 60 px high" in text
+    assert "Labels: 5, usually letters 27 px high, white" in text
 
 
 def test_diff_and_listen_write_their_files(pack):

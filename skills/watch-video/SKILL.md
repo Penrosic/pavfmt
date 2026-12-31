@@ -1,20 +1,24 @@
 ---
 name: watch-video
 description: Watch and listen to a video file with pavfmt. Turns an mp4, mov, webm, mkv or gif into a short timed brief and picture sheets, so you know every shot, cut, camera move, on-screen word, spoken word, beat, sound effect and silence, and how they line up. Use when the user gives you a video, reel, short, ad, screen recording, tutorial or film clip and wants it described, summarised, broken down, checked, copied or rebuilt, or asks what is said, shown or heard in it. Not for making or cutting videos.
-compatibility: Needs uv. The first run downloads the models. Runs on this computer without a graphics card or an account. The video is not uploaded.
+compatibility: Needs uv. The first run downloads the models. Runs on this computer without a graphics card or an account, and uploads nothing.
 ---
 
 # Watch a video
 
-You cannot take in a video. `pavfmt` measures it and gives you text and pictures. If the command `pavfmt` is missing, write `uvx --from git+https://github.com/Penrosic/pavfmt pavfmt` in its place.
+You cannot take in a video. `pavfmt` measures it and gives you text and pictures.
+
+If the command is missing, install it once: `uv tool install git+https://github.com/Penrosic/pavfmt`. If the shell still does not find it, it is in the folder that `uv tool dir --bin` prints.
 
 ## 1. Make the pack
 
     pavfmt VIDEO
 
-This prints the brief and saves a folder, `VIDEO.pavfmt`, called PACK below. If the folder is there already, read `PACK/brief.md`. If the command is cut off, run it again: it goes on where it stopped. Run it in the background for a video over two minutes.
+This writes a folder, `VIDEO.pavfmt`, called PACK below, and prints `PACK/brief.md`. Read the whole print, uncut by `head` or `tail`. Then you have read the brief: do not open the file as well. If PACK was there before you came, open `PACK/brief.md` and skip this command.
 
-Read the whole brief. If the question is about words, times, counts, cuts, beats or sounds, the brief has the answer: give it and stop.
+A minute of video can take several minutes, so give the command ten minutes or run it in the background. If it is cut off, run it again: it goes on where it stopped.
+
+If the question is about words, times, counts, cuts, beats or sounds, the brief has the answer: give it and stop.
 
 ## 2. Look
 

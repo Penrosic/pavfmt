@@ -139,8 +139,8 @@ def save(image: Image.Image, path: Path, kind: str = "", sharp: bool = False) ->
 class Track:
     """The soundtrack and the events in it, ready to be drawn under pictures."""
 
-    def __init__(self, timeline: dict, samples: np.ndarray, rate: int):
-        self.samples, self.rate = samples, rate
+    def __init__(self, timeline: dict, samples: np.ndarray, rate: int, begin: float = 0):
+        self.samples, self.rate, self.begin = samples, rate, begin  # `begin`: ms at which the first sample is heard
         n = len(samples) // (rate // 100)
         blocks = samples[: n * (rate // 100)].reshape(n, -1)
         level = 20 * np.log10(np.sqrt((blocks**2).mean(1)) + 1e-6) if n else np.zeros(1)
@@ -216,7 +216,7 @@ def heat(track: Track, start: float, end: float) -> np.ndarray:
     x, rate = track.samples, track.rate
     top = min(HIGH, rate / 2 * 0.98)
     edges = np.geomspace(LOW, top, SPECTRUM + 1)
-    centre = ((start + (np.arange(WIDE) + 0.5) * (end - start) / WIDE) * rate / 1000).astype(int)
+    centre = ((start - track.begin + (np.arange(WIDE) + 0.5) * (end - start) / WIDE) * rate / 1000).astype(int)
     out = np.empty((SPECTRUM, WIDE), np.float32)
     # a long window tells low notes apart, a short one places hits
     for size, rows in ((4096, edges[:-1] < 300), (2048, edges[:-1] >= 300)):

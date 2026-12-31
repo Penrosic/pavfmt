@@ -17,8 +17,8 @@ Boxes are `[x, y, w, h]` in source pixels. Levels are dB. Pan runs from -1 (left
 
 | track | kind | data |
 |---|---|---|
-| picture | `shot` | `n`, `size` (close, medium, wide), `faces` (how many), `people`: `[{person, box, where, conf}]`, where the number `person` means the same face in every shot, `setup` (equal numbers: the same view), `colours`, `brightness` (0 to 100), `movement`, `setup` (same number: same framing as an earlier shot), `insert` (5 frames or fewer) |
-| picture | `cut` | `frame`, first frame of the new shot. `start` equals `end`. `same_framing` for a jump cut, `punch_in`: how much larger the picture is after it. `jump_cut`: same scene, frames taken out. `punch_in`: how much larger the picture is after it |
+| picture | `shot` | `n`, `size` (close, medium, wide), `faces` (how many), `people`: `[{person, box, where, conf}]`, where the number `person` means the same face in every shot, `setup` (equal numbers: the same view), `colours`, `brightness` (0 to 100), `movement` (still, some, much), `insert` (5 frames or fewer) |
+| picture | `cut` | `frame`, first frame of the new shot. `start` equals `end`. `jump_cut`: the same scene goes on, frames were taken out. `punch_in`: how much larger the picture is after it |
 | picture | `transition` | `type`: dissolve, wipe, push, whip, zoom, fade_in, fade_out. `direction` |
 | picture | `flash` | `colour` |
 | picture | `camera` | `move`: pan_left, pan_right, tilt_up, tilt_down, zoom_in, zoom_out, rotate, shake. `amount`: pixels for pans, tilts and shake, a ratio for zooms, degrees for rotate. `ease`, `made_by`: camera, edit, unknown |
