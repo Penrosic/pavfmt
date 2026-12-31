@@ -21,8 +21,8 @@ Boxes are `[x, y, w, h]` in source pixels. Levels are dB. Pan runs from -1 (left
 | picture | `cut` | `frame`, first frame of the new shot. `start` equals `end`. `jump_cut`: the same scene goes on, frames were taken out. `punch_in`: how much larger the picture is after it |
 | picture | `transition` | `type`: dissolve, wipe, push, whip, zoom, fade_in, fade_out. `direction` |
 | picture | `flash` | `colour` |
-| picture | `camera` | `move`: pan_left, pan_right, tilt_up, tilt_down, zoom_in, zoom_out, rotate, shake. `amount`: pixels for pans, tilts and shake, a ratio for zooms, degrees for rotate. `ease`, `made_by`: camera, edit, unknown |
-| picture | `move` | something travels, scales or turns inside the shot: `box_from`, `box_to`, `scale`, `rotate`, `ease`, `overshoot`, `peak` (ms of top speed), `what` |
+| picture | `camera` | `move`: pan_left, pan_right, tilt_up, tilt_down, zoom_in, zoom_out, rotate, shake. `amount`: pixels for pans, tilts and shake, a ratio for zooms, degrees for rotate. `ease`, `made_by`: camera, edit, unknown. `evidence`: why. `fixed`: a box that stays put while the page slides |
+| picture | `move` | something travels, scales or turns inside the shot: `box_from`, `box_to`, `scale`, `rotate`, `ease`, `overshoot`, `peak` (ms of top speed), `what`, `cut_off`: the shot ends before the move does |
 | picture | `appear`, `vanish`, `change` | `box`, `style`, `what` |
 | picture | `freeze` | nothing at all changes |
 | picture | `speed` | `from`, `to` playback speed |
