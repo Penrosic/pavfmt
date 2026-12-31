@@ -581,6 +581,18 @@ class Clip:
             check = {"type": "text", "must": must or [answer], "never": list(never)}
         self.asked.append({"skill": skill, "question": question, "answer": f"{answer} {unit}".strip(), "check": check})
 
+    def ask_times(self, question, values, tol):
+        """A complete list: right only if every time is there and nothing else."""
+        values = sorted(round(v / 1000, 2) for v in values)
+        check = {"type": "times", "values": values, "tol": tol}
+        self.asked.append({"skill": "complete", "question": question, "answer": ", ".join(map(str, values)), "check": check})
+
+    def ask_words(self, question, sentence, skill="transcript"):
+        """The exact words. One slip is allowed in ten words, and one in a shorter sentence."""
+        errors = max(0.1, round(1 / len(sentence.split()) + 0.005, 2))
+        check = {"type": "words", "value": sentence, "errors": errors}
+        self.asked.append({"skill": skill, "question": question, "answer": sentence, "check": check})
+
 
 def tidy(value):
     if isinstance(value, dict):

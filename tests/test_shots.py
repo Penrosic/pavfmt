@@ -1,0 +1,48 @@
+from types import SimpleNamespace
+
+import cv2
+import numpy as np
+from test_scan import save, textured, view
+
+from pavfmt import shots
+from pavfmt.scan import Scan
+
+
+def found(path, frames):
+    media = save(path, frames)
+    job = SimpleNamespace(scan=Scan(media), media=media, events=[], absent=[])
+    shots.run(job)
+    at = lambda ms: round(ms / media.frame_ms)
+    return [(e.kind, at(e.start), at(e.end), e.data) for e in job.events], job.absent
+
+
+def test_cuts_flash_and_two_frame_insert_are_exact(tmp_path):
+    a, b, c = (view(textured(k)) for k in (1, 2, 3))
+    white = [cv2.addWeighted(a, 1, np.full_like(a, 255), k, 0) for k in (0.95, 0.6, 0.3)]
+    events, absent = found(tmp_path / "a.mp4", [a] * 20 + white + [a] * 20 + [b] * 2 + [a] * 15 + [c] * 20)
+    assert [e[1] for e in events if e[0] == "cut"] == [43, 45, 60]
+    assert [e[1:3] for e in events if e[0] == "flash"] == [(20, 23)]
+    cuts = [e for e in events if e[0] == "shot"]
+    assert [e[3]["setup"] for e in cuts] == [1, 2, 1, 3] and [e[3].get("insert") for e in cuts] == [None, True, None, None]
+    assert len(absent) == 1 and "dissolve" in absent[0]
+
+
+def test_same_take_shown_tighter_is_a_punch_in_and_a_fast_pan_is_no_cut(tmp_path):
+    picture = textured(4)
+    pan = [view(picture, 1.15, dx=x) for x in (4, 20, 60, 100, 116, 120)]
+    events, _ = found(tmp_path / "a.mp4", [view(picture)] * 20 + [view(picture, 1.15)] * 20 + pan + [pan[-1]] * 20)
+    joins = [e for e in events if e[0] != "shot"]
+    assert [e[:2] for e in joins] == [("cut", 20)]
+    assert joins[0][3]["jump_cut"] and abs(joins[0][3]["punch_in"] - 1.15) < 0.02
+
+
+def test_joins_get_their_type_and_span(tmp_path):
+    a, b, c = (view(textured(k)) for k in (5, 6, 7))
+    mix = [cv2.addWeighted(a, 1 - k / 13, b, k / 13, 0) for k in range(1, 13)]
+    push = [np.hstack([b, c])[:, x : x + b.shape[1]] for x in (10, 60, 160, 260, 360, 440, 475)]
+    dark = [(c * (1 - k / 10)).astype(np.uint8) for k in range(1, 11)]
+    events, _ = found(tmp_path / "a.mp4", [a] * 20 + mix + [b] * 20 + push + [c] * 20 + dark)
+    joins = [e for e in events if e[0] != "shot"]
+    assert [(e[0], e[3]["type"], e[3].get("direction")) for e in joins] == [("transition", "dissolve", None), ("transition", "push", "left"), ("transition", "fade_out", None)]
+    for (_, start, end, _), true in zip(joins, ((20, 32), (52, 59), (79, 88))):
+        assert abs(start - true[0]) <= 1 and abs(end - true[1]) <= 1

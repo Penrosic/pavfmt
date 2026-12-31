@@ -178,6 +178,9 @@ def c05(c):
     c.duck(second[0][1] - 120, second[-1][2] + 350, 14)
     c.shot(first[-1][2] + 500, "coffee")
     c.shot(second[0][1] + 900, "astronaut", zoom=1.3, centre=(0, -60))
+    c.ask_words(
+        "Write down, word for word, what the voice says after its long pause, hesitation included.", " ".join(w for w, *_ in second)
+    )
     c.ask("speech", "According to the speaker, what do most people edit first?", "the picture", must=["picture"])
     c.ask(
         "ducking",
@@ -262,12 +265,14 @@ def c07(c):
     c.camera("shake", 0, 14000, 14, made_by="camera")
     c.camera("pan_right", 3000, 2500, 200, "in-out", made_by="camera")
     words = c.say(
-        "zira", 900, "So, uh, we walked for about two hours, <break time='500ms'/> and then we heard it again, right behind the trees."
+        "zira",
+        900,
+        "So, uh, we walked for seventeen minutes, <break time='500ms'/> and then we smelled burnt cinnamon beside the old ferry.",
     )
     c.shot(7600, "ridge:9", zoom=1.1)
     c.camera("tilt_up", 9000, 1800, 220, "out", made_by="camera")
     bell = c.fx("tone", 3300, level=-20, offscreen=True)
-    c.say("zira", 9200, "Nobody believed us.")
+    last = c.say("zira", 9200, "My brother blamed the goats.")
     c.room(-38, "outdoor noise")
     c.ask(
         "effect",
@@ -276,8 +281,10 @@ def c07(c):
         wrong=["A door slam", "A dog bark", "A whoosh", "There is no other sound"],
     )
     c.ask("effect", "At what time, in seconds, does that other sound start?", round(bell["start"] / 1000, 2), 0.15, "s")
-    c.ask("speech", "How long did they walk, according to the speaker?", "about two hours", must=["two|2"])
-    c.ask("speech", 'At what time, in seconds, does the speaker start to say "trees"?', round(words[-1][1] / 1000, 2), 0.15, "s")
+    c.ask("speech", "How long did they walk, according to the speaker?", "seventeen minutes", must=["seventeen|17"])
+    c.ask("speech", "What did they smell?", "burnt cinnamon", must=["cinnamon"])
+    c.ask_words("Write down, word for word, the last sentence that is spoken.", " ".join(w for w, *_ in last))
+    c.ask("speech", 'At what time, in seconds, does the speaker start to say "ferry"?', round(words[-1][1] / 1000, 2), 0.15, "s")
     c.ask("order", "Which way does the camera move while the last sentence is spoken?", "Up", wrong=["Down", "Left", "Right"])
 
 
@@ -374,19 +381,20 @@ def c10(c):
 def c11(c):
     c.shot(0, "astronaut", centre=(0, -120), zoom=1.1)
     c.room(-42)
-    one = c.say("david", 700, "Did you lock the door before we left the house?")
-    two = c.say("hazel", one[-1][2] + 700, "I thought you had the keys this time.")
+    one = c.say("david", 700, "Did you feed the lobster before we left the harbour?")
+    two = c.say("hazel", one[-1][2] + 700, "I thought your cousin had the yellow bucket.")
     early = c.shot(two[0][1] + 620, "chelsea", centre=(0, -80))
     c.link(
         next(e for e in c.events if e["kind"] == "speech" and e["data"]["speaker"] == "hazel"),
         early,
         about="the first cut, which reveals the cat",
     )
-    three = c.say("david", two[-1][2] + 500, "No. They are still on the kitchen table.")
+    three = c.say("david", two[-1][2] + 500, "No. He traded it for eleven postcards.")
     c.shot(three[0][1] - 160, "astronaut", centre=(0, -120), zoom=1.1)
     c.shot(three[-1][2] - 900, "coffee")
     c.fx("impact", 14500, level=-12, offscreen=True)
-    c.ask("speech", "What is said to be on the kitchen table?", "The keys", must=["key"])
+    c.ask("speech", "What did the missing thing get traded for?", "eleven postcards", must=["eleven|11", "postcard"])
+    c.ask_words("Write down, word for word, what the second speaker says.", " ".join(w for w, *_ in two))
     c.ask(
         "lead/lag",
         "When the picture first changes to the cat, what is the voice doing?",
@@ -418,6 +426,11 @@ def c12(c):
     c.event("picture", "move", 0, c.length, what="red wheel", optional=True)
     c.link(c.fx("click", 8000, level=-6), next(e for e in c.events if e["kind"] == "freeze"), about="the picture stops")
     c.room(-46)
+    c.ask_times(
+        "The playback speed begins to change, stops or starts again four times. List those times, in seconds.",
+        [3000, 5500, 8000, 9200],
+        0.15,
+    )
     c.ask("exact time", "The picture freezes completely once. At what time, in seconds?", 8.0, 0.06, "s")
     c.ask("exact time", "How long does the freeze last, in seconds?", 1.2, 0.08, "s")
     c.ask(
@@ -461,6 +474,7 @@ def c14(c):
     c.camera("tilt_down", 5000, 1500, 160, "out", made_by="camera")
     c.camera("zoom_out", 7500, 1500, 1.15, "linear", made_by="camera")
     assert badge.pos.moves == []
+    c.ask_times("The view of the city makes three separate moves. List the time at which each begins, in seconds.", [2000, 5000, 7500], 0.3)
     c.ask(
         "motion",
         "What does the red badge do while the background moves?",
@@ -563,13 +577,13 @@ def c16(c):
     c.ask("exact time", "At what time, in seconds, does the second coloured square appear?", 1.4, 0.05, "s")
 
 
-@clip(WIDE, 24, 12, "A quiet bell rings under a line of dialogue. The light in the scene changes 900 ms later, as if in answer.")
+@clip(WIDE, 24, 12, "A quiet bell rings under a line of dialogue. The light in the scene changes 1150 ms later, as if in answer.")
 def c17(c):
     c.shot(0, "coffee", zoom=1.05)
-    words = c.say("hazel", 1000, "If we order now, they will bring it before the film starts, I am sure of it.")
+    words = c.say("hazel", 1000, "If we call now, the driver brings nine green umbrellas before the tram turns around at the old mill.")
     bell = c.fx("tone", 3000, level=-24, offscreen=True)
-    glow = c.event("picture", "change", c.snap(3900), what="a warm light comes on", style="cut", box=[0, 0, 1920, 1080])
-    c.layer(np.full((1080, 1920, 4), [60, 38, 8, 0.25], np.float32), (960, 540), 3900, truth=False)
+    glow = c.event("picture", "change", c.snap(4150), what="a warm light comes on", style="cut", box=[0, 0, 1920, 1080])
+    c.layer(np.full((1080, 1920, 4), [60, 38, 8, 0.25], np.float32), (960, 540), 4150, truth=False)
     c.link(bell, glow, about="the light in the scene changes")
     c.room(-48)
     c.ask(
@@ -587,15 +601,16 @@ def c17(c):
     c.ask(
         "speech",
         "Which word is being said when the light changes?",
-        next((w for w, a, b in reversed(words) if a <= 3900), ""),
-        must=[next((w for w, a, b in reversed(words) if a <= 3900), "")],
+        next((w for w, a, b in reversed(words) if a <= 4150), ""),
+        must=[next((w for w, a, b in reversed(words) if a <= 4150), "")],
     )
     c.ask(
         "speech",
-        "What must happen before the film starts, according to the speaker?",
-        "They bring the order",
-        wrong=["They buy tickets", "They find their seats", "The bell rings"],
+        "What does the driver bring? Give the number, the colour and the thing.",
+        "nine green umbrellas",
+        must=["nine|9", "green", "umbrella"],
     )
+    c.ask_words("Write down, word for word, everything the voice says.", " ".join(w for w, *_ in words))
 
 
 @clip(TALL, 30, 16, "On-screen text in many styles, including a line shown for 3 frames and tiny text on a busy picture.")
@@ -675,10 +690,10 @@ def c21(c):
     c.shot(0, "astronaut", centre=(0, -150), zoom=1.2)
     c.room(-46)
     lines = [
-        ("<prosody rate='fast'>You have ten seconds to grab them.</prosody>", "fast"),
-        ("<prosody rate='x-slow'>So breathe.</prosody>", "slow"),
-        ("<prosody pitch='x-high' volume='x-loud'>Then hit them with it!</prosody>", "loud, high"),
-        ("<prosody pitch='x-low' volume='soft'>And let them wonder.</prosody>", "quiet, low"),
+        ("<prosody rate='fast'>You have fourteen seconds to find the copper key.</prosody>", "fast"),
+        ("<prosody rate='x-slow'>So whistle.</prosody>", "slow"),
+        ("<prosody pitch='x-high' volume='x-loud'>Then knock twice on the piano!</prosody>", "loud, high"),
+        ("<prosody pitch='x-low' volume='soft'>And never mention the goose.</prosody>", "quiet, low"),
     ]
     at, said = 600, []
     for (text, tone), gap in zip(lines, (500, 400, 1400, 0)):
@@ -689,17 +704,18 @@ def c21(c):
     c.ask(
         "delivery",
         "Which sentence is spoken slowest?",
-        "So breathe",
-        wrong=["You have ten seconds to grab them", "Then hit them with it", "And let them wonder"],
+        "So whistle",
+        wrong=["You have fourteen seconds to find the copper key", "Then knock twice on the piano", "And never mention the goose"],
     )
     c.ask(
         "delivery",
         "Which sentence is spoken loudest and highest?",
-        "Then hit them with it",
-        wrong=["You have ten seconds to grab them", "So breathe", "And let them wonder"],
+        "Then knock twice on the piano",
+        wrong=["You have fourteen seconds to find the copper key", "So whistle", "And never mention the goose"],
     )
     c.ask("delivery", "How long is the longest pause between two sentences, in seconds?", 1.4, 0.15, "s")
-    c.ask("speech", "How many seconds do you have to grab them, according to the voice?", 10, 0, "s")
+    c.ask("speech", "How many seconds do you have, according to the voice?", 14, 0, "s")
+    c.ask_words("Write down, word for word, the sentence that is spoken most quietly.", " ".join(w for w, *_ in said[3]))
     c.ask(
         "order",
         "During the longest pause, what happens in the picture?",
@@ -804,6 +820,7 @@ def c24(c):
     c.text("free sound pack in bio", (540, 1010), bar * 14 + 900, px=52, colour="#ffe066", enter="fade", enter_ms=400, role="label")
     c.fx("click", bar * 14 + 2000, level=-8, offscreen=True)
     assert icon.end == 11500
+    c.ask_words("Write down, word for word, what the second voice says.", " ".join(w for w, *_ in more))
     c.ask("speech", "According to the first sentence, what is wrong with your videos?", "They are too quiet", must=["quiet"])
     c.ask(
         "order",
@@ -917,8 +934,36 @@ def standard_questions(c):
     zeros = [q for q in pool if q[2] == 0 and q[0] != "lead/lag"]
     kept = {int(i) for i in c.rng.permutation(len(zeros))[:2]}  # more would reward always answering zero
     pool = [q for q in pool if q not in zeros or zeros.index(q) in kept]
-    for q in pool[: 12 - len(c.asked)]:
+    for q in pool[: 12 - sum(skill not in ("complete", "transcript") for skill in asked)]:
         c.ask(*q)
+
+
+def complete_questions(c):
+    """Full lists, which show whether anything was missed: at most two a clip."""
+    of = lambda *kinds: sorted((e for e in c.events if e["kind"] in kinds), key=lambda e: e["start"])
+    joins, effects = of("cut", "transition"), of("effect")
+    bars = [e["start"] for e in of("beat") if e["data"]["down"] and not e["data"].get("optional")]
+    lines = [e["data"]["text"] for e in of("text") if e["start"] > 0 and e["data"]["role"] != "caption"]
+    lists = []
+    if len(joins) > 1:
+        question = "List the time of every change from one shot to the next, in seconds. For a gradual change give the moment the new picture first shows."
+        lists.append((c.ask_times, question, [e["start"] for e in joins], 0.05))
+    if len(effects) > 1:
+        slow = any(e["data"]["shape"] in ("whoosh", "riser") for e in effects)
+        what = "moment at which each sound effect is loudest" if slow else "start of every sound effect"
+        question = f"List the {what}, in seconds. Leave out music, voice and steady background noise."
+        lists.append((c.ask_times, question, [e["data"]["peak" if slow else "onset"] for e in effects], 0.1 if slow else 0.05))
+    if len(lines) > 1:
+        question = "Write down, word for word and in the order they come, all lines of text that appear after the first moment, small ones included."
+        lists.append((c.ask_words, question, " ".join(lines), "complete"))
+    if len(bars) > 4:
+        some = bars[1:6]
+        question = (
+            f"List the time of the first beat of every bar between {some[0] / 1000 - 0.3:.1f} and {some[-1] / 1000 + 0.3:.1f} seconds."
+        )
+        lists.append((c.ask_times, question, some, 0.05))
+    for ask, *rest in lists[: 2 - sum(q["skill"] == "complete" for q in c.asked)]:
+        ask(*rest)
 
 
 def make(name, out, draw):
@@ -932,6 +977,7 @@ def make(name, out, draw):
     if draw:
         c.write(out / "clips" / f"{name}.mp4", samples)
     standard_questions(c)
+    complete_questions(c)
     questions = [{"id": f"q{i}"} | q for i, q in enumerate(c.asked, 1)]
     (out / "truth" / f"{name}.json").write_text(json.dumps(c.truth(), indent=1), encoding="utf-8")
     (out / "questions" / f"{name}.json").write_text(
