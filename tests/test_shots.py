@@ -1,10 +1,13 @@
 from types import SimpleNamespace
 
+import av
 import cv2
 import numpy as np
+import pytest
 from test_scan import save, textured, view
 
 from pavfmt import shots
+from pavfmt.media import Media
 from pavfmt.scan import Scan
 
 
@@ -148,3 +151,41 @@ def test_a_film_that_rises_out_of_black_begins_with_its_first_shot(tmp_path):
     picture = view(textured(70))
     events, _ = found(tmp_path / "a.mp4", [(picture * min(k / 20, 1)).astype(np.uint8) for k in range(50)])
     assert [e[:3] for e in events if e[0] == "shot"] == [("shot", 0, 50)]
+
+
+def test_a_flash_of_red_is_a_flash_though_it_is_no_brighter(tmp_path):
+    picture = np.dstack([view(textured(80))] * 3)
+    red = cv2.addWeighted(picture, 0.45, np.full_like(picture, (210, 20, 30)), 0.55, 0)
+    with av.open(str(tmp_path / "a.mp4"), "w") as box:
+        stream = box.add_stream("libx264", rate=60, options={"crf": "18"})
+        stream.width, stream.height, stream.pix_fmt = 480, 640, "yuv420p"
+        for k in range(60):
+            box.mux(stream.encode(av.VideoFrame.from_ndarray(red if 30 <= k < 33 else picture, format="rgb24")))
+        box.mux(stream.encode())
+    media = Media(tmp_path / "a.mp4")
+    job = SimpleNamespace(scan=Scan(media), media=media, events=[], absent=[])
+    shots.run(job)
+    (flash,) = [e for e in job.events if e.kind == "flash"]
+    assert flash.data["colour"] == "red" and (flash.start, flash.end) == pytest.approx((500, 550), abs=1)
+    assert not [e for e in job.events if e.kind in ("cut", "transition")]
+
+
+def test_one_odd_frame_and_a_caption_that_changes_are_no_cuts(tmp_path):
+    def scene(k, words):
+        frame = view(textured(90), 1.2, dx=1.2 * k - 40)
+        frame[330:600, 30:450] = np.where(cv2.resize(textured(words)[:120, :200], (420, 270)) > 125, 235, frame[330:600, 30:450])
+        return frame
+
+    flare = cv2.addWeighted(view(textured(93)), 0.77, view(textured(90), 1.2, dx=24.8), 0.33, 10)
+    events, _ = found(tmp_path / "a.mp4", [scene(k, 91) for k in range(24)] + [scene(k, 92) for k in range(24, 40)] + [view(textured(90), 1.2, dx=1.2 * k - 40) for k in range(40, 54)] + [flare] + [view(textured(90), 1.2, dx=1.2 * k - 40) for k in range(55, 75)])
+    assert not [e for e in events if e[0] in ("cut", "transition")]
+
+
+def test_a_title_left_standing_on_black_is_a_shot_of_its_own(tmp_path):
+    title = np.zeros((640, 480), np.uint8)
+    cv2.putText(title, "THE END", (90, 330), cv2.FONT_HERSHEY_DUPLEX, 2, 230, 4)
+    picture = view(textured(95))
+    mix = [cv2.addWeighted(picture, 1 - k / 13, title, k / 13, 0) for k in range(1, 13)]
+    events, _ = found(tmp_path / "a.mp4", [picture] * 25 + mix + [title] * 40)
+    ((start, end, data),) = [e[1:] for e in events if e[0] == "transition"]
+    assert data["type"] == "fade_out" and [e[1:3] for e in events if e[0] == "shot"] == [(0, end), (end, 77)]

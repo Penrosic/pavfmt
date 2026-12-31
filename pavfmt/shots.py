@@ -28,6 +28,10 @@ def run(job: Job) -> None:
     found += [film.event("transition", a, b, conf, **data) for a, b, conf, data in joins]
     found += [film.event("cut", t, t, conf, frame=int(t), **data) for t, (conf, data) in sorted(cuts.items())]
     begins = {a for a, _, _, data in joins if data["type"] != "fade_out" and not (data["type"] == "fade_in" and a <= INSERT)}  # the first shot may rise out of black
+    for a, b, _, data in joins:
+        after = min((t for t in {*cuts, *begins, film.n} if t > a), default=film.n)
+        if data["type"] == "fade_out" and film.spread[b:after].max(initial=0) > 5:
+            begins.add(b)  # what comes up out of the black by itself, as a title does
     edges = sorted(set(cuts) | begins - {0})
     job.events += found + film.shots(edges, joins, {t for t, (_, data) in cuts.items() if "jump_cut" in data})
     for kind, words in (("cut", "straight cut"), ("transition", "dissolve, wipe, push, whip, zoom or fade between shots"), ("flash", "flash")):
@@ -153,13 +157,17 @@ class Film:
 
     def flashes(self) -> list[tuple]:
         found, t, longest = [], 1, max(2, round(400 / self.frame_ms))
+        tint = self.in_parts(lambda part: part.mean((1, 2)), self.scan.chroma)
+        lights = np.column_stack([self.mean, tint])  # a layer of red changes the colour more than the brightness
         while t < self.n - 1:
-            before, rise = self.mean[t - 1], self.mean[t] - self.mean[t - 1]
+            rises = lights[t] - lights[t - 1]
+            k = int(np.abs(rises).argmax())
+            before, rise = lights[t - 1, k], rises[k]
             t += 1
             if abs(rise) < 20:
                 continue
             a = t - 1
-            off = (self.mean[a : a + longest + 1] - before) * np.sign(rise)
+            off = (lights[a : a + longest + 1, k] - before) * np.sign(rise)
             back = np.flatnonzero(off < max(4, 0.08 * off.max()))
             if not len(back) or off[: back[0]].min() < 0:
                 continue
@@ -167,7 +175,9 @@ class Film:
             peak = a + int(off[: back[0]].argmax())
             blank = self.spread[peak] < 12 and not 15 < self.mean[peak] < 225
             if (blank or self.unlike(np.full(b - a, a - 1), np.arange(a, b)).min() < 0.5) and self.same(a - 1, b):
-                found.append((a, b, 0.95, {"colour": "white" if rise > 0 else "black", "frame": a}))
+                strong, was = (np.abs(tint[i] - 128).max() for i in (peak, a - 1))
+                plain = "white" if self.mean[peak] > self.mean[a - 1] else "black"
+                found.append((a, b, 0.95, {"colour": hue(self.mean[peak], *tint[peak]) if strong > max(30, was + 15) else plain, "frame": a}))
                 t = b + 1
         return found
 
@@ -186,15 +196,17 @@ class Film:
                 for ahead in (*range(start + way, self.n if way > 0 else -1, way),):
                     if self.spread[ahead] > (1 + 0.02 * abs(ahead - k)) * self.spread[k] + 0.1:
                         k = ahead
-                    elif abs(ahead - k) > 1:
+                    elif abs(ahead - k) * self.frame_ms > 200:  # a slow end climbs in steps
                         break
                 middle = (k + start) // 2
                 if abs(k - start) > 2 and self.unlike(np.array([k]), np.array([middle]))[0] < 0.6:
                     span = sorted((k + 1, start) if way < 0 else (start + 1, k))
                     if self.on_a_page(start, k):
                         self.arrivals.append(tuple(span))
-                    else:
-                        found.append((*span, 0.95, {"type": name}))
+                        continue
+                    double = [f for f in found if f[0] < span[1] and f[1] > span[0]]  # a flicker in the black: one fade, up to the first black or from the last
+                    if not double or way > 0:
+                        found = [f for f in found if f not in double] + [(*span, 0.95, {"type": name})]
         return found
 
     def on_a_page(self, a: int, b: int) -> bool:
@@ -286,8 +298,11 @@ class Film:
             if rushing and self.recoloured(t - 1, t) < 6 and self.jump[t] < 1.8 * max((self.jump[k] for k in moving if abs(k - t) < 4), default=0):
                 continue  # a page rushing past or heavy shake: nothing here is a new shot
             usual = np.median(self.alien[max(1, t - 8) : t + 9])
-            if self.jump[t] > 0.5 and self.alien[t] > min(0.4 + usual, max(0.6, 2 * usual)) and self.area[t] > 0.25:
-                clear = self.scan.diff[t] > 1.4 * np.max(self.scan.diff[beside])
+            stands_out = self.scan.diff[t] / max(np.max(self.scan.diff[beside]), 0.1)
+            if self.jump[t] > 0.5 and self.alien[t] > min(0.4 + usual, 0.6 if stands_out > 1.8 else max(0.6, 2 * usual)) and self.area[t] > 0.25:
+                if packed[t] and stands_out < 1.4 and self.alien[t] < 1.5 * np.max(self.alien[beside]):
+                    continue  # one of many frames in a row that have little in common, as in fire and smoke
+                clear = stands_out > 1.4
                 if all(self.jump[k] > 0.5 or self.area[k] < 0.75 * self.area[t] or clear and self.jump[k] < 0.6 * self.jump[t] for k in beside):
                     found[t] = (0.98 if self.alien[t] > 0.7 else 0.8), {}
             elif self.alien[t] < 0.4 and self.leap[t] > max(0.025, 4 * np.max(self.leap[[k for k in around if abs(k - t) < 4]])):
@@ -303,16 +318,19 @@ class Film:
 
     def jumped(self, t: int) -> bool:
         """Camera and light stay, but the person is suddenly posed another way: frames were taken out."""
-        diff = self.scan.diff
-        if not 5 <= t < self.n - 5 or diff[t] < 2 * np.median(diff[[t - 2, t - 1, t + 1, t + 2]]):
+        diff, new = self.scan.diff, np.flatnonzero(~self.scan.repeat)  # beside a copy of itself every picture seems to leap
+        at = int(np.searchsorted(new, t))
+        if not 5 <= at < len(new) - 5 or new[at] != t or diff[t] < 2 * np.median(diff[new[[at - 2, at - 1, at + 1, at + 2]]]):
             return False
-        blocks = tiles(self.scan.luma[t - 5 : t + 6])
+        if self.scan.ms[t] - self.scan.ms[new[at - 1]] > 100:
+            return False  # pictures shown one by one, as in a time lapse, always leap
+        blocks = tiles(self.scan.luma[new[at - 5 : at + 6]])
         blocks = blocks - blocks.mean(2, keepdims=True)
         change = np.abs(np.diff(blocks, axis=0)).mean(2)
         now, beside, usual = change[4], change[[2, 3, 5, 6]].max(0), np.median(np.delete(change, 4, 0), axis=0)
         leapt = (now >= 1) & (now >= 3 * beside) & (usual >= 0.1)  # drawings and pages are quite still before they change, film never is
         rows = leapt.reshape(self.scan.luma.shape[1] // BLOCK, -1).any(1)
-        if leapt.mean() < 0.14 or rows.mean() < 0.4:
+        if leapt.mean() < 0.14 or rows.mean() < 0.6:
             return False  # no wider than a caption
         one, two = blocks[4][leapt], blocks[5][leapt]
         alike = np.median((one * two).sum(1) / np.sqrt((one**2).sum(1) * (two**2).sum(1) + 1e-6))
@@ -323,14 +341,17 @@ class Film:
     def settled(self, found: dict[int, tuple[float, dict]]) -> dict[int, tuple[float, dict]]:
         """Several cuts with no picture at rest between them are one upheaval: a cut only if another scene comes out of it."""
         churn, change = np.zeros(self.n, bool), self.scan.diff
+        for t in sorted(found):
+            if t + 1 in found and max(self.alien[t : t + 2]) < 0.8 and self.unlike(np.array([t - 1]), np.array([t + 1]))[0] < 0.4:
+                del found[t], found[t + 1]  # one odd frame in a shot: a flare or a glitch
         churn[list(found)] = True
         for t in list(found):
             if t + 2 in found:  # calmer in between: a picture shown for two frames
                 churn[t + 1] = self.jump[t + 1] > 0.3 and change[t + 1] > 0.4 * min(change[t], change[t + 2])
                 if not churn[t + 1]:
                     found.pop(t + 1, None)
-        for a, b in runs(churn):
-            if b - a < 3:
+        for a, b in runs(churn | (self.alien > 0.5)):
+            if b - a < 3 or not any(t in found for t in range(a, b)):
                 continue
             best = max((t for t in range(a, b) if t in found), key=lambda t: self.alien[t])
             keep = not self.same(max(0, a - 2), min(self.n - 1, b + 1))
@@ -399,7 +420,8 @@ class Film:
         if self.same(a, b) or self.goes_on(a, b):
             return None
         if blend < cover or (b - a) * self.frame_ms < 120:
-            return a + 1, b, conf, {"type": "dissolve"}
+            black = [((tiles(self.scan.luma[k : k + 1])[0].max(1) < 20).mean() > 0.8) for k in (a, b)]  # a title may stand on it
+            return a + 1, b, conf, {"type": "fade_out" if black[1] > black[0] else "fade_in" if black[0] > black[1] else "dissolve"}
         zoomed = np.abs(self.scan.step[a + 1 : b + 1, 2]).sum() > 0.15
         if zoomed or self.jump[a + 1 : b + 1].max() > 0.35 or self.changed(*ends)[0] < 0.65:
             return None  # the edge of a wipe crosses the whole picture and leaves most of it alone at any one moment
@@ -447,7 +469,7 @@ class Film:
         down, across = np.divmod(np.arange(rows * cols), cols)
         place = np.stack([across / cols, down / rows, np.ones(rows * cols)], 1)[told]
         plane = np.linalg.lstsq(place, turned, rcond=None)[0]
-        if (turned - place @ plane).var() > 0.75 * turned.var():
+        if (turned - place @ plane).var() > 0.5 * turned.var():
             return None
         x, y = plane[:2]
         return ("right" if x < 0 else "left") if abs(x) > abs(y) else ("down" if y < 0 else "up")
@@ -492,6 +514,13 @@ def reach(signal: np.ndarray, least: float) -> int:
         return 0
     high = np.append(signal > 1.3 * np.percentile(signal, 60) + least, [False, False])
     return int(np.argmax(~high[:-1] & ~high[1:]))
+
+
+def hue(y: float, u: float, v: float) -> str:
+    rgb = cv2.cvtColor(np.uint8([[[y, u, v]]]), cv2.COLOR_YUV2RGB)
+    turn = 2 * int(cv2.cvtColor(rgb, cv2.COLOR_RGB2HSV)[0, 0, 0])
+    ends = ((20, "red"), (45, "orange"), (70, "yellow"), (165, "green"), (200, "cyan"), (255, "blue"), (290, "purple"), (335, "pink"), (361, "red"))
+    return next(name for end, name in ends if turn < end)
 
 
 def found_again(one: np.ndarray, two: np.ndarray) -> float:
