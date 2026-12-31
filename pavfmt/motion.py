@@ -905,7 +905,7 @@ def _slide(s: Stretch, frames: np.ndarray, ms: np.ndarray, box: tuple, vertical:
                   curve=fit["alike"], seen=list(map(round, fit["seen"])), peak=round(fit["peak"]))
 
 
-def _layers(s: Stretch, active: np.ndarray) -> list[Event]:
+def _layers(s: Stretch, active: np.ndarray, camera: list[Event]) -> list[Event]:
     """Separate simultaneous rigid slides before connected changes join them into a single object."""
     busy = (active > FAINT).sum((1, 2)) >= 8
     busy = ndimage.binary_closing(np.pad(busy, 2), iterations=1)[2:-2]
@@ -927,6 +927,12 @@ def _layers(s: Stretch, active: np.ndarray) -> list[Event]:
                         slides.append(move)
         if len(slides) < 2:
             continue
+        # A pan carries many edges together. An apparent camera step can
+        # also come from several panels, so check their actual displacements.
+        if any(e.start < s.ms[stop - 1] and e.end > s.ms[start - 1] for e in camera):
+            shifts = [np.subtract(e.data["box_to"][:2], e.data["box_from"][:2]) for e in slides]
+            if np.ptp(shifts, axis=0).max() <= 2 * s.ratio:
+                continue
         events += slides
         for move in slides:
             # Leave other changes at the same moment for the general tracker.
@@ -937,9 +943,9 @@ def _layers(s: Stretch, active: np.ndarray) -> list[Event]:
     return events
 
 
-def _things(s: Stretch, active: np.ndarray, sways: bool) -> tuple[list[Event], dict]:
+def _things(s: Stretch, active: np.ndarray, sways: bool, camera: list[Event]) -> tuple[list[Event], dict]:
     """Everything that changes inside one shot beside the camera, and a summary of what never settles."""
-    events = _layers(s, active)
+    events = _layers(s, active, camera)
     tubes, restless, whole = _tubes(s, active, events)
     living = restless.copy()
     alive = sways or float(np.median((active[1:] > FAINT).mean((1, 2)))) > 0.022
@@ -1254,7 +1260,7 @@ def _stretch(job: Job, a: float, b: float) -> tuple[list[Event], dict]:
     active = _activity(s)
     pace = np.array([0.0, *(s.moved(i - 1, i) for i in range(1, len(s)))]) / s.frame_ms
     camera, sways = _camera(s, job)
-    things, about = _things(s, active, sways)
+    things, about = _things(s, active, sways, camera)
     joins = job.of("cut", "transition", "flash")
     things = [e for e in things if e.data.get("style") != "cut" or not any(j.start - 100 < e.start < j.end + 100 for j in joins)]
     speeds = _speeds(s, pace, job.scan.diff[s.index])
