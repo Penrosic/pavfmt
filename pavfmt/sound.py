@@ -7,7 +7,7 @@ from typing import NamedTuple
 import cv2
 import numpy as np
 
-from . import hearing
+from . import hearing, music
 from .core import Event, Job
 from .hearing import RATE, bridged, db, highest_near, levels, mean_near, rank_near, runs
 from .media import room
@@ -635,13 +635,16 @@ def run(job: Job) -> None:
         job.absent.append("sound: the track is there but silent")
         return
     heard = without_voice(sound, job.of("word"))
-    dips = ducks(job, (heard.left + heard.right) / 2)
+    rest = (heard.left + heard.right) / 2
+    dips = ducks(job, rest)
     down = np.ones((len(heard.left), 1), np.float32)
     for a, b, depth in dips:
         add("duck", a, b, 0.8, 300, "level of the music, bar against bar", depth=round(depth, 1))
         down[int(a / STEP) : int(b / STEP)] = 10 ** (-depth / 10)
-    for kind, a, b in fades(level, job, (heard.left + heard.right) / 2 / down):
+    faded = fades(level, job, rest / down)
+    for kind, a, b in faded:
         add(kind, a, b, 0.8, 500, "level")
+    music.add_sections(job, rest / down, heard.voice, heard.centres, faded)
     found = find_effects(job, sound, heard, down)
     name_effects(found, job.mono16, job.of("word"))
     for a, b, data in ambience(job, level, found):

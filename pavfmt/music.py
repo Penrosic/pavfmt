@@ -5,16 +5,17 @@ from __future__ import annotations
 import itertools
 from pathlib import Path
 
-import cv2
 import numpy as np
 
 from . import hearing, models
 from .core import Event, Job
+from .hearing import RATE
 
 FPS, WINDOW, EDGE = 50, 1500, 6  # the beat model reads 30 s at 50 steps a second and is unsure at its edges
-PRICE = 0.6  # what one more section must explain, in squared steps of 6 dB
+PRICE = 0.3  # what one more section must explain, in bars that differ
 LATE = 0.008  # s, how far after a click the model puts its beat
 NEED = 0.3  # what a beat must earn, or silence and half beats would fill every run of beats
+FAST = 0.15  # what each beat of over 150 a minute must earn on top: half beats are heard faintly in most songs
 LOOSE = 0.2  # what each beat of a drifting tempo must earn on top: an even one is far more common
 OFF = 0.1
 SWITCH = 4.0  # what another tempo or another place of the beats must explain, in sure beats
@@ -100,10 +101,16 @@ def beat_logits(mono: np.ndarray) -> np.ndarray:
     return out
 
 
-def follow_beats(sure: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
-    """The most likely run of beats, 55 to 215 a minute, as steps, and what each adds. The tempo may drift as a player drifts, not jump."""
-    fine = np.interp(np.arange(4 * len(sure)) / 4, np.arange(len(sure)), sure) - NEED
-    gaps = np.round(4 * FPS * 60 / 215 * 1.01 ** np.arange(137)).astype(int)
+def chance(raw: np.ndarray) -> np.ndarray:
+    """A raw answer of the model as a chance, 0 to 1."""
+    return 1 / (1 + np.exp(-raw))
+
+
+def follow_beats(sure: np.ndarray, fastest: float = 215) -> tuple[np.ndarray, np.ndarray]:
+    """The most likely run of beats, 55 to `fastest` a minute, as steps, and what each adds. The tempo may drift as a player drifts, not jump."""
+    fine = np.interp(np.arange(4 * len(sure)) / 4, np.arange(len(sure)), sure)
+    gaps = np.round(4 * FPS * 60 / fastest * 1.01 ** np.arange(int(100 * np.log(fastest / 55)))).astype(int)
+    need = NEED + FAST * (gaps < 4 * FPS * 60 / 150)
     turn = np.arange(-6, 7)  # percent
     cost = 0.02 * turn**2
     block, keep = gaps[0], gaps[-1] + gaps[0]
@@ -118,17 +125,18 @@ def follow_beats(sure: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
         pick = paths.argmax(2)
         worth = np.take_along_axis(paths, pick[..., None], 2)[..., 0]
         came[t[:, 0]] = np.where(worth > 0, turn[pick], 99)
-        best[t[:, 0] % keep, 6:-6] = np.maximum(worth, 0) + fine[t]
+        best[t[:, 0] % keep, 6:-6] = np.maximum(worth, 0) + fine[t] - need
         i, g = np.unravel_index(best[t[:, 0] % keep, 6:-6].argmax(), (len(t), len(gaps)))
         top = max(top, (float(best[(at + i) % keep, g + 6]), at + int(i), int(g)))
     _, t, g = top
     found, spent = [], []
     while True:
         found.append(t)
+        spent.append(need[g])
         by = int(came[t, g])
         if by == 99:
-            return np.array(found[::-1]) / 4, fine[found[::-1]] - np.array([*spent, 0.0])[::-1]
-        spent.append(0.02 * by**2)
+            return np.array(found[::-1]) / 4, fine[found[::-1]] - spent[::-1]
+        spent[-1] += 0.02 * by**2
         t, g = t - gaps[g], g + by
 
 
@@ -145,12 +153,13 @@ def place(seconds: np.ndarray, count: int) -> np.ndarray:
     return np.clip(np.round((seconds + LATE) * FPS).astype(int), 0, count - 1)
 
 
-def best_pulse(sure: np.ndarray) -> np.ndarray:
-    """Steps of the evenly spaced beats, 55 to 215 a minute, that add up to the most in a short stretch."""
+def best_pulse(sure: np.ndarray, fastest: float) -> np.ndarray:
+    """Steps of the evenly spaced beats, 55 to `fastest` a minute, that add up to the most in a short stretch."""
     count, best = len(sure), (0.0,)
-    for gap in FPS * 60 / 215 * np.exp(np.arange(0, np.log(215 / 55), 1 / count)):  # neighbours drift apart by one step over the stretch
+    for gap in FPS * 60 / fastest * np.exp(np.arange(0, np.log(fastest / 55), 1 / count)):  # neighbours drift apart by one step over the stretch
+        need = NEED + FAST * (gap < FPS * 60 / 150)
         at = np.round(np.arange(np.ceil(gap))[:, None] + gap * np.arange(int(count / gap) + 1)).astype(int)
-        total = np.where(at < count, sure[np.minimum(at, count - 1)] - NEED, 0).sum(1)
+        total = np.where(at < count, sure[np.minimum(at, count - 1)] - need, 0).sum(1)
         best = max(best, (float(total.max()), gap, int(total.argmax())))
     return np.arange(best[2], count, best[1]) if best[0] > 0 else np.zeros(0)
 
@@ -198,11 +207,6 @@ def best_grids(gain: np.ndarray) -> list[tuple[int, int, int]]:
     return parts
 
 
-def chance(raw: np.ndarray) -> np.ndarray:
-    """What a raw answer of the beat model means, from 0 to 1."""
-    return 1 / (1 + np.exp(-raw))
-
-
 def find_meter(down: np.ndarray) -> tuple[int, int, float]:
     """Beats in a bar, which beat is the first, and by how much it beats the next best one. `down` is the raw downbeat answer at each beat."""
     count, found = np.arange(len(down)), {}
@@ -221,9 +225,10 @@ def name_beats(times: np.ndarray, steady: bool, beat: np.ndarray, down: np.ndarr
     gap = (times[-1] - times[0]) / (len(times) - 1)
     if size == 4 and gap < 0.5 and len(times) > 15:
         bars = first_ones[first::4]
-        beats, strong = [r[::2].mean() - r[1::2].mean() for r in (raw, bars)], int(raw[1::2].mean() > raw[::2].mean())
-        if min(np.abs(beats)) > 1.75:  # every other beat is weaker, and so is every other bar: those are the half beats
-            return name_beats(times[strong::2], steady, beat, down) | ({"tempo_or": 60 / gap} if chance(raw[1 - strong :: 2]).mean() > 0.8 else {})
+        strong, uneven = int(raw[1::2].mean() > raw[::2].mean()), [abs(r[::2].mean() - r[1::2].mean()) for r in (raw, bars)]
+        sure, half = chance(raw[strong::2]).mean(), chance(raw[1 - strong :: 2]).mean()
+        if min(uneven) > 1.75 or half < 0.75 * sure and gap < 60 / 150:  # half beats are weaker, and so is every other bar of them
+            return name_beats(times[strong::2], steady, beat, down) | {"halved": True} | ({"tempo_or": 60 / gap} if half > 0.8 else {})
     k = np.arange(len(times))
     sure = chance(raw)
     rows = [(max(float(t), 0.0), bool((i - first) % size == 0), int((i - first) // size + 1), float(c)) for i, t, c in zip(k, times, sure)]
@@ -231,7 +236,7 @@ def name_beats(times: np.ndarray, steady: bool, beat: np.ndarray, down: np.ndarr
     if gap < 60 / 160:  # some count such music at half the tempo, and a fast three as one
         out["tempo_or"] = 60 / gap / (2 if size == 4 else 3)
     if not steady:
-        pace = 60 / hearing.mean_near(np.diff(times), 8, cv2.BORDER_REPLICATE)
+        pace = 60 / hearing.mean_near(np.diff(times), 8)
         out["range"] = float(pace.min()), float(pace.max())
     return out
 
@@ -245,6 +250,25 @@ def weak_stretches(parts: list[dict], low: float, high: float) -> list[tuple[flo
     share = hearing.mean_near(share, 60) * 10
     found = [(max(low, low + a / 10 - 2), min(high, low + b / 10 + 2)) for a, b in hearing.runs(share < 0.75) if b - a > 60]
     return [] if (share < 0.75).mean() > 0.8 else found
+
+
+def late_by(mono: np.ndarray, beats: list[float]) -> float | None:
+    """Seconds from our beats to where the drums strike, if they do. The model puts the beats of a whole song up to 15 ms early or late."""
+    half = 170 * RATE // 1000
+    padded = np.pad(mono, half)
+    around = np.fft.rfft(np.stack([padded[at : at + 2 * half] for at in (min(int(t * RATE), len(mono)) for t in beats)]))
+    f, best = np.fft.rfftfreq(2 * half, 1 / RATE), (0.025, None)
+    for low, high in ((30, 150), (200, 2000), (3000, None)):
+        sound = np.fft.irfft(around * hearing.butterworth(low, high, 2)(f), 2 * half)
+        level = hearing.db(np.square(sound).reshape(len(beats), -1, RATE // 1000).mean(2) + 1e-9)[:, half // 48 - 60 : half // 48 + 80]
+        climb = level[:, 10:] - level[:, :-10]
+        found = []
+        for row, k in zip(level[climb.max(1) > 6], climb.argmax(1)[climb.max(1) > 6]):
+            foot = row[max(0, k - 8) : k + 4].min()
+            found.append((k + np.argmax(row[k : k + 40] > (foot + row[k : k + 40].max()) / 2) - 60) / 1000)
+        if len(found) >= max(8, len(beats) / 2):
+            best = min(best, (float(np.subtract(*np.percentile(found, [75, 25]))), float(np.median(found))), key=lambda b: b[0])
+    return best[1]
 
 
 def track_beats(mono: np.ndarray, spans: list[tuple[float, float]]) -> list[dict]:
@@ -262,25 +286,26 @@ def track_beats(mono: np.ndarray, spans: list[tuple[float, float]]) -> list[dict
         parts += [p | {"span": (low, high)} for p in found]
     bar = 0
     for p in parts:
-        shift = bar + 1 - p["beats"][0][2]
-        p["beats"] = [(t, d, n + shift, c) for t, d, n, c in p["beats"]]
+        late, shift = late_by(mono, [b[0] for b in p["beats"]]), bar + 1 - p["beats"][0][2]
+        p["beats"] = [(max(0.0, t + (late or 0.0)), d, n + shift, c) for t, d, n, c in p["beats"]]
+        p["err"] = 20 if late is None else 8 if p["steady"] else 15
         bar = p["beats"][-1][2]
     return parts
 
 
-def find_parts(logits: np.ndarray, low: float, high: float) -> list[dict]:
-    start = int(low * FPS) / FPS
+def find_parts(logits: np.ndarray, low: float, high: float, fastest: float = 215) -> list[dict]:
+    whole, start = logits, int(low * FPS) / FPS
     logits = logits[:, int(low * FPS) : int(high * FPS)]
-    beat, down = hearing.highest_near(logits, 3, axis=1)  # a beat may fall between two steps
+    beat, down = (hearing.highest_near(row, 3) for row in logits)  # a beat may fall between two steps
     near, count = chance(beat), len(beat)
-    steps, worth = follow_beats(near)
+    steps, worth = follow_beats(near, fastest)
     path = sharpen(np.round(steps).astype(int), logits[0])
-    pulses = [(i, best_pulse(near[i : i + wide])) for wide in (400, WINDOW)[: 1 + (count > 400)] for i in range(0, max(count - wide // 2, 1), wide // 2)]
+    pulses = [(i, best_pulse(near[i : i + wide], fastest)) for wide in (400, WINDOW)[: 1 + (count > 400)] for i in range(0, max(count - wide // 2, 1), wide // 2)]
     grids = [even_grid((p + i) / FPS - LATE, near, logits[0]) for i, p in pulses if len(p) > 5]
     close = np.maximum(np.maximum(chance(logits[0]), near - OFF), hearing.highest_near(near, 3) - 0.4)  # a beat a little off its place is worth less
     gain = np.zeros((count, len(grids) + 1))
     for i, grid in enumerate(grids):
-        gain[place(grid, count), i] = close[place(grid, count)] - NEED
+        gain[place(grid, count), i] = close[place(grid, count)] - NEED - FAST * (grid[1] - grid[0] < 60 / 150)
     gain[steps.astype(int), -1] = worth - LOOSE
     parts: list[dict] = []
     for i, first, last in best_grids(gain):
@@ -291,6 +316,8 @@ def find_parts(logits: np.ndarray, low: float, high: float) -> list[dict]:
             if parts and times[0] + start - parts[-1]["beats"][-1][0] < 0.15:  # one beat, claimed by both
                 parts[-1]["beats"].pop()
             parts.append(p | {"beats": [(max(t + start, 0.0), *row) for t, *row in p["beats"]]})
+    if len(parts) > 1 and all("halved" in p for p in parts):  # half beats fit many tempos: look again without them
+        return find_parts(whole, low, high, 1.5 * max(p["tempo"] for p in parts))
     return parts
 
 
@@ -348,63 +375,131 @@ def find_key(notes: np.ndarray, bass: np.ndarray, first: int | None) -> dict:
 # ---- sections and character
 
 
-def bar_levels(power: np.ndarray, bars: np.ndarray, talk: np.ndarray) -> np.ndarray:
-    """dB per bar and band of what the bar mostly holds: the middle one of its quarters, so an effect or a word does not count."""
+def bar_levels(power: np.ndarray, bars: np.ndarray) -> np.ndarray:
+    """dB per bar, eighth of the bar and band. `power` has a row every 5 ms."""
+    edges = np.concatenate([np.linspace(a, b, 8, endpoint=False) for a, b in itertools.pairwise(bars)] + [bars[-1:]])
+    at = np.clip(np.round(edges * 200).astype(int), 0, len(power))
+    total = np.concatenate([np.zeros((1, power.shape[1])), np.cumsum(power, 0, dtype=np.float64)])
+    cells = hearing.db(np.diff(total[at], axis=0) / np.maximum(np.diff(at), 1)[:, None])
+    return np.maximum(cells, cells.max() - 50).reshape(-1, 8, power.shape[1])
+
+
+def unlike(cells: np.ndarray) -> np.ndarray:
+    """The share of the bands that play something else, for each two bars, up to a half.
+
+    Every band is asked by its middle eighth, so an effect over a part of a bar hardly counts, and a bar full of effects is no further from its
+    neighbours than another section is.
+    """
     rows = []
-    for a, b in itertools.pairwise(bars):
-        edge = np.linspace(a * 100, b * 100, 5).astype(int)
-        parts = [(talk[i:j].mean(), power[i:j].mean(0)) for i, j in itertools.pairwise(edge) if len(power[i:j])]
-        quiet = min(p[0] for p in parts)
-        rows.append(np.median([p[1] for p in parts if p[0] <= quiet + 0.2], 0))
-    return hearing.db(np.array(rows))
+    for bar in cells:
+        apart = np.median(cells - bar, 1) / 6
+        rows.append(np.minimum((apart - 0.2 * np.median(apart, 1, keepdims=True)) ** 2, 1).mean(1))
+    return np.minimum(rows, 0.5)
 
 
-def section_starts(cells: np.ndarray) -> list[int]:
-    """Bars where the sound changes and stays changed: the split into even stretches that explains the most for the fewest cuts."""
-    cells = np.add.reduceat(cells, np.arange(0, cells.shape[1], 5), axis=1) / 5
-    cells = np.maximum(cells, cells.max() - 45)
-    cells = (cells - 0.5 * cells.mean(1, keepdims=True)) / 6
-    total, square = (np.concatenate([np.zeros((1, cells.shape[1])), np.cumsum(c, 0)]) for c in (cells, cells**2))
+def section_starts(apart: np.ndarray) -> list[int]:
+    """Bars where the music changes and stays changed: the split into even stretches that explains the most for the fewest cuts."""
+    total = np.pad(np.cumsum(np.cumsum(apart, 0), 1), ((1, 0), (1, 0)))
     best, came = [0.0], [0]
-    for b in range(1, len(cells) + 1):
+    for b in range(1, len(apart) + 1):
         a = np.arange(b)
-        inside = (square[b] - square[a] - (total[b] - total[a]) ** 2 / (b - a)[:, None]).mean(1)
-        price = np.array(best) + inside + PRICE
-        came.append(int(price.argmin()))
-        best.append(float(price.min()))
-    starts, b = [], len(cells)
+        cost = np.array(best) + (total[b, b] - 2 * total[a, b] + total[a, a]) / (2 * (b - a)) + PRICE
+        if 1 < b < len(apart):
+            cost[-1] = np.inf  # one bar alone is an effect or a stop, unless the music starts or ends with it
+        came.append(int(cost.argmin()))
+        best.append(float(cost.min()))
+    starts, b = [], len(apart)
     while b:
         b = came[b]
         starts.append(b)
     return starts[::-1]
 
 
-def describe_sections(cells: np.ndarray, centres: np.ndarray, first: list[int]) -> list[dict]:
-    """Level, bass and rise of each section, and a label where they leave no doubt."""
-    power = 10 ** (cells / 10)
-    rows = []
-    for a, b in zip(first, first[1:] + [len(cells)]):
-        level = hearing.db(power[a:b].sum(1))
-        rows.append({"level": float(level.mean()), "bass": float(hearing.db(power[a:b, centres < 130].sum(1).mean())), "rise": float(level[-1] - level[0])})
-    top = max(r["level"] for r in rows)
-    bass = max(r["bass"] for r in rows)
+def name_sections(levels: np.ndarray, centres: np.ndarray, first: list[int]) -> list[dict]:
+    """`level` against the loudest section, `bass`, and a `label` where level and bass leave no doubt. `levels` is dB per bar and band."""
+    power, rows = 10 ** (levels / 10), []
+    for a, b in itertools.pairwise([*first, len(levels)]):
+        whole, low = power[a:b].sum(1), power[a:b, centres < 130].sum(1)
+        third = max(1, (b - a) // 3)
+        rise = hearing.db(np.median(whole[-third:])) - hearing.db(np.median(whole[:third]))
+        rows.append({"level": float(hearing.db(np.median(whole))), "low": float(hearing.db(np.median(low))), "rise": float(rise), "bars": b - a})
+    top, deep = max(r["level"] for r in rows), max(r["low"] for r in rows)
     for r in rows:
-        r["level"], r["has_bass"] = r["level"] - top, r["bass"] > bass - 12
-    for i, r in enumerate(rows):
+        r["bass"] = r["low"] > max(deep, r["level"]) - 12
+        r["level"] -= top
+    with_bass = [i for i, r in enumerate(rows) if r["bass"]]
+    for i, r in enumerate(rows if with_bass else []):
         before, after = rows[i - 1] if i else None, rows[i + 1] if i + 1 < len(rows) else None
-        if before and after and not r["has_bass"] and r["rise"] > 2.5 and after["has_bass"]:
-            r["label"] = "build"
-        elif before and r["has_bass"] and r["level"] > -1.5 and (before.get("label") == "build" or i > 1 or before["has_bass"]):
+        if not r["bass"]:
+            up = r["rise"] > 2.5 or before and not before["bass"] and r["level"] > before["level"] + 3
+            r["label"] = "build" if up and (not after or after["bass"]) else "intro" if i < with_bass[0] else "break" if after or r["bars"] > 4 else "outro"
+        elif before and (before["label"] in ("build", "break") or before["label"] != "intro" and r["level"] > before["level"] + 2):
             r["label"] = "drop"
-        elif not i and after and r["level"] < after["level"] - 3:
+        elif not before and after and r["level"] < after["level"] - 6:
             r["label"] = "intro"
-        elif before and not after and r["level"] < before["level"] - 3:
+        elif before and not after and r["level"] < before["level"] - 6:
             r["label"] = "outro"
-        elif before and after and not r["has_bass"]:
-            r["label"] = "break"
-        elif r["has_bass"]:
+        else:
             r["label"] = "steady"
     return rows
+
+
+def stops(power: np.ndarray, voice: np.ndarray, beats: np.ndarray) -> list[tuple[float, float]]:
+    """(start, end) in seconds of the moments the music is out: half of what plays there before and after is gone, in the bands the voice leaves readable."""
+    if len(beats) < 8:
+        return []
+    edges = np.interp(np.arange(8 * len(beats) - 7) / 8, np.arange(len(beats)), beats)
+    at = np.clip(np.round(edges * 200).astype(int), 0, len(power))
+    size = np.maximum(np.diff(at), 1)[:, None]
+    now, talk = (np.diff(np.concatenate([np.zeros((1, p.shape[1])), np.cumsum(p, 0, dtype=np.float64)])[at], axis=0) / size for p in (power, voice))
+    cells = hearing.db(now).reshape(-1, 8, power.shape[1])
+    sides = [[np.median(part, 0) for part in (cells[max(0, i - 8) : i], cells[i + 1 : i + 9]) if len(part)] for i in range(len(cells))]
+    usual = np.array([np.minimum(side[0], side[-1]) for side in sides]).reshape(now.shape)
+    read = (usual > usual.max() - 40) & (usual > hearing.db(talk) - 5)
+    fall = np.array([np.median(row[ok]) if ok.sum() > 2 else 0 for row, ok in zip(hearing.db(now) - usual, read)])
+    out, plays = fall < -15, (fall > -10) & (read.sum(1) > 7)
+    found: list[list[int]] = []
+    for a, b in hearing.runs(out):
+        if found and (a - found[-1][1] < 8 or not plays[found[-1][1] : a].any()):  # a word or an effect hides what is between
+            found[-1][1] = b
+        else:
+            found.append([a, b])
+    longest = 8 * np.median(np.diff(beats))
+    return [(float(edges[a]), float(edges[b])) for a, b in found if a and b < len(out) and edges[b] - edges[a] < longest and (np.sort(fall[a:b])[:3] < -35).sum() == 3]
+
+
+def add_sections(job: Job, power: np.ndarray, voice: np.ndarray, centres: np.ndarray, fades: list[tuple[str, float, float]]) -> None:
+    """Where the music changes, and where it is out for a moment. The sound stage calls it with the spectrum of the music alone, the voice taken
+    out and dips lifted, and with that of the voice."""
+    spans: list[list[float]] = []
+    for e in job.of("music"):
+        if spans and e.start - spans[-1][1] < 1:  # another tempo, not another start
+            spans[-1][1] = e.end / 1000
+        else:
+            spans.append([e.start / 1000, e.end / 1000])
+    for low, high in spans:
+        downs = np.array([e.start / 1000 for e in job.of("beat") if e.data["down"] and low <= e.start / 1000 < high])
+        if len(downs) < 2:
+            continue
+        gap = float(np.median(np.diff(downs)))
+        bars = np.concatenate([np.arange(downs[0] - gap, low - 0.3 * gap, -gap)[::-1], downs, np.arange(downs[-1] + gap, high + 0.3 * gap, gap)])
+        whole = bar_levels(power, bars)
+        cells = bar_levels(np.add.reduceat(power, np.arange(0, power.shape[1], 6), axis=1), bars)
+        middle = 500 * (bars[:-1] + bars[1:])
+        for kind, a, b in fades:  # what fades out is what played before, what fades in is what comes next
+            inside, clear = np.flatnonzero((middle > a) & (middle < b)), np.flatnonzero(middle >= b if kind == "fade_in" else middle <= a)
+            if len(inside) and len(clear):
+                near = clear[0] if kind == "fade_in" else clear[-1]
+                cells[inside], whole[inside] = cells[near], whole[near]
+        first = section_starts(unlike(cells))
+        starts = [low, *(float(bars[i]) for i in first[1:]), high]
+        for r, a, b in zip(name_sections(np.median(whole, 1), centres, first), starts, starts[1:]):
+            data = {"level": round(r["level"], 1), "bass": bool(r["bass"])} | ({"label": r["label"]} if "label" in r else {})
+            job.events.append(Event("music", "section", a * 1000, b * 1000, 0.8, 30, "spectrum per bar", data))
+        for a, b in stops(power, voice, np.array([e.start / 1000 for e in job.of("beat") if low <= e.start / 1000 < high])):
+            job.events.append(Event("music", "stop", a * 1000, b * 1000, 0.8, 60, "level against nearby beats"))
+    if spans and not any(e.kind == "section" for e in job.events):
+        job.absent.append("changes of section in the music")
 
 
 def describe(power: np.ndarray, centres: np.ndarray) -> str:
@@ -447,12 +542,18 @@ def run(job: Job) -> None:
         notes[int(e.start / 100) : int(e.end / 100) + 1] *= 0.1
     likely = sorted(((float(scores[hearing.names().index(n)]), n) for n in INSTRUMENTS if n in hearing.names()), reverse=True)
     names = [[n, round(s, 2)] for s, n in likely[:3] if s > 0.08]
-    spans = [s for s in spans if is_music(mono[int(s[0] * hearing.RATE) : int(s[1] * hearing.RATE)], [b[0] - s[0] for p in parts if p["span"] == s for b in p["beats"]])]
-    if not spans:
+    found = []
+    for low, high in spans:
+        mine = [p for p in parts if p["span"] == (low, high)]
+        beats = [b[0] for p in mine for b in p["beats"]]
+        for a, b in [(low, high), (beats[0], beats[-1])] if beats else [(low, high)]:  # a tone after the music can draw its span out
+            if is_music(mono[int(a * hearing.RATE) : int(b * hearing.RATE)], [t - a for t in beats]):
+                found.append((a, b, [p for p in mine if np.mean([b[3] for b in p["beats"]]) > 0.5]))
+                break
+    if not found:
         job.absent.append("music, and so beats, tempo and key")
         return
-    for low, high in spans:
-        mine = [p for p in parts if p["span"] == (low, high) and np.mean([b[3] for b in p["beats"]]) > 0.5]
+    for low, high, mine in found:
         if not mine:
             add_music(job, low, high, {"tempo": None}, mono, notes, bass, power, centres, names, 0.6)
             job.absent.append(f"a beat in the music from {low:.0f} to {high:.0f} s")
@@ -476,32 +577,11 @@ def run(job: Job) -> None:
             if p["bars_unsure"]:
                 data["bars_unsure"] = True
             add_music(job, a, b, data, mono, notes, bass, power, centres, names, 0.5 if p["unsure"] else 0.9)
-            for at, down, bar, conf in (row for p in song for row in p["beats"]):
-                job.events.append(Event("music", "beat", at * 1000, at * 1000, conf, 8 if p["steady"] else 15, "beat model", {"down": down, "bar": bar}))
-        add_sections(job, low, high, mine, power, centres)
-    if not any(e.kind == "section" for e in job.events):
-        job.absent.append("changes of section in the music")
+            for at, down, bar, conf, err in ((*row, p["err"]) for p in song for row in p["beats"]):
+                job.events.append(Event("music", "beat", at * 1000, at * 1000, conf, err, "beat model", {"down": down, "bar": bar}))
 
 
 def add_music(job: Job, low: float, high: float, data: dict, mono, notes, bass, power, centres, names, conf: float) -> None:
     data |= find_key(notes[int(low * 10) : int(high * 10)], bass[int(low * 10) : int(high * 10)], first_note(mono[int(low * hearing.RATE) : int(high * hearing.RATE)]))
     data |= {"character": describe(power[int(low * 100) : int(high * 100)], centres), "labels": names}
     job.events.append(Event("music", "music", low * 1000, high * 1000, conf, 1000, "sound names, beat model", {k: v for k, v in data.items() if v is not None}))
-
-
-def add_sections(job: Job, low: float, high: float, parts: list[dict], power: np.ndarray, centres: np.ndarray) -> None:
-    downs = np.array([b[0] for p in parts for b in p["beats"] if b[1]])
-    if len(downs) < 2:
-        return
-    gap = float(np.median(np.diff(downs)))
-    before = np.arange(downs[0] - gap, low + 0.3 * gap, -gap)[::-1]
-    bars = np.concatenate([before, downs, [downs[-1] + gap] if downs[-1] + 0.5 * gap < high else []])
-    talk = np.zeros(len(power))
-    for e in job.of("word"):
-        talk[int(e.start / 10) : int(e.end / 10) + 1] = 1
-    cells = bar_levels(power, bars, talk)
-    first = section_starts(cells)
-    starts = [low] + [float(bars[i]) for i in first[1:]]
-    for s, a, b in zip(describe_sections(cells, centres, first), starts, starts[1:] + [high]):
-        data = {"level": round(s["level"], 1), "bass": s["has_bass"]} | ({"label": s["label"]} if "label" in s else {})
-        job.events.append(Event("music", "section", a * 1000, b * 1000, 0.8, 30, "level and spectrum per bar", data))

@@ -100,25 +100,39 @@ def luck(of: int, hits: int, chance: float) -> float:
 
 def beat_sync(events: list[Event], frame_ms: float) -> dict | None:
     """How cuts sit against the beat, and how likely that is to be luck."""
-    beats = np.array([e.start for e in events if e.kind == "beat"])
-    cuts = np.array([e.start for e in events if e.kind == "cut"])
-    if len(beats) < 4 or not len(cuts):
+    found = against_beat(events, [e.start for e in events if e.kind == "cut"], frame_ms)
+    return found and {"cuts": found.pop("times"), **found, "on_purpose": found["on_beat"] >= 3 and found["luck"] < 0.01}
+
+
+def also_on_beat(events: list[Event], frame_ms: float) -> list[dict]:
+    """What else in the picture keeps to the beat: zooms, flashes, things and texts that arrive. Only what luck does not explain."""
+    cuts = np.array([e.start for e in events if e.kind in ("cut", "transition")] or [-1e9])
+    moments = defaultdict(set)
+    for when, what, _ in anchors(events):
+        if what in ("zoom", "flash", "appear", "change", "peak") and np.abs(cuts - when).min() > 100:
+            moments[what].add(round(when, -1))  # things that come together are one moment
+    rows = [{"what": what, **found} for what, times in moments.items() if (found := against_beat(events, sorted(times), frame_ms))]
+    return [r for r in rows if r["on_beat"] > 3 and r["luck"] * len(rows) < 0.01]
+
+
+def against_beat(events: list[Event], moments: list[float], frame_ms: float) -> dict | None:
+    """How many of the moments fall on a beat, how far off they are, and the chance of that many by accident."""
+    beats, moments = np.array([e.start for e in events if e.kind == "beat"]), np.array(moments)
+    if len(beats) < 4 or not len(moments):
         return None
-    cuts = cuts[(cuts > beats[0] - 200) & (cuts < beats[-1] + 200)]
-    if not len(cuts):
+    moments = moments[(moments > beats[0] - 200) & (moments < beats[-1] + 200)]
+    if not len(moments):
         return None
-    gaps = -(cuts - beats[np.abs(cuts[:, None] - beats).argmin(1)])
+    gaps = -(moments - beats[np.abs(moments[:, None] - beats).argmin(1)])
     near = max(1.5 * frame_ms, 45)
     hits = int((np.abs(gaps) <= near).sum())
     chance = min(1.0, 2 * near / float(np.median(np.diff(beats))))
-    by_luck = luck(len(cuts), hits, chance)
     return {
-        "cuts": len(cuts),
+        "times": len(moments),
         "on_beat": hits,
         "within_ms": round(near),
         "median_offset": round(float(np.median(gaps))),
-        "luck": round(by_luck, 4),
-        "on_purpose": hits >= 3 and by_luck < 0.01,
+        "luck": round(luck(len(moments), hits, chance), 4),
     }
 
 
@@ -198,6 +212,7 @@ def join(events: list[Event], length: float, frame_ms: float) -> tuple[list[dict
     voices = cuts_and_voice(events)
     sync = {
         "beats": beat_sync(events, frame_ms),
+        "also_on_beat": also_on_beat(events, frame_ms),
         "captions": caption_sync(events),
         "voice_at_cuts": voices,
         "habits": habits(links, events),

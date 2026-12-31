@@ -37,6 +37,22 @@ def test_an_hour_of_cuts_can_be_held_against_the_beat():
     assert not beat_sync(beats + [cut(t, "") for t in range(0, 750_000, 370)], 33.3)["on_purpose"]
 
 
+def test_a_picture_that_pulses_on_the_beat_is_told_without_a_single_cut():
+    beats = [Event("music", "beat", t, t) for t in range(0, 10000, 500)]
+    zoom = lambda t: Event("picture", "camera", t, t + 300, data={"move": "zoom_in"})
+    on = join(beats + [zoom(t + 20) for t in range(1000, 9000, 1000)], 10000, 33.3)[1]
+    off = join(beats + [zoom(t * 1.17) for t in range(1000, 8000, 1000)], 10000, 33.3)[1]
+    assert on["beats"] is None and on["also_on_beat"] == [{"what": "zoom", "times": 8, "on_beat": 8, "within_ms": 50, "median_offset": -20, "luck": 0.0}]
+    assert off["also_on_beat"] == []
+
+
+def test_what_comes_with_a_cut_is_no_second_proof_of_the_beat():
+    beats = [Event("music", "beat", t, t) for t in range(0, 10000, 500)]
+    both = [e for t in range(1000, 9000, 1000) for e in (cut(t, f"c{t}"), Event("text", "text", t, t + 900, data={"text": "GO"}))]
+    sync = join(beats + both, 10000, 33.3)[1]
+    assert sync["beats"]["on_purpose"] and sync["also_on_beat"] == []
+
+
 def test_new_voice_before_the_cut_is_early_and_linked():
     a = Event("voice", "speech", 0, 5000, data={"speaker": "A"}, id="v1")
     b = Event("voice", "speech", 5900, 9000, data={"speaker": "B"}, id="v2")

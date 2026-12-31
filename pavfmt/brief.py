@@ -175,6 +175,8 @@ def tell(e: dict, link: str = "", where=box, way=way) -> str:
         parts += [f"{d['beats_per_bar']} beats a bar"] if d.get("beats_per_bar", 4) != 4 else []
         parts += [d["key"] + (f" or {d['or_key']}" if d.get("or_key") and d.get("key_lead", 1) < 0.1 else "")] if d.get("key") else []
         parts += [d["character"] if isinstance(d["character"], str) else labels(d["character"])] if d.get("character") else []
+    elif kind == "stop":
+        parts.append("the music is out")
     elif kind == "beat":
         parts.append(f"beat, first of bar {d['bar']}" if d.get("down") and "bar" in d else "beat, first of its bar" if d.get("down") else "beat")
     elif kind == "section":
@@ -967,7 +969,7 @@ class Brief:
         return [f"{'faster' if now > usual else 'slower'} than usual ({now} against {usual:.0f} words a minute)"]
 
     def sound(self, shot: dict) -> list[str]:
-        return self.squeeze([e for e in self.within(shot, "music", "effect", "ambience", "duck", "silence", "fade_in", "fade_out") if e not in self.gaps])
+        return self.squeeze([e for e in self.within(shot, "music", "stop", "effect", "ambience", "duck", "silence", "fade_in", "fade_out") if e not in self.gaps])
 
     @cached_property
     def gaps(self) -> list[dict]:
@@ -1046,6 +1048,9 @@ class Brief:
             odds = f"{beats['luck']:.0%}" if beats["luck"] >= 0.01 else f"{beats['luck']:.2%}" if beats["luck"] >= 0.0001 else "under 0.01%"
             verdict = "on purpose" if beats["on_purpose"] else "may be luck"
             lines.append(line + (f", as told at each, the others further off: {verdict}, the chance of that many by accident is {odds}." if beats["on_beat"] else "."))
+        for row in self.sync.get("also_on_beat") or []:
+            names = {"appear": ("arrival",), "peak": ("move at its fastest", "moves at their fastest"), "flash": ("flash", "flashes")}
+            lines.append(f"On the beat without a cut: {row['on_beat']} of {many(row['times'], *names.get(row['what'], (row['what'],)))} within {row['within_ms']} ms of a beat, on purpose.")
         downs = [clock(e["start"]) for e in self.of("beat") if e["data"].get("down")]
         if downs and self.detail >= FULL and not self.overview:
             lines.append(f"Bars {'may ' if self.bars_unsure else ''}start at {', '.join(downs[:40])}." + (" The list goes on." if len(downs) > 40 else ""))

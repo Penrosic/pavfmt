@@ -2,7 +2,8 @@ from types import SimpleNamespace
 
 import numpy as np
 
-from pavfmt import music
+from pavfmt import hearing, music
+from pavfmt.core import Event
 
 RATE = 48000
 
@@ -110,7 +111,23 @@ def test_a_drifting_band_is_one_run():
 def test_three_beats_a_bar():
     (waltz,) = music.find_parts(answers(even(96, 0, 20), 20, size=3), 0, 20)
     (jig,) = music.find_parts(answers(even(168, 0, 20), 20, size=3), 0, 20)
+    (five,) = music.find_parts(answers(even(110, 0, 20), 20, size=5), 0, 20)
     assert (waltz["size"], "tempo_or" in waltz) == (3, False) and (jig["size"], round(jig["tempo_or"])) == (3, 56)
+    assert five["bars_unsure"] and not waltz["bars_unsure"]
+
+
+def test_beats_are_set_on_the_drums():
+    sound, truth = song(118, 6)
+    assert abs(music.late_by(sound, list(truth + 0.012)) + 0.012) < 0.003
+    assert music.late_by(np.sin(np.arange(12 * RATE) / 50), list(truth)) is None
+
+
+def test_a_faint_half_beat_makes_no_fast_song():
+    rng, beats = np.random.default_rng(2), even(84, 0, 22)
+    heard = answers(beats, 22)
+    heard[0] = np.maximum(heard[0], answers(beats[:-1] + 30 / 84, 22, sure=0.2)[0] + rng.normal(0, 0.3, heard.shape[1]))
+    (part,) = music.find_parts(heard, 0, 22)
+    assert round(part["tempo"]) == 84
 
 
 def test_no_beat_in_what_the_model_is_not_sure_of():
@@ -157,3 +174,63 @@ def test_a_few_booms_are_not_music():
     assert not music.is_music(sound, beats) and not music.is_music(sound, [])
     loop, truth = song(120, 3)
     assert music.is_music(loop, list(truth))
+
+
+def plays(plan, tempo=120):
+    """A job with these bars of music and its spectrum: each part of the plan is (bars, what plays). Bass and pads are held, drums strike on every beat."""
+    centres = hearing.mel_bank(RATE, 1024, 64, 40, 16000)[1]
+    where = {"bass": centres < 130, "pad": (centres > 200) & (centres < 1500), "drums": centres > 3000}
+    beat = 12000 // tempo  # rows of 5 ms
+    power = np.full((sum(bars for bars, _ in plan) * 4 * beat, 64), 1e-9)
+    at = 0
+    for bars, parts in plan:
+        for i in range(at, at + bars * 4 * beat, beat):
+            for part in parts.split():
+                power[i : i + (beat // 2 if part == "drums" else beat), where[part]] = 1e-4
+        at += bars * 4 * beat
+    beats = [Event("music", "beat", 5.0 * i, 5.0 * i, data={"down": i % (4 * beat) == 0}) for i in range(0, at, beat)]
+    events = [Event("music", "music", 0, 5 * at), *beats]
+    return SimpleNamespace(events=events, absent=[], of=lambda kind: [e for e in events if e.kind == kind]), power, centres
+
+
+def sections(job, power, centres, fades=()):
+    music.add_sections(job, power, np.zeros_like(power), centres, fades)
+    return [(e.data.get("label"), round(e.start / 1000, 2)) for e in job.of("section")]
+
+
+def test_sections_start_where_the_instruments_change():
+    song = plays([(2, "pad"), (6, "bass pad drums"), (2, "pad"), (4, "bass pad drums"), (1, "pad")])
+    assert sections(*song) == [("intro", 0.0), ("steady", 4.0), ("break", 16.0), ("drop", 20.0), ("outro", 28.0)]
+
+
+def test_what_lies_over_the_music_starts_no_section():
+    job, power, centres = plays([(8, "bass pad drums")])
+    power[900:1200, 20:] += 1e-3  # an effect of 1.5 s over the bar line
+    power[2400:] *= np.geomspace(1, 1e-5, 800)[:, None]  # the last two bars fade out
+    assert sections(job, power, centres, [("fade_out", 12000.0, 16000.0)]) == [("steady", 0.0)]
+
+
+def test_music_that_is_out_for_a_moment_stops_and_starts_no_section():
+    job, power, centres = plays([(8, "bass pad drums")])
+    power[1000:1120] = 1e-9  # 0.6 s
+    voice = np.zeros_like(power)
+    voice[900:1300, 20:30] = power[900:1300, 20:30] = 1e-3  # a word that was not taken out whole
+    music.add_sections(job, power, voice, centres, [])
+    assert [(e.kind, round(e.start, -2), round(e.end, -2)) for e in job.events if e.kind in ("section", "stop")] == [("section", 0, 16000), ("stop", 5000, 5600)]
+
+
+def test_music_without_any_bass_has_no_named_sections():
+    assert sections(*plays([(4, "pad"), (4, "pad drums")])) == [(None, 0.0), (None, 8.0)]
+
+
+def test_a_tone_after_the_music_does_not_hide_it(monkeypatch):
+    t = np.arange(17 * RATE) / RATE
+    sound = np.where(t < 8, 0.1, np.where((t > 14) & (t < 15), 0.1, 1e-4)) * np.sin(2 * np.pi * 220 * t)
+    job = SimpleNamespace(audio=np.stack([sound, sound], 1).astype(np.float32), mono16=np.zeros(16000, np.float32), events=[], absent=[], of=lambda *k: [])
+    job.once = lambda work: work(job)
+    monkeypatch.setattr(music, "music_spans", lambda mono: ([(0.0, 17.0)], np.zeros(527)))
+    monkeypatch.setattr(music, "beat_logits", lambda mono: answers(even(120, 0, 8), 17))
+    monkeypatch.setattr(hearing, "names", lambda: [])
+    music.run(job)
+    (found,) = [e for e in job.events if e.kind == "music"]
+    assert found.data["tempo"] == 120 and 7000 < found.end < 8500
