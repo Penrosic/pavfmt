@@ -45,6 +45,8 @@ def music_spans(mono16: np.ndarray) -> tuple[list[tuple[float, float]], np.ndarr
 def trim(span: tuple[float, float], sound: np.ndarray) -> tuple[float, float]:
     """Pull the ends in to where the sound starts and stops: the names only know it to a second or two."""
     level = hearing.levels(sound[int(span[0] * hearing.RATE) : int(span[1] * hearing.RATE)])
+    if not len(level):
+        return span
     loud = np.flatnonzero(level > np.percentile(level, 95) - 45)
     return span[0] + loud[0] / 100, span[0] + (loud[-1] + 1) / 100
 
@@ -336,7 +338,20 @@ def run(job: Job) -> None:
     if not len(mono) or np.abs(mono).max() < 1e-4:
         job.absent.append("music: the sound track is silent")
         return
-    spans, scores = music_spans(job.mono16)
+    try:
+        spans, scores = music_spans(job.mono16)
+    except models.Unavailable as error:
+        job.warnings.append(f"Music labels unavailable. Only rhythmic music could be checked: {error}")
+        spans, scores = [(0, len(mono) / hearing.RATE)], None
+    if not spans:
+        job.absent.append("music, and so beats, tempo and key")
+        return
+    spans = [trim(s, job.audio) for s in spans]
+    parts = track_beats(mono, spans)
+    if scores is None and not parts:
+        job.absent.append("a clear musical beat")
+        return
+    spans = [s for s in spans if is_music(mono[int(s[0] * hearing.RATE) : int(s[1] * hearing.RATE)], [b[0] - s[0] for p in parts if p["span"] == s for b in p["beats"]])]
     if not spans:
         job.absent.append("music, and so beats, tempo and key")
         return
@@ -344,14 +359,8 @@ def run(job: Job) -> None:
     notes, bass = chroma(mono)
     for e in job.of("word"):  # a voice sings its own notes
         notes[int(e.start / 100) : int(e.end / 100) + 1] *= 0.1
-    heard = sorted(((float(scores[hearing.names().index(n)]), n) for n in INSTRUMENTS if n in hearing.names()), reverse=True)
+    heard = [] if scores is None else sorted(((float(scores[hearing.names().index(n)]), n) for n in INSTRUMENTS if n in hearing.names()), reverse=True)
     names = [[n, round(s, 2)] for s, n in heard[:3] if s > 0.08]
-    spans = [trim(s, job.audio) for s in spans]
-    parts = track_beats(mono, spans)
-    spans = [s for s in spans if is_music(mono[int(s[0] * hearing.RATE) : int(s[1] * hearing.RATE)], [b[0] - s[0] for p in parts if p["span"] == s for b in p["beats"]])]
-    if not spans:
-        job.absent.append("music, and so beats, tempo and key")
-        return
     for low, high in spans:
         mine = [p for p in parts if p["span"] == (low, high)]
         if not mine:

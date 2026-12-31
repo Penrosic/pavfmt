@@ -5,13 +5,13 @@ from __future__ import annotations
 import numpy as np
 from scipy import ndimage
 
-from . import hearing
+from . import hearing, models
 from .core import Event, Job
 from .hearing import RATE, db, levels, runs
 
 STEP = 5  # ms between rows of the spectrum effects are found in
 LEFT = 0.03  # share of the voice's power that may stay behind when it is taken out
-SURE = 0.7  # effects are reported from here on: on mixes with known effects this kept 94 % of the real ones and 92 % of what it kept was real
+SURE = 0.7  # minimum confidence for the timeline
 GROUPS = ((0, 160), (160, 700), (700, 3000), (3000, 20000))  # Hz: a sound may fill only one of these
 # Names that say nothing about an effect. The tagger lists all of music in one block, bells and gongs included.
 DULL = ["Speech", "Male speech", "Female speech", "Conversation", "Narration", "Speech synthesizer", "Silence", "Sound effect", "Inside", "Outside", "Vehicle", "Sine wave", "Field recording", "Noise", "Effects unit"]
@@ -62,41 +62,68 @@ def silences(level: np.ndarray) -> list[tuple[float, float]]:
 
 
 def fades(level: np.ndarray) -> list[tuple[str, float, float]]:
-    """A steady climb out of silence at the start, a steady fall into it at the end, 0.4 to 6 s long.
-
-    A fade is a held level times a straight or curved ramp. The ramp that fits best wins, if it fits well.
-    """
-    def miss(gap: np.ndarray) -> float:  # an effect on top is no reason to refuse
-        return float(np.sqrt(np.mean(np.clip(gap, -6, 6) ** 2)))
-
+    """Fit gain ramps on the original 10 ms clock. Downweight drum peaks and test against a hard stop."""
     found = []
     for kind, line in (("fade_out", level), ("fade_in", level[::-1])):
-        loud = np.flatnonzero(line > max(-60, line.max() - 50))
-        if len(loud) < 100 or line[max(0, len(line) - 10) :].max() > line.max() - 20 and len(line) - loud[-1] < 3:
+        loud = np.flatnonzero(line > max(-65, line.max(initial=-120) - 54))
+        if len(loud) < 70:
             continue
-        end = loud[-1] + 1
-        tops = ndimage.percentile_filter(line[:end], 80, 40, mode="nearest")[:: 5]
-        best = (2.7, 0, "")
-        for start in range(max(20, len(tops) - 120), len(tops) - 8):
-            before = tops[max(0, start - 20) : start]
-            ramp = tops[start:] - np.median(before)
-            if np.median(ramp[-4:]) > -14:
+        end = int(loud[-1]) + 1
+        tail = line[max(0, end - 750) : end]
+        # Short median windows leave the last few quiet samples in place even on a quick fade.
+        smooth = ndimage.median_filter(tail, 9, mode="nearest")
+        if smooth[-2] > np.median(smooth) - 16:
+            continue
+        back = np.arange(len(smooth))[::-1] + 0.5
+        best = None
+        for size in range(40, min(600, len(smooth) - 20) + 1, 5):
+            before = smooth[max(0, len(smooth) - size - 100) : -size]
+            top = np.median(before)
+            fall = smooth[-size:] - top
+            if np.median(fall[-max(4, size // 8):]) > -13 or np.median(fall[:size // 3]) < -7:
                 continue
-            t = np.maximum(np.arange(len(ramp)) - 2, 0) / len(ramp)  # the tops of a falling level lag by about 120 ms
-            for shape in (20 * np.log10(1 - t), np.polyval([(t @ ramp) / (t @ t), 0], t)):
-                off = miss(ramp - np.maximum(shape, -45)) + 0.5 * miss(before - np.median(before))
-                if off < best[0]:
-                    best = (off, start, kind)
-        if best[2]:
-            a, b, size = best[1] * 50, end * 10, len(level) * 10
-            found.append((kind, a, b) if kind == "fade_out" else (kind, size - b, size - a))
+            # The noise floor can hide the last part of a fade.
+            for gap in (0, size * 0.05):
+                x = (back[-size:] + gap) / (size + gap)
+                for curve in (20 * np.log10(x), 30 * (x - 1)):
+                    scale = np.clip((curve @ fall) / (curve @ curve), 0.65, 2)
+                    error = np.minimum(np.abs(fall - scale * curve), 8).mean()
+                    drift = abs(np.median(before[:30]) - np.median(before[-30:]))
+                    score = error + 0.5 * np.minimum(np.abs(before - top), 8).mean() + 0.1 * abs(scale - 1) + 0.35 * drift
+                    if error < 3.5 and (best is None or score < best[0]):
+                        best = score, size
+        if best:
+            a, b, duration = (end - best[1]) * 10, end * 10, len(line) * 10
+            found.append((kind, a, b) if kind == "fade_out" else (kind, duration - b, duration - a))
     return found
+
+
+def side_dip(wide: np.ndarray, a: int, b: int) -> tuple[int, int, float] | None:
+    """Compare a phrase with music on both sides. Only allow a single reference at the edge of a song."""
+    if not 40 < b - a < 800:
+        return None
+    sides = [wide[: max(0, a - 20)][-100:], wide[b + 35 : b + 135]]
+    near = [np.median(x) for x in sides if len(x) >= 35]
+    if not near or len(near) == 1 and a >= 55 and b <= len(wide) - 70:
+        return None
+    under = np.percentile(wide[a:b], 65)
+    drop = min(near) - under
+    if min(near) < -60 or not 4 < drop < 25:
+        return None
+    # Find the crossings nearest the voice, ignoring individual drum hits.
+    first = min(a, 60)
+    gain = ndimage.median_filter(wide[a - first : b + 80], 21, mode="nearest")
+    before = np.flatnonzero(gain[:first] > under + drop / 2)
+    after = np.flatnonzero(gain[first + b - a :] > under + drop / 2)
+    i = a - first + int(before[-1]) + 1 if len(before) else a
+    j = b + int(after[0]) if len(after) else b
+    return i, j, float(drop)
 
 
 def ducks(job: Job, mono: np.ndarray) -> list[tuple[float, float, float]]:
     """(start, end, depth) where the music goes down for the voice and comes back.
 
-    Read from the bass, which a voice hardly touches. The music must be louder on both sides, or on one side when the other is its own start or end.
+    Follow the stereo difference, where a centred voice drops out, and the low bass for narrow mixes.
     """
     beats = np.array([e.start for e in job.of("beat")])
     words = job.of("word")
@@ -106,6 +133,9 @@ def ducks(job: Job, mono: np.ndarray) -> list[tuple[float, float, float]]:
     level = levels(band[:, None])
     bar = max(3, round(np.median(np.diff(beats)) / 5))  # two beats hold the same drums wherever they start
     smooth = db(ndimage.uniform_filter1d(10 ** (level / 10), bar))
+    side = None
+    if getattr(job, "audio", None) is not None:
+        side = levels(job.audio[:, 0] - job.audio[:, 1])
     talk = np.zeros(len(level), bool)
     for w in words:
         talk[int(w.start / 10) : int(w.end / 10) + 1] = True
@@ -118,6 +148,10 @@ def ducks(job: Job, mono: np.ndarray) -> list[tuple[float, float, float]]:
         if free.sum() < 50:
             continue
         for a, b in runs(said):
+            if side is not None and (dip := side_dip(side[low:high], a, b)):
+                i, j, depth = dip
+                found.append(((low + i) * 10.0, (low + j) * 10.0, depth))
+                continue
             sides = [part[:a][free[:a]][-150:], part[b:][free[b:]][:150]]  # the 1.5 s of music alone next to the voice
             near = (a - 300 < np.flatnonzero(free[:a])[-1:].max(initial=-999), np.flatnonzero(free[b:])[:1].min(initial=999) < 300)
             full = [float(np.percentile(s, 25)) if len(s) >= 40 and n else None for s, n in zip(sides, near)]
@@ -133,6 +167,9 @@ def ducks(job: Job, mono: np.ndarray) -> list[tuple[float, float, float]]:
             before, after = (full[0] or known[0]) - 3, (full[1] or known[-1]) - 3
             i = next((k for k in range(max(0, a - 60), b) if (part[k : k + 20] < before).all()), a)
             j = next((k for k in range(min(len(part), b + 100), i, -1) if (part[max(i, k - 20) : k] < after).all()), b)
+            # A gap between kicks moves the crossing by up to half a beat.
+            # Constrain the edge by the actual voice when the estimate is that uncertain.
+            i, j = min(i, a), max(j, b)
             if j - i > 30:
                 found.append(((low + i) * 10.0, (low + j) * 10.0, depth))
     return found
@@ -185,7 +222,10 @@ def quiet_bed(power: np.ndarray, busy: np.ndarray) -> np.ndarray:
         part = power[a:b:4][~busy[a:b:4]]
         out[row] = np.percentile(part if len(part) > 40 else power[a:b:4], 35, axis=0)
     at = np.arange(len(power))
-    return np.stack([np.interp(at, pick, out[:, c]) for c in range(power.shape[1])], 1)
+    bed = np.empty_like(power)
+    for c in range(power.shape[1]):
+        bed[:, c] = np.interp(at, pick, out[:, c])
+    return bed
 
 
 def leftover(voice: np.ndarray) -> np.ndarray:
@@ -195,10 +235,16 @@ def leftover(voice: np.ndarray) -> np.ndarray:
 
 def find_effects(job: Job, sound: np.ndarray) -> list[dict]:
     words = job.of("word")
-    spoken = hearing.voice_alone(sound.mean(1), words)
-    voice = hearing.mel(spoken)[0]
-    whole, sound = sound, sound - spoken[:, None]
+    whole = sound
     mono = sound.mean(1)
+    if words:
+        try:
+            spoken = hearing.voice_alone(mono, words)
+        except models.Unavailable as error:
+            job.warnings.append(f"Could not isolate speech. Sounds under voices are less certain: {error}")
+            spoken = np.zeros_like(mono)
+        sound = sound - spoken[:, None]
+        mono -= spoken
     left, centres = hearing.mel(sound[:, 0])
     right, _ = hearing.mel(sound[:, 1])
     power = ndimage.uniform_filter((left + right) / 2, (3, 3), mode="nearest")
@@ -209,7 +255,8 @@ def find_effects(job: Job, sound: np.ndarray) -> list[dict]:
     beats = np.array([e.start for e in job.of("beat")])
     if len(beats) >= 8:
         bed = np.maximum(bed, beat_bed(power, beats, (1, 2, 4, 8)))
-    bed = np.maximum(bed, leftover(voice))
+    if words and spoken.any():
+        bed = np.maximum(bed, leftover(hearing.mel(spoken)[0]))
     quiet = max(float(power.sum(1).max()) * 1e-6, 1e-9)
     over = db((power + quiet) / (bed + quiet))
     group = np.stack([over[:, (centres >= a) & (centres < b)].mean(1) for a, b in GROUPS])
@@ -218,6 +265,26 @@ def find_effects(job: Job, sound: np.ndarray) -> list[dict]:
     for m in job.of("music"):
         playing[int(m.start / STEP) : int(m.end / STEP)] = True
     top = np.maximum(group.max(0), lines - np.where(playing, 15, 9))  # so they must stand out further, most of all among notes
+    # A central voice cancels in the difference. Compare that signal with its own
+    # repeating accompaniment: a soft off-centre hit can be clear here alone.
+    side_score = np.zeros(len(power))
+    if words and len(beats) >= 8 and (talk & playing).any():
+        side = whole[:, 0] - whole[:, 1]
+        if np.any(side):
+            stereo = ndimage.uniform_filter(hearing.mel(side)[0], (3, 3), mode="nearest")
+            usual = np.maximum(quiet_bed(stereo, talk), beat_bed(stereo, beats, (1, 2, 4, 8)))
+            # Compare like gain with like gain: a duck lowers all the repeated notes.
+            envelope = ndimage.median_filter(stereo.sum(1), 101, mode="nearest")
+            floor = max(np.median(envelope), 1e-10)
+            usual *= np.clip(envelope / floor, 0.05, 1)[:, None]
+            noise = max(stereo.sum(1).max() * 1e-6, quiet * 0.01)
+            contrast = db((stereo + noise) / (usual + noise))
+            strong = np.partition(contrast, -3, axis=1)[:, -3:].mean(1)
+            surplus = np.maximum(stereo - usual, 0).sum(1)
+            above = db((surplus + noise) / (np.maximum(envelope, floor * 0.05) + noise))
+            side_score = np.where(talk & playing, strong + 0.4 * np.clip(above, -15, 12), 0)
+            top = np.maximum(top, side_score - 4)
+    narrow = lines - group.max(0)
     spans: list[list[int]] = []
     for a, b in runs(top > 5):
         if spans and a - spans[-1][1] < 8:
@@ -228,10 +295,15 @@ def find_effects(job: Job, sound: np.ndarray) -> list[dict]:
     loud = float(db(np.percentile(power.sum(1), 95)))
     for a, b in spans:
         if top[a:b].max() > 9 and b - a >= 3:
-            one = measure(mono, left, right, power, bed, over, centres, *reach_out(power - bed, a, b), talk)
+            isolated = side_score[a:b].max() > 14
+            if isolated:
+                one = measure(side, left, right, stereo, usual, contrast, centres, *reach_out(stereo, usual, a, b), talk)
+                one["isolated"] = True
+            else:
+                one = measure(mono, left, right, power, bed, over, centres, *reach_out(power, bed, a, b), talk)
             one["over"] = float(top[a:b].max())
             one["music"] = any(m.start <= one["peak"] <= m.end for m in job.of("music"))
-            if (lines - group.max(0))[a + int(top[a:b].argmax())] > 22 and one["end"] - one["start"] > 150:
+            if narrow[a + int(top[a:b].argmax())] > 22 and one["end"] - one["start"] > 150:
                 one["shape"] = "tone"  # a few thin lines and nothing between them: a chime, however slowly it starts
             one["loud"] = float(db(np.maximum(power[a:b] - bed[a:b], 0).sum(1).max())) - loud
             opening = one["start"] < 50 and one["music"]  # music that is there from the first frame
@@ -265,8 +337,11 @@ def one_each(found: list[dict]) -> list[dict]:
     return sorted(kept, key=lambda f: f["start"])
 
 
-def reach_out(extra: np.ndarray, a: int, b: int) -> tuple[int, int]:
+def reach_out(power: np.ndarray, bed: np.ndarray, a: int, b: int) -> tuple[int, int]:
     """Widen a stretch to where its own bands really start and end, at most 0.3 s: a voice hides the first and last of a sound."""
+    start = max(0, a - 60)
+    extra = power[start : b + 60] - bed[start : b + 60]
+    a, b = a - start, b - start
     band = extra[a:b].max(0)
     size = np.maximum(extra[:, band > 0.1 * band.max()], 0).sum(1)
     least = 0.01 * size[a:b].max()
@@ -275,7 +350,7 @@ def reach_out(extra: np.ndarray, a: int, b: int) -> tuple[int, int]:
         i -= 1
     while b - a > 12 and j < min(len(size), b + 60) and size[j] > least:  # a click is over when it is over
         j += 1
-    return i, j
+    return start + i, start + j
 
 
 def trust(s: dict) -> float:
@@ -283,6 +358,8 @@ def trust(s: dict) -> float:
 
     Inside words it must stand well above what the voice may have left behind, and a short burst more so: it may be a p or a t.
     """
+    if s.get("isolated"):
+        return 0.85 if s["steep"] > 8 or s["end"] - s["start"] >= 40 else 0.5
     if s["talk"] > 0.3:
         score = s["over"] + s["loud"] - (19 if s["end"] - s["start"] < 70 else 13)
     else:
@@ -379,7 +456,7 @@ def name_effects(found: list[dict], mono16: np.ndarray, words: list[Event]) -> N
         a = max(0, min(int(at * 16), len(mono16) - size))
         return np.pad(mono16[a : a + size], (0, max(0, size - len(mono16[a : a + size]))))
 
-    clearest = sorted(found, key=lambda f: -f["sure"])[:80]
+    clearest = sorted((f for f in found if f["sure"] >= SURE), key=lambda f: -f["sure"])[:80]
     if not clearest:
         return
     names = hearing.names()
@@ -459,11 +536,14 @@ def run(job: Job) -> None:
     for kind, a, b in fades(level):
         add(kind, a, b, 0.8, 250, "level")
     for a, b, depth in ducks(job, sound.mean(1)):
-        add("duck", a, b, 0.8, 250, "bass level under the voice", depth=round(depth, 1))
+        add("duck", a, b, 0.8, 250, "music level under the voice", depth=round(depth, 1))
     found = find_effects(job, sound)
-    name_effects(found, job.mono16, job.of("word"))
-    for a, b, data in ambience(job, level, found):
-        add("ambience", a, b, 0.7, 100, "level, sound names", **data)
+    try:
+        name_effects(found, job.mono16, job.of("word"))
+        for a, b, data in ambience(job, level, found):
+            add("ambience", a, b, 0.7, 100, "level, sound names", **data)
+    except models.Unavailable as error:
+        job.warnings.append(f"Could not label sounds or check ambience: {error}")
     kept = [f for f in found if f["sure"] >= SURE]
     for f in kept:
         data = {"shape": f["shape"], "onset": round(f["start"], 1), "peak": round(f["peak"], 1), "level": round(f["level"], 1), "pan": f["pan"]}

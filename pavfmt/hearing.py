@@ -28,6 +28,8 @@ def db(power: np.ndarray | float) -> np.ndarray:
 def levels(sound: np.ndarray, ms: int = 10) -> np.ndarray:
     """RMS level in dBFS per `ms`, over all channels."""
     step = RATE * ms // 1000
+    if 0 < len(sound) < step:
+        return np.array([db(np.mean(np.square(sound, dtype=np.float64)))])
     count = len(sound) // step
     return db(np.square(sound[: count * step], dtype=np.float64).reshape(count, -1).mean(1))
 

@@ -18,7 +18,18 @@ logging.set_verbosity_error()  # no advice about accounts: none is needed
 THREADS = max(1, (os.cpu_count() or 4) // 2)
 
 
+class Unavailable(OSError):
+    """A missing model should not undo independent measurements."""
+
+
 def fetch(repo: str, file: str, revision: str) -> Path:
+    try:
+        return _download(repo, file, revision)
+    except Exception as error:
+        raise Unavailable(f"{repo}/{file}: {error}") from error
+
+
+def _download(repo: str, file: str, revision: str) -> Path:
     try:
         return Path(hf_hub_download(repo, file, revision=revision, local_files_only=True))
     except FileNotFoundError:

@@ -64,7 +64,10 @@ def run(job: Job) -> None:
         return
     voices.assign(sound, words)
     lines = list(sentences(words))
-    mark_sung(sound, lines)
+    try:
+        mark_sung(sound, lines)
+    except models.Unavailable as error:
+        job.warnings.append(f"Could not check for singing: {error}")
     prosody.describe(words, curve)
     tones = prosody.tones(lines, curve)
     names = {v: f"V{i + 1}" for i, v in enumerate(dict.fromkeys(w.speaker for w in words))}

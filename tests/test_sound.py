@@ -168,3 +168,54 @@ def test_resampling_keeps_the_wave():
         assert len(low) == int(np.ceil(len(n) * up / down))
         inner = np.arange(int(0.1 * rate), int(1.9 * rate))
         assert np.abs(low[inner] - np.sin(2 * np.pi * 1000 * inner / rate)).max() < 3e-3  # the window's own ripple
+
+
+def test_a_panned_chime_in_a_ducked_stereo_bed(monkeypatch):
+    words = [SimpleNamespace(start=3000, end=5500)]
+    beats = [SimpleNamespace(start=500 * i) for i in range(16)]
+    events = {"word": words, "beat": beats, "music": [SimpleNamespace(start=0, end=8000)]}
+    t = np.arange(8 * RATE) / RATE
+    music = both(0.09 * np.sin(2 * np.pi * 111 * t) * np.exp(-4 * (t % 0.5)))
+    music[:, 0] += 0.02 * np.sin(2 * np.pi * 440 * t)
+    music[3 * RATE : 11 * RATE // 2] *= 0.3
+    voice = np.sin(2 * np.pi * 187 * t) * 0.2 * ((t > 3) & (t < 5.5))
+    x = music + both(voice)
+    x[:, 1] += 0.013 * np.sin(2 * np.pi * 1650 * t) * np.exp(-6 * np.maximum(0, t - 4)) * (t >= 4)
+    monkeypatch.setattr(hearing, "voice_alone", lambda *_: voice.astype(np.float32))
+    found = sound.find_effects(SimpleNamespace(of=events.get), x)
+    hits = [f for f in found if f["sure"] >= sound.SURE and 3000 < f["start"] < 5500]
+    assert len(hits) == 1 and abs(hits[0]["start"] - 4000) < 30
+
+
+def test_short_fade_over_a_drum_pattern():
+    t = np.arange(8 * RATE) / RATE
+    x = 0.2 * np.sin(2 * np.pi * 187 * t) * (0.3 + np.exp(-12 * (t % 0.5)))
+    x *= np.clip((8 - t) / 0.9, 0, 1)
+    assert any(k == "fade_out" and abs(a - 7100) < 500 for k, a, b in sound.fades(hearing.levels(x)))
+
+
+def test_no_tagger_still_measures_levels_and_silence(monkeypatch):
+    from pavfmt import models
+
+    def missing(*args, **kwargs):
+        raise OSError("offline")
+
+    monkeypatch.setattr(models, "hf_hub_download", missing)
+    x = np.zeros(RATE * 4, np.float32)
+    x[RATE:] = 0.1 * np.sin(2 * np.pi * 275 * np.arange(3 * RATE) / RATE)
+    clip = job(x)
+    clip.events, clip.warnings, clip.absent, clip.mono16 = [], [], [], x[::3]
+    sound.run(clip)
+    assert {"loudness", "silence"} <= {e.kind for e in clip.events}
+    assert any("offline" in w for w in clip.warnings)
+
+
+def test_duck_without_a_bass_line():
+    t = np.arange(9 * RATE) / RATE
+    music = 0.1 * np.sin(2 * np.pi * 733 * t) * np.where((t > 2) & (t < 5), 0.3, 1)
+    x = np.stack([music, music * 0.4], 1)
+    x += (0.2 * np.sin(2 * np.pi * 170 * t) * ((t > 2.1) & (t < 4.8)))[:, None]
+    events = {"word": [SimpleNamespace(start=2100, end=4800)], "music": [SimpleNamespace(start=0, end=9000)],
+              "beat": [SimpleNamespace(start=i * 500) for i in range(18)]}
+    found = sound.ducks(SimpleNamespace(of=events.get, audio=x), x.mean(1))
+    assert len(found) == 1 and abs(found[0][0] - 2000) < 150 and abs(found[0][2] - 10.46) < 1

@@ -85,6 +85,7 @@ Reading = tuple[str, float, np.ndarray]  # text, confidence, middle of each lett
 
 
 class Reader:
+    warning = ""
     vain = 0  # lines the Hindi reader could not read either, in a row
 
     @cached_property
@@ -152,6 +153,8 @@ def run(job: Job) -> None:
     tracks = link(job, look(job, reader, moments, places), moments)
     short = min(job.media.width, job.media.height)
     tracks = fair_copy(reader, thin_out(tracks, short, job.media.frame_ms), short)
+    if reader.warning:
+        job.warnings.append(reader.warning)
     follow(job, tracks)
     settle(tracks)
     events = group(job, tracks)
@@ -417,7 +420,14 @@ def _fair(reader: Reader, crops: list[np.ndarray]) -> list[Reading]:
     lost = [i for i, (_, conf, _) in enumerate(found) if conf < 0.7 and crops[i].shape[1] > 1.3 * crops[i].shape[0]]
     if reader.vain >= 12:
         lost = [i for i in lost if crops[i].shape[0] > 45]
-    for i, other in zip(lost, reader.read([crops[i] for i in lost], READ_HINDI) if lost else []):
+    if reader.warning or not lost:
+        return found
+    try:
+        other_readings = reader.read([crops[i] for i in lost], READ_HINDI)
+    except models.Unavailable as error:
+        reader.warning = f"Could not check uncertain print in Devanagari: {error}"
+        return found
+    for i, other in zip(lost, other_readings):
         reader.vain += 1
         if other[1] > max(0.85, found[i][1]):
             found[i], reader.vain = other, 0
