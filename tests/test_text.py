@@ -389,6 +389,18 @@ def test_a_line_first_read_while_it_overshoots_is_followed_from_its_start():
     assert screen.track.enter == "slide" and 10 <= screen.track.first <= 12
 
 
+def test_a_text_is_there_in_every_frame_it_was_read_in():
+    def place(i):  # it stands, jumps too far to be followed, drifts and stands again
+        return 0 if i < 22 else 150 + 2 * min(i - 22, 8)
+
+    screen = Screen("GEMINI", lambda ink, i: cv2.warpAffine(ink, np.float32([[1, 0, place(i) - 100], [0, 1, 0]]), (480, 270)) if 12 <= i < 50 else 0 * ink)
+    (home,) = screen.track.lines
+    screen.track.lines = [text.replace(home, box=home.box + (place(i) - 100, 0, place(i) - 100, 0), frame=i) for i in (15, 35)]
+    text.follow(screen, [screen.track])
+    text.settle(screen, [screen.track])
+    assert screen.track.first <= 15 and 36 <= screen.track.last <= 50
+
+
 def test_no_size_is_tried_where_the_picture_is_bare(monkeypatch):
     tried, real = [], text.Follower.size
     monkeypatch.setattr(text.Follower, "size", lambda self, *a: tried.append(1) or real(self, *a))

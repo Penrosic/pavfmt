@@ -1286,7 +1286,8 @@ class Follower:
             if self._grew_by_letters() or any(_gradual(part) for part in power):
                 return False  # it did not come at once
         if earlier:
-            track.enter, track.first = earlier
+            track.enter = earlier[0]
+        track.first = min(track.first, read, *(earlier or ())[1:])  # where its way is lost it may still have been there
         return True
 
     def _grew_by_letters(self) -> bool:
