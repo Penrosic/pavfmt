@@ -38,17 +38,100 @@ def test_beats_land_on_the_drums():
     assert [round(b[0] / (240 / 118)) for b in part["beats"] if b[1]] == list(range(len([b for b in part["beats"] if b[1]])))
 
 
-def test_beats_are_carried_over_a_gap():
-    sure = np.zeros(500)
-    sure[[20, 45, 70, 170, 195, 220, 245]] = 1
-    assert set(np.diff(music.follow_beats(sure))) == {25}
+def answers(beats, seconds, sure=5.0, half=-6.0, third=-6.0, size=4):
+    """What the beat model says about these beats, raw. `half` is its answer between them, `third` how much beat three sounds like a first one."""
+    out = np.full((2, int(seconds * music.FPS)), -7.0, np.float32)
+
+    def put(row, at, value):
+        place = (at + music.LATE) * music.FPS
+        for i in range(max(0, round(place) - 1), min(out.shape[1], round(place) + 2)):
+            out[row, i] = max(out[row, i], value - 2 * (i - place) ** 2)
+
+    for i, at in enumerate(beats):
+        put(0, at, sure)
+        put(1, at, 6.0 if i % size == 0 else third if i % size == 2 else -6.0)
+        if i + 1 < len(beats):
+            put(0, (at + beats[i + 1]) / 2, half)
+    return out
 
 
-def test_tempo_change_is_one_split():
-    times = np.concatenate([np.arange(16) * 0.6, 16 * 0.6 + np.arange(16) * 0.45])
-    parts = music.tempo_parts(np.arange(32), times)
-    assert len(parts) == 2 and abs(parts[0][1] - 16) <= 1
-    assert music.tempo_parts(np.arange(32), np.arange(32) * 0.5) == [(0, 32)]
+def even(tempo, start, end):
+    return np.arange(start, end, 60 / tempo)
+
+
+def told(parts):
+    return [round(p["tempo"]) for p in parts], [[round(b[0], 1) for b in p["beats"] if b[1]] for p in parts]
+
+
+def test_a_slow_song_stays_slow_when_beat_three_sounds_like_beat_one():
+    (part,) = music.find_parts(answers(even(84, 0, 20), 20, third=3.0), 0, 20)
+    assert told([part]) == ([84], [[round(4 * i * 60 / 84, 1) for i in range(7)]]) and part["size"] == 4
+
+
+def test_loud_half_beats_are_no_beats():
+    beats = even(92, 0, 20)
+    (part,) = music.find_parts(answers(beats, 20, half=2.5, third=3.0), 0, 20)
+    assert round(part["tempo"]) == 92 and round(part["tempo_or"]) == 184
+    assert np.allclose([b[0] for b in part["beats"]], beats, atol=0.02)
+    (fast,) = music.find_parts(answers(even(170, 0, 20), 20), 0, 20)
+    assert round(fast["tempo"]) == 170
+
+
+def test_a_stretch_without_drums_keeps_the_beat():
+    beats, wrong = even(128, 0, 24), even(128, 0.234, 24)
+    heard, off = answers(beats, 24), answers(wrong, 24, sure=0.8)
+    heard[:, 400:650] = off[:, 400:650]
+    (part,) = music.find_parts(heard, 0, 24)
+    assert np.allclose([b[0] for b in part["beats"]], beats, atol=0.02)
+
+
+def test_a_new_tempo_starts_where_it_starts():
+    beats = np.concatenate([even(90, 0, 10.6), even(140, 10.67, 24)])
+    first, then = music.find_parts(answers(beats, 24), 0, 24)
+    assert told([first, then])[0] == [90, 140] and first["beats"][-1][0] < 10.5 < then["beats"][0][0] < 10.8
+
+
+def test_music_cut_off_the_beat_is_two_runs_of_one_tempo():
+    first, then = music.find_parts(answers(np.concatenate([even(122, 0, 10.6), even(122, 10.7, 21)]), 21), 0, 21)
+    assert told([first, then])[0] == [122, 122] and abs(then["beats"][0][0] - 10.7) < 0.02
+
+
+def test_a_drifting_band_is_one_run():
+    beats, at = [], 0.0
+    while at < 28:
+        beats.append(at)
+        at += 60 / (104 * (1 + 0.04 * np.sin(2 * np.pi * at / 11)))
+    (part,) = music.find_parts(answers(beats, 28), 0, 28)
+    assert not part["steady"] and abs(part["tempo"] - 104) < 1.5
+    assert part["range"][0] < 102 and part["range"][1] > 106
+    assert np.allclose([b[0] for b in part["beats"]], beats, atol=0.02)
+
+
+def test_three_beats_a_bar():
+    (waltz,) = music.find_parts(answers(even(96, 0, 20), 20, size=3), 0, 20)
+    (jig,) = music.find_parts(answers(even(168, 0, 20), 20, size=3), 0, 20)
+    assert (waltz["size"], "tempo_or" in waltz) == (3, False) and (jig["size"], round(jig["tempo_or"])) == (3, 56)
+
+
+def test_no_beat_in_what_the_model_is_not_sure_of():
+    assert not music.find_parts(np.full((2, 1000), -6.0, np.float32), 0, 20)
+
+
+def test_a_second_song_is_heard_alone(monkeypatch):
+    first, second = even(124, 0, 11), even(88, 11, 24)
+    both = answers(np.concatenate([first, second]), 24)
+    both[0, 560:] = np.maximum(both[0, 560:] - 5.4, answers(even(131, 0, 24), 24, sure=0.3)[0, 560:])
+    asked = []
+
+    def model(mono):
+        asked.append(len(mono) / RATE)
+        start = 24 - asked[-1]
+        return both.copy() if start == 0 else answers(second[second > start] - start, asked[-1])
+
+    monkeypatch.setattr(music, "beat_logits", model)
+    parts = music.track_beats(np.zeros(24 * RATE, np.float32), [(0.0, 24.0)])
+    assert len(asked) == 2 and told(parts)[0] == [124, 88] and 10.5 < parts[1]["beats"][0][0] < 12.5
+    assert parts[1]["beats"][0][2] > parts[0]["beats"][-1][2] - 1
 
 
 def test_key_is_named_with_its_relative():
