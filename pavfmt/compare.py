@@ -240,7 +240,7 @@ class Check:
         """How much the pictures of every two shots are alike, 0 to 1."""
         if not self.pictures:
             return np.zeros((len(self.a.shots), len(self.b.shots)))
-        size = [BLOCK * round(12 * side / STILL) for side in self.a.stills.shape[2:0:-1]]
+        size = [BLOCK * max(1, round(12 * side / STILL)) for side in self.a.stills.shape[2:0:-1]]
         one, two = (np.stack([cv2.resize(image, size, interpolation=cv2.INTER_AREA) for image in side.stills]) for side in (self.a, self.b))
         grey = [np.stack([cv2.cvtColor(image, cv2.COLOR_BGR2GRAY) for image in images]) for images in (one, two)]
         found = np.stack([likeness(np.repeat(image[None], len(two), 0), grey[1]) for image in grey[0]])

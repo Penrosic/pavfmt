@@ -1,3 +1,4 @@
+import re
 from fractions import Fraction
 from types import SimpleNamespace
 
@@ -111,6 +112,27 @@ def test_one_channel_plays_on_both_sides_at_its_own_level(tmp_path):
     assert np.array_equal(heard(tmp_path / "a.mkv", sound).audio(48000, 2), np.repeat(sound, 2, 1))
 
 
+def test_damaged_sound_is_silent_where_it_was_and_says_when(tmp_path):
+    with av.open(str(recording(tmp_path / "a.ts", [(500, 2)]))) as whole, av.open(str(tmp_path / "b.mkv"), "w") as box:
+        into = {s.index: box.add_stream_from_template(s) for s in whole.streams}
+        for p in whole.demux():
+            if p.dts is None:
+                continue
+            if p.stream.type == "audio" and 0.8 < float(p.pts * p.time_base) - 0.08 < 1.2:  # the picture starts at 0.08
+                bad = av.Packet(bytes(p.size))
+                bad.pts, bad.dts, bad.duration, bad.time_base = p.pts, p.dts, p.duration, p.time_base
+                p, bad.stream = bad, into[p.stream.index]
+            else:
+                p.stream = into[p.stream.index]
+            box.mux(p)
+    media = Media(tmp_path / "b.mkv")
+    sound = media.audio(48000, 1)[:, 0]
+    assert not sound[int(0.9 * 48000) : int(1.1 * 48000)].any() and strength(sound[int(1.3 * 48000) : int(1.8 * 48000)], 500, 48000) > 0.4
+    media.audio(16000, 1)
+    said = [w for w in media.warnings if "sound is missing" in w]
+    assert len(said) == 1 and re.search(r"at 0\.[78]\d-1\.[12]\d s", said[0])
+
+
 def test_a_damaged_spot_is_skipped_and_mentioned(tmp_path):
     film(tmp_path / "a.mkv", [40 * i for i in range(20)], codec="libx264", size=(320, 240))
     data = bytearray((tmp_path / "a.mkv").read_bytes())
@@ -184,7 +206,9 @@ def test_a_hole_in_the_sound_does_not_move_what_comes_after(tmp_path):
             part.sample_rate, part.pts, part.time_base = 8000, at, Fraction(1, 8000)
             box.mux(a.encode(part))
         box.mux([*v.encode(None), *a.encode(None)])
-    loud = np.flatnonzero(np.abs(Media(tmp_path / "a.mkv").audio(16000, 1)[:, 0]) > 0.1) / 16
+    media = Media(tmp_path / "a.mkv")
+    loud = np.flatnonzero(np.abs(media.audio(16000, 1)[:, 0]) > 0.1) / 16
+    assert "missing or damaged at 0.50-1.00 s" in media.warnings[-1]
     assert loud[0] == pytest.approx(1000, abs=2) and loud[-1] == pytest.approx(1050, abs=2)
 
 
@@ -195,13 +219,31 @@ def test_long_sound_is_kept_in_a_file_and_is_the_same(tmp_path, monkeypatch):
     assert isinstance(kept.base.base, np.memmap) and np.array_equal(kept, found) and found.any()
 
 
+def test_a_recorder_whose_clock_runs_late_has_no_holes(tmp_path):
+    with av.open(str(tmp_path / "a.mkv"), "w") as box:
+        v, a = box.add_stream("ffv1", 25, width=16, height=16, pix_fmt="yuv420p"), box.add_stream("pcm_s16le", 8000, layout="mono")
+        for _ in range(100):
+            box.mux(v.encode(av.VideoFrame.from_ndarray(np.zeros((16, 16, 3), np.uint8), "rgb24")))
+        for i in range(78):  # 50 ms of sound every 51 ms, a click at the start of the last
+            part = av.AudioFrame.from_ndarray(np.full((1, 400), 9000 if i == 77 else 0, np.int16), "s16", "mono")
+            part.sample_rate, part.pts, part.time_base = 8000, i * 408, Fraction(1, 8000)
+            box.mux(a.encode(part))
+        box.mux([*v.encode(None), *a.encode(None)])
+    media = Media(tmp_path / "a.mkv")
+    loud = np.flatnonzero(np.abs(media.audio(16000, 1)[:, 0]) > 0.1) / 16
+    assert loud[0] == pytest.approx(77 * 51, abs=31) and not media.warnings
+
+
 def test_a_silent_first_sound_track_is_passed_over(tmp_path):
     path = recording(tmp_path / "a.mkv", [(0, 1), (500, 1)])
     media = Media(path)
     assert media.track == 2 and media.audio(8000, 1).any() and "track 2 was measured, because" in media.warnings[0]
     assert not Media(path, 1).audio(8000, 1).any()
-    with pytest.raises(ValueError, match="no sound track 3"):
-        Media(path, 3)
+    for number in (0, 3):
+        with pytest.raises(ValueError, match=f"no sound track {number}, it has 2"):
+            Media(path, number)
+    with pytest.raises(ValueError, match="no sound track 1, it has 0"):
+        Media(recording(tmp_path / "b.mkv", []), 1)
 
 
 def test_recordings_stuck_together_keep_one_clock_and_one_size(tmp_path):

@@ -6,7 +6,7 @@ from PIL import Image
 
 from pavfmt.brief import STAGES
 from pavfmt.cli import main
-from pavfmt.compare import compare
+from pavfmt.compare import Check, compare
 from pavfmt.pack import Pack
 
 SHOTS = [(1, 2000), (2, 3000), (3, 1500), (4, 2500), (5, 1000), (6, 2000)]  # picture, ms
@@ -103,6 +103,13 @@ def test_another_picture_in_the_same_place(pack):
     assert len(faults(told)) == 1 and "S04 (6.50-9.00) shows another picture" in told
     told = compare(pack("c"), pack("d", [(p + 20, ms) for p, ms in SHOTS]))
     assert not faults(told) and "6 of 6 shots show other pictures. Right if you replaced the footage." in told
+
+
+def test_a_picture_120_times_as_wide_as_high_can_be_compared():
+    rng = np.random.default_rng(1)
+    strip = SimpleNamespace(stills=rng.integers(0, 255, (2, 2, 240, 3), np.uint8), shots=[1, 2])
+    alike = Check.alike.func(SimpleNamespace(pictures=True, a=strip, b=strip))
+    assert alike.shape == (2, 2) and np.isfinite(alike).all()
 
 
 def test_a_picture_that_is_scaled_or_darker(pack):

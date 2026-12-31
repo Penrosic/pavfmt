@@ -101,6 +101,9 @@ def test_frames_that_cannot_be_read_repeat_a_neighbour_and_are_told(tmp_path):
     scan = Scan(media)
     assert (scan.luma[0] == scan.luma[2]).all() and (scan.luma[21] == scan.luma[19]).all() and scan.luma[0].any()
     assert "4 of 30 frames cannot be read: 0.00-0.07, 0.67-0.73 s." in media.warnings[-1]
+    media.warnings, media.damaged, media.frames = [], True, whole
+    Scan(media)
+    assert len(media.warnings) == 1 and "No frame is missing" in media.warnings[0]
 
 
 def test_a_picture_of_a_few_pixels_is_refused_and_a_small_one_is_not(tmp_path):

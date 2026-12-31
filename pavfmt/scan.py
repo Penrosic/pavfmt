@@ -141,6 +141,8 @@ class Scan:
     def _fill(self, seen: np.ndarray) -> None:
         """Frames the decoder could not show repeat the one before, so indexes stay true to the file."""
         if len(seen) == len(self.ms):
+            if self.media.damaged:
+                self.media.note("Part of the picture data is damaged. No frame is missing, but some may be smeared, so check what matters.")
             return
         source = np.full(len(self.ms), seen[0])
         source[seen] = seen

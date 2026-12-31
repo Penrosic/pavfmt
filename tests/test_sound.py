@@ -33,6 +33,17 @@ def test_loudness_of_the_standard_tone():
     assert abs(facts["lufs"] + 20) < 0.1 and abs(facts["peak"] + 20) < 0.1
 
 
+def test_loudness_is_the_same_when_long_sound_is_taken_in_parts(monkeypatch):
+    rng = np.random.default_rng(3)
+    song = (rng.standard_normal((40 * RATE, 2)) * np.repeat(rng.uniform(0.01, 0.3, 80), RATE // 2)[:, None]).astype(np.float32)
+    whole, at_once = sound.loudness(song), []
+    monkeypatch.setattr(sound, "PART", 4 * RATE, raising=False)
+    work = hearing.filtered
+    monkeypatch.setattr(hearing, "filtered", lambda x, answer: (at_once.append(len(x)), work(x, answer))[1])
+    assert sound.loudness(song) == whole and set(whole) == {"peak", "lufs", "range"}
+    assert max(at_once) <= 6 * RATE  # a part and a second on each side
+
+
 def test_silence_and_fades():
     rng = np.random.default_rng(0)
     x = 0.2 * rng.standard_normal(10 * RATE)

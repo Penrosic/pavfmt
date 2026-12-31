@@ -85,7 +85,25 @@ def describe_source(job: Job, folder: Path, stages: list[str]) -> dict:
 class Pack:
     def __init__(self, folder: Path, timeline: dict | None = None):
         self.folder = Path(folder)
-        self.timeline = timeline or json.loads((self.folder / "timeline.json").read_text("utf-8"))
+        self.timeline = timeline or self._read()
+
+    def _read(self) -> dict:
+        try:
+            found = json.loads((self.folder / "timeline.json").read_text("utf-8"))
+            if found["version"] <= SCHEMA and {"file", "path", "duration"} <= found["source"].keys() and all("data" in e for e in found["events"]):
+                return found
+        except (OSError, ValueError, KeyError, TypeError):
+            pass
+        raise SystemExit(f"The pack {self.folder} is not whole, or a newer version made it. Make it again: pavfmt VIDEO --again")
+
+    @classmethod
+    def kept(cls, folder: Path, video: Path, track: int | None = None) -> Pack | None:
+        """The pack in this folder, if it is whole and still true of the video."""
+        try:
+            pack = cls(folder)
+        except SystemExit:
+            return None
+        return pack if pack.fits(video, track) else None
 
     @classmethod
     def open(cls, given: str) -> Pack:
@@ -114,8 +132,16 @@ class Pack:
 
     @property
     def findings(self) -> list[dict]:
-        path = self.folder / "findings.jsonl"
-        return [json.loads(line) for line in path.read_text("utf-8").splitlines()] if path.is_file() else []
+        """What readers saw. A line that was cut off when a command was stopped is passed over."""
+        path, rows = self.folder / "findings.jsonl", []
+        for line in path.read_text("utf-8").splitlines() if path.is_file() else ():
+            try:
+                row = json.loads(line)
+            except ValueError:
+                continue
+            if isinstance(row, dict) and row.keys() >= {"target", "start", "end", "text"}:
+                rows.append(row)
+        return rows
 
     @contextmanager
     def lock(self):
@@ -157,6 +183,9 @@ class Pack:
 
     def add(self, rows: list[dict]) -> None:
         with self.lock():
-            with (self.folder / "findings.jsonl").open("a", encoding="utf-8", newline="\n") as f:
+            path = self.folder / "findings.jsonl"
+            whole = not path.is_file() or path.read_bytes()[-1:] in (b"", b"\n")
+            with path.open("a", encoding="utf-8", newline="\n") as f:
+                f.write("" if whole else "\n")
                 f.writelines(json.dumps(row, ensure_ascii=False) + "\n" for row in rows)
             self.render()

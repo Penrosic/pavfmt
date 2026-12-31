@@ -372,6 +372,49 @@ def test_a_pack_of_an_older_version_is_measured_again_and_can_still_be_read(pack
     assert "S02" in notes.at(Pack.open(str(tmp_path / "a.pavfmt")), "1.5") and "made by an older pavfmt" in capsys.readouterr().err
 
 
+@pytest.mark.parametrize("left", ["", '{"version": 1, "source": {"file": "a', "{}", "[]", '{"version": 99, "source": {}, "events": []}', '{"version": 1, "source": {"file": "a"}, "events": [{"kind": "cut"}]}'])
+def test_a_pack_that_is_not_whole_is_named_and_made_again(tmp_path, video, monkeypatch, capsys, left):
+    from pavfmt import cli
+
+    folder = folder_for(video, tmp_path)
+    folder.mkdir()
+    (folder / "timeline.json").write_text(left)
+    for command in (["at", "1"], ["look", "1"], ["listen", "0-1"], ["note"], ["export"], ["check"]):
+        with pytest.raises(SystemExit, match="is not whole, or a newer version made it. Make it again"):
+            main([command[0], str(folder), *command[1:]])
+    monkeypatch.setattr(cli, "measure", lambda job, video, folder: timeline(SHOTS) | {"source": cli.describe_source(job, folder, [])})
+    main([str(video), "--out", str(tmp_path)])
+    assert capsys.readouterr().out.startswith("# two shots.mp4") and len(Pack(folder).timeline["events"]) == 3
+
+
+def test_a_note_that_was_cut_off_takes_no_other_with_it(tmp_path):
+    folder = tmp_path / "a.mp4.pavfmt"
+    kept = Pack(folder, timeline(SHOTS))
+    kept.save()
+    row = {"target": "S01", "start": 0, "end": 1000, "from": "sheets/01.webp", "text": "a grey page"}
+    kept.add([row])
+    with (folder / "findings.jsonl").open("a") as f:
+        f.write('[1]\n{"target": "S02", "sta')
+    assert kept.findings == [row]
+    kept.add([row | {"target": "S02"}])
+    assert [f["target"] for f in kept.findings] == ["S01", "S02"] and "a grey page" in (folder / "brief.md").read_text("utf-8")
+
+
+@pytest.mark.parametrize("asked, says", [
+    (["look", "1", "--box", "0,0,0,0"], "--box needs"), (["look", "1-2", "--box", "10,10,-5,5"], "--box needs"), (["look", "1", "--box", "inf,0,1,1"], "--box needs"),
+    (["look", "1-2", "--fps", "nan"], "--fps needs"), (["look", "1-2", "--fps", "2000"], "--fps needs"), (["look", "1-2", "--fps", "-1"], "--fps needs"), (["at", " , "], "Say what"), (["look", ""], "Say what"),
+])  # fmt: skip
+def test_numbers_that_make_no_sense_are_refused_in_words(pack, asked, says):
+    with pytest.raises(SystemExit, match=says):
+        main([asked[0], str(pack.folder), *asked[1:]])
+
+
+def test_a_file_given_as_the_folder_is_refused_in_words(tmp_path, video):
+    (tmp_path / "notes.txt").write_text("x")
+    with pytest.raises(SystemExit, match="Cannot write .*notes.txt. Use a folder"):
+        main([str(video), "--out", str(tmp_path / "notes.txt")])
+
+
 def test_a_second_run_reuses_the_pack(pack, video, capsys):
     for given in (video, pack.folder):
         main([str(given)])
@@ -445,9 +488,9 @@ def test_unreadable_pictures_are_said_once_and_leave_a_brief(tmp_path, monkeypat
     cli.run(side, ("shots",), tmp_path, "mark", done := [])
     assert not done and side.warnings == ["The pictures could not be read: ZeroDivisionError: division by zero"]
     made = cli.finish(timeline(SHOTS) | {"warnings": side.warnings}, side, tmp_path)
-    assert made["pictures"] == [] and "The pictures could not be drawn" in brief.render(made, [])
-    side.media.warnings.append("Part of the video data is damaged and was skipped.")
-    assert cli.finish(made, side, tmp_path)["warnings"][0].startswith("Part of the video data")
+    assert made["pictures"] == [] and brief.render(made, []).count("division by zero") == 1
+    side.media.warnings.append("Part of the sound is damaged.")
+    assert cli.finish(made, side, tmp_path)["warnings"][0].startswith("Part of the sound")
 
 
 def test_no_speech_is_said_only_when_nobody_speaks():

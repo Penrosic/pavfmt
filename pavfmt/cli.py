@@ -195,7 +195,9 @@ def finish(timeline: dict, job: Job, folder: Path) -> dict:
         timeline["doubled"] = doubled(job.scan.ms, job.scan.diff, brief.shots_of(timeline))
     except Exception as problem:  # a brief without pictures is worth more than none
         timeline["pictures"] = []
-        timeline["warnings"].append(f"The pictures could not be drawn: {type(problem).__name__}: {problem}"[:300])
+        why = f"{type(problem).__name__}: {problem}"[:250]
+        if not any(why in w for w in timeline["warnings"]):  # what could not be read cannot be drawn, and that has been said
+            timeline["warnings"].append(f"The pictures could not be drawn: {why}")
     # damage shows only while frames and sound are decoded, so this comes last
     timeline["warnings"] = list(dict.fromkeys([*job.media.warnings, *timeline["warnings"]]))
     say(f"  pictures: {time.time() - begun:.1f} s")
@@ -217,8 +219,8 @@ def make(video: Path, out: Path | None, again: bool, track: int | None = None) -
     if not video.is_file():
         raise SystemExit(f"There is no file {video}.")
     folder = folder_for(video, out)
-    if (folder / "timeline.json").is_file() and not again and Pack(folder).fits(video, track):
-        return show(Pack(folder))
+    if not again and (kept := Pack.kept(folder, video, track)):
+        return show(kept)
     if again:
         shutil.rmtree(folder / ".work", ignore_errors=True)
     from .core import Job
@@ -247,7 +249,7 @@ def closer(args: list[str]) -> str:
     a = p.parse_args(args)
     # a box may be written with spaces, or stand before the time
     numbers = [n for n in ",".join(a.box).split(",") if n]
-    what = numbers[4:] + a.what
+    what = [w for w in numbers[4:] + a.what if w.strip(" ,")]
     if a.command == "note" and (not what or re.fullmatch(r"P\d+", what[0])):
         return notes.open_items(Pack.open(a.pack), f"{what[0]}W" if what else "")
     if not what:
@@ -265,10 +267,12 @@ def closer(args: list[str]) -> str:
         return "\n\n".join(look.listen(pack, w) for w in what)
     try:
         box = [round(float(n)) for n in numbers[:4]]
-    except ValueError:
+    except (ValueError, OverflowError):
         box = [0]
-    if len(box) not in (0, 4):
-        raise SystemExit("--box needs four numbers: x,y,width,height.")
+    if len(box) not in (0, 4) or min(box[2:], default=1) < 1:
+        raise SystemExit("--box needs four numbers: x,y,width,height. Width and height are at least 1.")
+    if a.fps is not None and not 0 < a.fps <= 1000:
+        raise SystemExit("--fps needs a number of frames a second, such as 10.")
     moments = [w for w in what if "-" not in w]
     spans = [w for w in what if "-" in w]
     asked = ([",".join(moments)] if moments else []) + ([" ".join(spans)] if spans else [])
@@ -294,7 +298,7 @@ def whole(args: list[str]) -> str:
 def ready(given: str) -> Pack:
     """The pack of a video, measured first if there is none or the video has changed. A pack that is there stays as it is."""
     video, folder = Path(given), folder_for(Path(given))
-    if video.is_file() and not ((folder / "timeline.json").is_file() and Pack(folder).fits(video)):
+    if video.is_file() and not Pack.kept(folder, video):
         make(video, None, False)
     return Pack.open(given)
 
@@ -325,7 +329,7 @@ def main(args: list[str] | None = None) -> None:
     does = dict.fromkeys(("at", "listen", "look", "note"), closer) | dict.fromkeys(("export", "style"), whole) | dict.fromkeys(("compare", "check"), finished)
     try:
         print(does.get(args[0], analyse)(args))
-    except PermissionError as problem:
+    except (PermissionError, FileExistsError, NotADirectoryError) as problem:  # the last two: a file stands where the folder should go
         raise SystemExit(f"Cannot write {problem.filename}. Use a folder that can be written: --out DIR for a new pack, or a copy of this one.") from None
 
 

@@ -10,6 +10,7 @@ import numpy as np
 from . import hearing
 from .core import Event, Job
 from .hearing import RATE, bridged, db, highest_near, levels, mean_near, rank_near, runs
+from .media import room
 
 STEP = 5  # ms between rows of the spectrum effects are found in
 LEFT = 0.03  # share of the voice's power that may stay behind when it is taken out
@@ -23,6 +24,7 @@ RINGING = ["Bell", "Church bell", "Jingle bell", "Bicycle bell", "Tuning fork", 
 TELLS = {"Whoosh": "whoosh", "Thump": "impact", "Boom": "impact", "Explosion": "impact", "Slam": "impact", "Bang": "impact", "Plop": "pop", "Tick": "click"}
 TELLS |= dict.fromkeys(RINGING[:6] + ["Ding", "Ping", "Beep", "Doorbell", "Ding-dong"], "tone")
 
+PART = 60 * RATE  # of long sound that is worked on at once
 # BS.1770 loudness weighting at 48 kHz: a shelf for the head, then a high-pass.
 WEIGHTING = np.array(
     [
@@ -37,11 +39,13 @@ WEIGHTING = np.array(
 
 def loudness(sound: np.ndarray) -> dict:
     """Integrated loudness, true peak and range as EBU R 128 defines them."""
-    step, total = RATE // 10, 0.0
-    count = len(sound) // step
-    for c in range(2):
-        weighted = hearing.filtered(sound[:, c], hearing.biquads(WEIGHTING))[: count * step]
-        total = total + np.square(weighted, out=weighted).reshape(count, step).sum(1)
+    step, weigh = RATE // 10, hearing.biquads(WEIGHTING)
+    total = np.zeros(len(sound) // step)
+    for at in range(0, len(total) * step, PART):
+        begin, end = max(0, at - RATE), min(at + PART, len(total) * step)  # a second before and after for the filter to settle
+        for c in range(2):
+            weighted = hearing.filtered(sound[begin : end + RATE, c], weigh)[at - begin : end - begin]
+            total[at // step : end // step] += np.square(weighted, out=weighted).reshape(-1, step).sum(1)
     power = np.concatenate([[0], np.cumsum(total)])
 
     def windows(steps: int) -> np.ndarray:
@@ -294,7 +298,7 @@ class Heard(NamedTuple):
 
 def without_voice(sound: np.ndarray, words: list[Event]) -> Heard:
     spoken = hearing.voice_alone(sound.mean(1), words)
-    rest = sound - spoken[:, None]
+    rest = np.subtract(sound, spoken[:, None], out=room(sound.shape, np.float32))
     left, centres = hearing.mel(rest[:, 0])
     return Heard(rest, left, hearing.mel(rest[:, 1])[0], hearing.mel(spoken)[0], centres)
 

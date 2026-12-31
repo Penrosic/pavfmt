@@ -56,6 +56,7 @@ class Media:
         """`track` is the sound track to read, counted from 1. Without it: the one a player starts with, or the next one if that is silent."""
         self.path = Path(path)
         self.warnings: list[str] = []
+        self.damaged = False  # whether some of the picture data could not be read
         self.shifts = [0.0]
         try:
             box = av.open(str(self.path))
@@ -110,10 +111,10 @@ class Media:
     def _choose_sound(self, tracks, wanted: int | None) -> None:
         self.has_audio = bool(tracks)
         self.sound = self.track = None
+        if wanted is not None and not 1 <= wanted <= len(tracks):
+            raise ValueError(f"it has no sound track {wanted}, it has {len(tracks)}")
         if not tracks:
             return
-        if wanted and wanted > len(tracks):
-            raise ValueError(f"it has no sound track {wanted}, only {len(tracks)}")
         chosen = tracks[wanted - 1] if wanted else _usual(tracks)
         why = ""
         if not wanted and len(tracks) > 1 and self._silent(chosen.index) and (loud := next((t for t in tracks if not self._silent(t.index)), None)):
@@ -203,7 +204,7 @@ class Media:
                 yield p
 
     def _decoded(self, box, track: int, packets: Iterator | None = None) -> Iterator:
-        """Decoded frames in order. What is damaged is skipped and mentioned once."""
+        """Decoded frames in order, without what is damaged."""
         packets = packets or self._packets(box, track)
         while True:
             try:
@@ -212,7 +213,7 @@ class Media:
                     return
                 yield from packet.decode()
             except av.FFmpegError:
-                self.note(f"Part of the {box.streams[track].type} data is damaged and was skipped.")
+                self.damaged |= track == self.picture  # damaged sound leaves a hole, which `audio` sees
 
     def note(self, warning: str) -> None:
         if warning not in self.warnings:
@@ -351,6 +352,7 @@ class Media:
             if start > 1000 and self.jumps:
                 box.seek(int((start + self.origin - 500) / 1000 / stream.time_base), stream=stream, backward=True)
             at, kind, out = None, None, room((total, 1), np.float32)
+            holes: list[str] = []
             for frame in chain(self._decoded(box, self.sound), [None]):
                 if frame:
                     if kind is None:
@@ -361,6 +363,8 @@ class Media:
                     if frame.pts is not None:
                         due = round((float(frame.pts * frame.time_base) * 1000 - self.origin - start) * rate / 1000)
                         if at is None or abs(due - at) > DRIFT * rate / 1000:  # the first one, or some of the sound before it is missing
+                            if at is not None and due - at > rate / 10:  # less is a recorder's clock running late
+                                holes.append("-".join(f"{(i * 1000 / rate + start) / 1000:.2f}" for i in (at, due)))
                             at = due
                 if at is None:
                     if not frame:
@@ -374,6 +378,8 @@ class Media:
                     if high > low:
                         out[low:high] = block[low - at : high - at]
                     at += len(block)
+        if holes:
+            self.note(f"The sound is missing or damaged at {', '.join(holes[:6])}{' and more' if len(holes) > 6 else ''} s. It is silent there in every measurement.")
         if out.shape[1] == 1:
             return np.broadcast_to(out, (total, channels))
         _agree(out, rate)
