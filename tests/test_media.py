@@ -70,6 +70,19 @@ def test_a_damaged_spot_is_skipped_and_mentioned(tmp_path):
     assert next(Media(tmp_path / "b.mkv").frames()).index == 0
 
 
+def test_a_file_that_breaks_off_says_so(tmp_path):
+    with av.open(str(tmp_path / "a.mp4"), "w", options={"movflags": "faststart"}) as box:
+        v = box.add_stream("libx264", 25, width=320, height=240, pix_fmt="yuv420p")
+        for i in range(75):
+            noise = np.random.default_rng(i).integers(0, 255, (240, 320, 3), np.uint8)
+            box.mux(v.encode(av.VideoFrame.from_ndarray(noise, "rgb24")))
+        box.mux(v.encode(None))
+    assert not Media(tmp_path / "a.mp4").warnings
+    data = (tmp_path / "a.mp4").read_bytes()
+    (tmp_path / "b.mp4").write_bytes(data[: len(data) // 3])
+    assert "breaks off: it should last 3.0 s" in Media(tmp_path / "b.mp4").warnings[0]
+
+
 def test_wide_pixels_are_shown_wide(tmp_path):
     media = film(tmp_path / "a.mkv", [0, 40, 80], stretch=2, codec="libx264")
     assert (media.width, media.height) == (128, 48)

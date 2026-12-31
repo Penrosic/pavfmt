@@ -36,6 +36,7 @@ class Media:
             self.origin = 0.0
             self.times, self.keys = self._frame_times(box, stream)
             self.has_audio = bool(box.streams.audio)
+            promised = float(stream.duration * stream.time_base) * 1000 if stream.duration else 0
         self.origin = self.times[0]
         self.times, self.keys = self.times - self.origin, self.keys - self.origin
         gaps = np.diff(self.times) if len(self.times) > 1 else np.array([1000 / 30])
@@ -44,6 +45,8 @@ class Media:
         self.frame_ms = float(gaps[steady].mean())  # some boxes round times to whole ms, so one gap alone is off
         self.fps = 1000 / self.frame_ms
         self.duration_ms = float(self.times[-1] + self.frame_ms)
+        if promised > 1.05 * self.duration_ms + 200:
+            self.warnings.append(f"The file breaks off: it should last {promised / 1000:.1f} s, only {self.duration_ms / 1000:.1f} s can be read.")
         first = next(self.frames())
         self.height, self.width = first.image.shape[:2]
         if (~steady).mean() > 0.02:
