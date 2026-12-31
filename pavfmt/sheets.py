@@ -275,7 +275,7 @@ def row_length(start: float, end: float) -> float:
 def strip_times(ratio: float, start: float, end: float) -> list[float]:
     """When the small frames above the sound are taken: as many as fit side by side."""
     seconds = row_length(start, end)
-    count = min(20, int(WIDE // ((STRIP - 2) * ratio + 3)))
+    count = min(20, max(1, int(WIDE // ((STRIP - 2) * ratio + 3))))
     return [ms for ms in np.arange(start, end - 1, seconds / count)]
 
 

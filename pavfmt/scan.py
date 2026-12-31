@@ -53,6 +53,8 @@ class Scan:
         self.media = media
         self.ms = media.times
         n, w, h = len(self.ms), media.width, media.height
+        if min(w, h) < BLOCK:
+            raise ValueError(f"{w}x{h} pixels are too few to tell anything from")
         width = round(w * min(1, SHORT / min(w, h)))  # frames are never enlarged
         tw, th = (round(side * THUMB / min(w, h) / 2) * 2 for side in (w, h))
         self.luma = np.zeros((n, th, tw), np.uint8)
@@ -127,7 +129,7 @@ class Scan:
     def _pair(self, i: int, one: _View, two: _View) -> None:
         gap = cv2.absdiff(one.image, two.image)
         if gap.any():
-            cells = (gap.shape[1] // 15, gap.shape[0] // 15)
+            cells = (max(1, gap.shape[1] // 15), max(1, gap.shape[0] // 15))
             self.diff[i] = cv2.mean(gap)[0]
             self.change[i] = cv2.resize(gap.astype(np.float32), cells, interpolation=cv2.INTER_AREA).max()
         self.step[i], self.trust[i] = _fit(one, two)
@@ -144,12 +146,21 @@ class Scan:
 
     def _fill(self, seen: np.ndarray) -> None:
         """Frames the decoder could not show repeat the one before, so indexes stay true to the file."""
-        source = np.zeros(len(self.ms), int)
+        if len(seen) == len(self.ms):
+            return
+        source = np.full(len(self.ms), seen[0])
         source[seen] = seen
         source = np.maximum.accumulate(source)
         for name in ("luma", "chroma", "sharp", "small"):
-            if (rows := getattr(self, name)) is not None and len(seen) < len(source):
+            if (rows := getattr(self, name)) is not None:
                 setattr(self, name, rows[source])
+        lost = np.setdiff1d(np.arange(len(self.ms)), seen)
+        ends = np.append(self.ms, self.media.duration_ms)
+        spans = [f"{ends[part[0]] / 1000:.2f}-{ends[part[-1] + 1] / 1000:.2f}" for part in np.split(lost, np.flatnonzero(np.diff(lost) > 1) + 1)]
+        self.media.note(
+            f"{len(lost)} of {len(self.ms)} frames cannot be read: {', '.join(spans[:6])}{' and more' if len(spans) > 6 else ''} s. "
+            "Each is told as a copy of the one before. Pictures near them may be smeared, so check there what matters."
+        )
 
     def _correct(self, longs: list[tuple[int, int, np.ndarray, float]]) -> None:
         """Share the error of the chained steps against the long steps out over the frames that moved."""

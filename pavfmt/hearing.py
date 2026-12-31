@@ -38,9 +38,12 @@ def db(power: np.ndarray | float) -> np.ndarray:
 
 def levels(sound: np.ndarray, ms: int = 10) -> np.ndarray:
     """RMS level in dBFS per `ms`, over all channels."""
-    step = RATE * ms // 1000
-    count = len(sound) // step
-    return db(np.square(sound[: count * step], dtype=np.float64).reshape(count, -1).mean(1))
+    step, minute = RATE * ms // 1000, 60_000 // ms
+    power = np.zeros(len(sound) // step)
+    for i in range(0, len(power), minute):
+        part = sound[i * step : min(i + minute, len(power)) * step]
+        power[i : i + minute] = np.square(part, dtype=np.float64).reshape(len(part) // step, -1).mean(1)
+    return db(power)
 
 
 # ---- the neighbours of every value, with cv2 because importing scipy.ndimage costs seconds on every run

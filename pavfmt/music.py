@@ -78,7 +78,8 @@ def beat_features(mono: np.ndarray) -> np.ndarray:
     edges = np.where(grid < 15, grid * 200 / 3, 1000 * np.exp(np.log(6.4) / 27 * (grid - 15)))
     f = np.linspace(0, 11025, 513)[:, None]
     bank = np.maximum(0, np.minimum((f - edges[:-2]) / np.diff(edges)[:-1], (edges[2:] - f) / np.diff(edges)[1:]))
-    return np.log1p(1000 * (np.abs(np.fft.rfft(frames * window)) / 32 @ bank)).astype(np.float32)
+    parts = [np.log1p(1000 * (np.abs(np.fft.rfft(frames[i : i + 1024] * window)) / 32 @ bank)).astype(np.float32) for i in range(0, len(frames), 1024)]
+    return np.concatenate(parts)
 
 
 def beat_logits(mono: np.ndarray) -> np.ndarray:
@@ -300,15 +301,15 @@ def chroma(mono: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
     """Strength of the 12 notes every 0.1 s, from spectral peaks: 65 to 2100 Hz, and the bass alone."""
     low = hearing.resample(mono, 1, 4)
     frames = np.lib.stride_tricks.sliding_window_view(np.pad(low, 2048), 4096)[::1200]
-    size = np.abs(np.fft.rfft(frames * np.hanning(4096)))
     f = np.fft.rfftfreq(4096, 4 / hearing.RATE)
-    size = np.sqrt(np.where(size == hearing.highest_near(size, 3, axis=1), size, 0))
     note = np.round(12 * np.log2(np.maximum(f, 1) / 440)).astype(int) % 12
-
-    def fold(a: float, b: float) -> np.ndarray:
-        return np.stack([size[:, (f > a) & (f < b) & (note == (p - 9) % 12)].sum(1) for p in range(12)], 1)
-
-    return fold(65, 2100), fold(38, 125)
+    whole, bass = [], []
+    for i in range(0, len(frames), 1024):
+        size = np.abs(np.fft.rfft(frames[i : i + 1024] * np.hanning(4096)))
+        size = np.sqrt(np.where(size == hearing.highest_near(size, 3, axis=1), size, 0))
+        for a, b, out in ((65, 2100, whole), (38, 125, bass)):
+            out.append(np.stack([size[:, (f > a) & (f < b) & (note == (p - 9) % 12)].sum(1) for p in range(12)], 1))
+    return np.concatenate(whole), np.concatenate(bass)
 
 
 def first_note(mono: np.ndarray) -> int | None:

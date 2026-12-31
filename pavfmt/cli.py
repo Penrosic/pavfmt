@@ -21,6 +21,7 @@ CHAINS = (("shots", "motion", "text", "people"), ("speech", "music", "sound"))
 NEEDS = {"shots": ("scan", "pictures"), "speech": ("mono16", "sound")}  # what a whole chain reads first
 
 HELP = """pavfmt VIDEO [--out DIR] [--again]        make the pack and print its brief
+            [--sound N]                   from the N-th sound track, where the video has several
 pavfmt at PACK 6.75                       every event at a moment, or in a range such as 6-9
 pavfmt at PACK "some words"               every time they are said or shown
 pavfmt look PACK 6.75                     a full-size frame; 6.4-7.1 for a sheet of a stretch
@@ -104,7 +105,7 @@ def measure(job: Job, video: Path, folder: Path) -> dict:
     from .things import tint
 
     say(f"{video.name}: {job.media.duration_ms / 1000:.1f} s, {len(job.media.times)} frames")
-    mark, saved, done = f"{tool()} {fingerprint(video)}", folder / ".work", []
+    mark, saved, done = f"{tool()} {fingerprint(video)} {job.media.track}", folder / ".work", []
     chains = CHAINS if job.media.has_audio else CHAINS[:1]
     sides = []
     for _ in chains:
@@ -173,7 +174,7 @@ def show(pack: Pack) -> str:
         return (pack.folder / "brief.md").read_text("utf-8")
 
 
-def make(video: Path, out: Path | None, again: bool) -> str:
+def make(video: Path, out: Path | None, again: bool, track: int | None = None) -> str:
     if (video / "timeline.json").is_file():
         return show(Pack(video))
     import shutil
@@ -181,14 +182,14 @@ def make(video: Path, out: Path | None, again: bool) -> str:
     if not video.is_file():
         raise SystemExit(f"There is no file {video}.")
     folder = folder_for(video, out)
-    if (folder / "timeline.json").is_file() and not again and Pack(folder).fits(video):
+    if (folder / "timeline.json").is_file() and not again and Pack(folder).fits(video, track):
         return show(Pack(folder))
     if again:
         shutil.rmtree(folder / ".work", ignore_errors=True)
     from .core import Job
 
     try:
-        job = Job(video, folder)
+        job = Job(video, folder, track)
     except (ValueError, OSError) as problem:
         raise SystemExit(f"{video.name} cannot be read as a video: {problem}") from None
     folder.mkdir(parents=True, exist_ok=True)
@@ -273,5 +274,6 @@ def analyse(args: list[str]) -> str:
     p.add_argument("video", type=Path)
     p.add_argument("--out", type=Path)
     p.add_argument("--again", action="store_true")
+    p.add_argument("--sound", type=int, metavar="N")
     a = p.parse_args(args)
-    return make(a.video, a.out, a.again)
+    return make(a.video, a.out, a.again, a.sound)

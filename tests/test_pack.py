@@ -168,6 +168,10 @@ def test_split_edits_have_their_names(offset, old_voice_ends, says):
 # Pictures
 
 
+def test_a_picture_wider_than_the_strip_is_shown_once():
+    assert sheets.strip_times(120, 0, 3000) == [0] and len(sheets.strip_times(16 / 9, 0, 3000)) > 5
+
+
 @pytest.mark.parametrize("ratio", [9 / 16, 16 / 9, 1, 4 / 5, 21 / 9])
 @pytest.mark.parametrize("area", [28, 144, 600])
 def test_sheets_fit_every_reader(ratio, area):
@@ -237,6 +241,14 @@ def test_look_crops_from_the_original_and_shows_every_frame(pack):
     assert crop.width % 100 == crop.height % 40 == 0
     assert np.array(crop)[crop.height // 2, crop.width // 2].min() > 230
     assert "10 frames, 1.40 to 1.76" in look.look(pack, "1.4-1.8", every=True)
+
+
+def test_look_says_which_frames_are_damaged(pack, monkeypatch):
+    whole = pack.media.frames
+    monkeypatch.setattr(pack.media, "frames", lambda *a, **k: (f for f in whole(*a, **k) if not 20 <= f.index < 30))
+    assert "frame 35 at 1.40" in (told := look.look(pack, "1.0,1.4")) and "The frame at 1.00 cannot be read" in told
+    with pytest.raises(SystemExit, match="No frame of that stretch"):
+        look.look(pack, "0.9-1.1")
 
 
 def test_listen_cuts_the_sound_on_the_picture_clock(pack):
@@ -318,6 +330,25 @@ def test_a_second_run_reuses_the_pack(pack, video, capsys):
     for given in (video, pack.folder):
         main([str(given)])
         assert capsys.readouterr().out.startswith("# two shots.mp4")
+
+
+def test_the_sound_track_asked_for_is_measured_and_opened_again(tmp_path, monkeypatch, capsys):
+    from pavfmt import cli
+
+    with av.open(str(tmp_path / "a.mkv"), "w") as box:
+        v, *sounds = [box.add_stream("ffv1", FPS, width=64, height=64, pix_fmt="yuv420p"), *(box.add_stream("pcm_s16le", 8000, layout="mono") for _ in range(2))]
+        for _ in range(FPS):
+            box.mux(v.encode(av.VideoFrame.from_ndarray(np.zeros((64, 64, 3), np.uint8), "rgb24")))
+        for n, track in enumerate(sounds, 1):
+            block = av.AudioFrame.from_ndarray(np.full((1, 8000), 3000 * n, np.int16), "s16", "mono")
+            block.sample_rate = 8000
+            box.mux([*track.encode(block), *track.encode(None)])
+        box.mux(v.encode(None))
+    monkeypatch.setattr(cli, "measure", lambda job, video, folder: timeline([], 1000) | {"source": cli.describe_source(job, folder, [])})
+    for asked, track in (([], 1), (["--sound", "2"], 2), ([], 2), (["--sound", "1"], 1)):
+        main([str(tmp_path / "a.mkv"), *asked])
+        media = Pack(folder_for(tmp_path / "a.mkv")).media
+        assert media.track == track and media.audio(8000, 1)[4000, 0] == pytest.approx(3000 * track / 32768, abs=0.001)
 
 
 def test_a_failing_analyser_leaves_a_warning_and_the_rest_goes_on(tmp_path, monkeypatch):

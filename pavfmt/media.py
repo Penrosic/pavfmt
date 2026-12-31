@@ -2,17 +2,34 @@
 
 from __future__ import annotations
 
+import shutil
+import tempfile
+from collections import defaultdict
 from collections.abc import Iterator
-from itertools import chain
+from itertools import chain, count, takewhile
 from pathlib import Path
 from typing import NamedTuple
 
 import av
 import cv2
 import numpy as np
+from av.format import Flags
+from av.stream import Disposition
 from av.video.reformatter import ColorTrc, Colorspace, Interpolation
 
 HDR = (ColorTrc.SMPTE2084, ColorTrc.ARIB_STD_B67)
+HOLD = 200  # ms the sound may stick out before or after the picture and still count as together: codecs pad it by up to 100
+WAIT = 64  # packets until a decoder must have shown something: threads and reordering hold back up to 40 frames
+LARGE = 1 << 28  # bytes: 12 minutes of stereo
+DRIFT = 30  # ms the sound may be off its own times before it is put right: some boxes round them to whole ms
+
+
+def room(shape: tuple[int, ...], kind: type) -> np.ndarray:
+    """Zeros. Large ones lie in a temporary file that goes with them, so that a long video does not fill the memory."""
+    size = int(np.prod(shape)) * np.dtype(kind).itemsize
+    if size < LARGE or shutil.disk_usage(tempfile.gettempdir()).free < 2 * size:
+        return np.zeros(shape, kind)
+    return np.asarray(np.memmap(tempfile.TemporaryFile(), kind, "w+", shape=shape))
 
 
 class Frame(NamedTuple):
@@ -21,57 +38,184 @@ class Frame(NamedTuple):
     image: np.ndarray
 
 
+class Door(NamedTuple):
+    """A key frame, where decoding can begin: its place among the frames, its packet's own time, and the time to jump to for it, both in ticks of the track."""
+
+    index: int
+    mark: int
+    aim: int
+
+
 class Media:
-    def __init__(self, path: Path):
+    """One picture track and one sound track on one clock. `track` is the number of the sound track where there are several.
+
+    Sound that starts before the picture or outlasts it is kept: the first or last picture stands still for that long, as in a player.
+    """
+
+    def __init__(self, path: Path, track: int | None = None):
+        """`track` is the sound track to read, counted from 1. Without it: the one a player starts with, or the next one if that is silent."""
         self.path = Path(path)
         self.warnings: list[str] = []
+        self.shifts = [0.0]
         try:
             box = av.open(str(self.path))
         except av.InvalidDataError:
-            raise ValueError(f"{self.path.name} is not a video file, or it is damaged") from None
+            raise ValueError(self._why_not()) from None
         with box:
-            if not box.streams.video:
-                raise ValueError(f"{self.path.name} has no picture track")
-            stream = box.streams.video[0]
+            if box.format.name == "image2" or box.format.name.endswith("_pipe"):
+                raise ValueError("it is a single picture, not a video. Open it directly")
+            pictures = [s for s in box.streams.video if not s.disposition & Disposition.attached_pic]  # a cover is no film
+            if not pictures:
+                raise ValueError("it holds sound but no moving picture" if box.streams.audio else "it has no picture track")
+            stream = _usual(pictures)
+            self.picture = stream.index
             self.stretch = float(stream.sample_aspect_ratio or 1)
-            self.origin = 0.0
-            self.times, self.keys = self._frame_times(box, stream)
-            self.has_audio = bool(box.streams.audio)
-            if len(box.streams.audio) > 1:
-                self.warnings.append(f"The file has {len(box.streams.audio)} sound tracks. Only the first was measured.")
+            self._choose_sound(box.streams.audio, track)
             stated = float(stream.average_rate or 0)
-            sound = box.streams.audio[0] if self.has_audio else None
-            heard_until = float(((sound.start_time or 0) + sound.duration) * sound.time_base) * 1000 if sound and sound.duration else 0
-            promised = float(stream.duration * stream.time_base) * 1000 if stream.duration else 0
-        self.origin = self.times[0]
-        self.times, self.keys = self.times - self.origin, self.keys - self.origin
-        gaps = np.diff(self.times) if len(self.times) > 1 else np.array([1000 / 30])
+            self.times, last, heard = self._timing(box, stream)
+            promised = 0.0
+            if not box.format.flags & Flags.ts_discont.value:  # those have no header to promise anything
+                if stream.duration:
+                    promised = float(((stream.start_time or 0) + stream.duration) * stream.time_base) * 1000
+                elif box.duration and all(s.type in ("video", "audio") for s in box.streams):
+                    promised = box.duration / 1000
+        gaps = np.diff(self.times)
+        gaps = gaps[gaps > 0] if gaps.any() else np.array([last or 1000 / 30])
         middle = float(np.median(gaps))
         steady = np.abs(gaps - middle) < 0.4 * middle
-        self.frame_ms = float(gaps[steady].mean())  # some boxes round times to whole ms, so one gap alone is off
+        self.frame_ms = float(gaps[steady].mean()) if steady.any() else middle  # some boxes round times to whole ms, so one gap alone is off
         self.fps = 1000 / self.frame_ms
         if abs(stated - self.fps) < 0.002 * self.fps:
             self.fps, self.frame_ms = stated, 1000 / stated
-        self.duration_ms = float(self.times[-1] + self.frame_ms)
-        if promised > 1.05 * self.duration_ms + 200:
-            self.warnings.append(f"The file breaks off: it should last {promised / 1000:.1f} s, only {self.duration_ms / 1000:.1f} s can be read.")
-        elif (rest := heard_until - self.origin - self.duration_ms) > 500:
-            self.warnings.append(f"The sound goes on for {rest / 1000:.1f} s after the last picture. That part was not measured.")
-        first = next(self.frames())
-        self.height, self.width = first.image.shape[:2]
         if (~steady).mean() > 0.02:
-            self.warnings.append(
-                f"Variable frame rate: gaps run from {gaps.min():.0f} to {gaps.max():.0f} ms. Times are the file's own."
-            )
+            self.warnings.append(f"Variable frame rate: gaps run from {gaps.min():.0f} to {gaps.max():.0f} ms. Times are the file's own.")
+        self._set_clock(max(self.frame_ms, last), heard, promised)
+        with av.open(str(self.path)) as box:
+            first = next(self._decoded(box, self.picture), None)
+        if not first:
+            raise ValueError("none of its pictures can be read, the data is damaged")
+        self.width, self.height = self._shown(first)
+        if first.interlaced_frame:
+            self.warnings.append("The video is marked as interlaced: a frame may hold two moments, which gives moving edges a comb.")
 
-    @staticmethod
-    def _frame_times(box, stream) -> tuple[np.ndarray, np.ndarray]:
-        """Presentation times in ms of every frame and of the key frames, read from packets without decoding."""
-        scale = float(stream.time_base) * 1000
-        times = sorted((p.pts * scale, p.is_keyframe) for p in box.demux(stream) if p.pts is not None and not p.is_discard)
-        if not times:
-            raise ValueError("no timed picture frames")
-        return np.array([t for t, _ in times]), np.array([t for t, key in times if key])
+    def _why_not(self) -> str:
+        with self.path.open("rb") as f:
+            head = f.read(12)
+        if not head:
+            return "it is empty"
+        if head[4:8] == b"ftyp":
+            return "its index is missing. It was cut off, or it is still being written: then try again when it is done"
+        return "it is not a video file, or it is damaged"
+
+    def _choose_sound(self, tracks, wanted: int | None) -> None:
+        self.has_audio = bool(tracks)
+        self.sound = self.track = None
+        if not tracks:
+            return
+        if wanted and wanted > len(tracks):
+            raise ValueError(f"it has no sound track {wanted}, only {len(tracks)}")
+        chosen = tracks[wanted - 1] if wanted else _usual(tracks)
+        why = ""
+        if not wanted and len(tracks) > 1 and self._silent(chosen.index) and (loud := next((t for t in tracks if not self._silent(t.index)), None)):
+            chosen, why = loud, ", because the one a player starts with is silent"
+        self.sound = chosen.index
+        if len(tracks) > 1:
+            self.track = tracks.index(chosen) + 1
+            named = ", ".join(" ".join([str(n), *(name for name in (t.language, t.metadata.get("title")) if name and name != "und")]) for n, t in enumerate(tracks, 1))
+            self.warnings.append(f"The file has {len(tracks)} sound tracks: {named}. Only track {self.track} was measured{why}. For another one: pavfmt VIDEO --sound N.")
+
+    def _silent(self, track: int) -> bool:
+        plain = av.AudioResampler(format="flt")
+        with av.open(str(self.path)) as box:
+            return all(np.abs(part.to_ndarray()).max(initial=0) < 0.001 for frame in self._decoded(box, track) for part in plain.resample(frame))
+
+    def _timing(self, box, stream) -> tuple[np.ndarray, float, tuple[float, float]]:
+        """Read from packets, without decoding, in ms: when each frame is shown, how long the last one stays, from when to when there is sound."""
+        rows, heard = [], []
+        for p in self._packets(box, self.picture, self.sound, joints=bool(box.format.flags & Flags.ts_discont.value)):
+            if not p.size:
+                continue
+            tick = float(p.time_base) * 1000
+            stays = (p.duration or 0) * tick
+            if p.stream.index == self.picture:
+                rows.append((p.pts, p.dts, p.is_keyframe, stays, p.is_discard))
+            elif p.pts is not None and not p.is_discard:
+                heard.append((p.pts * tick, p.pts * tick + stays))
+        begin = next((i for i, r in enumerate(rows) if r[2]), 0)  # nothing can be shown before the first key frame
+        rows = [r for r in rows[begin:] if not r[4]]
+        if not rows:
+            raise ValueError("it holds no pictures")
+        # AVI stores an order and no times, and what is made of that goes wrong. Frames without times are counted as they come.
+        self.counted = box.format.name == "avi" or any(r[0] is None for r in rows)
+        ordered = all(r[1] is not None for r in rows)
+        tick = float(stream.time_base) * 1000
+        if self.counted and not ordered:
+            begin = next((r[0] for r in rows if r[0] is not None), 0) * tick
+            times = begin + np.arange(len(rows)) * (rows[0][3] or 40)
+        else:
+            times = np.array([r[self.counted] * tick for r in rows])
+        shown = np.sort(times) if self.counted else np.unique(times)  # where recordings overlap, the later frame covers the earlier
+        self.jumps = len(self.shifts) == 1 and not self.counted
+        doors = [Door(int(np.searchsorted(shown, t)), r[0], min(x for x in r[:2] if x is not None)) for t, r in zip(times, rows) if r[2] and self.jumps]
+        self.doors = [Door(0, 0, 0), *sorted(d for d in doors if d.index)]  # the first is the start of the file
+        ends = (min(a for a, _ in heard), max(b for _, b in heard)) if heard else (shown[0], shown[0])
+        return shown, rows[int(times.argmax())][3], ends
+
+    def _set_clock(self, last: float, heard: tuple[float, float], promised: float) -> None:
+        """Zero is the first shown frame, or the sound before it."""
+        begin, end = self.times[0], self.times[-1] + last
+        if promised > 1.05 * max(end, heard[1]) + 200:
+            self.warnings.append(f"The file breaks off: it should last {(promised - begin) / 1000:.1f} s, only {(end - begin) / 1000:.1f} s can be read.")
+        self.origin = heard[0] if begin - heard[0] > HOLD else begin
+        self.duration_ms = float((heard[1] if heard[1] - end > HOLD else end) - self.origin)
+        if self.origin < begin:
+            self.warnings.append(f"The sound starts {(begin - self.origin) / 1000:.2f} s before the picture. The first frame is told as if it stood there from the start.")
+            self.times[0] = self.origin
+        if heard[1] - end > HOLD:
+            self.warnings.append(f"The picture ends at {(end - self.origin) / 1000:.2f} s and the sound goes on to {self.duration_ms / 1000:.2f} s. The last frame is told as standing still until then.")
+        self.times = self.times - self.origin
+        self.keys = self.times[[d.index for d in self.doors]]
+
+    def _packets(self, box, *tracks: int | None, joints: bool = False) -> Iterator:
+        """Packets of these tracks in file order. `joints` looks for places where recordings were stuck together.
+
+        There the file's times start again, or jump far ahead, and here the clock goes on from where it was.
+        """
+        if not joints and len(self.shifts) == 1:
+            yield from box.demux([box.streams[t] for t in tracks if t is not None])
+            return
+        part, before, ends = defaultdict(int), {}, {}
+        for p in box.demux([box.streams[t] for t in (self.picture, self.sound) if t is not None]):
+            track = p.stream.index
+            if p.dts is not None:
+                tick = float(p.time_base) * 1000
+                now = p.dts * tick + self.shifts[part[track]]
+                if track in ends and (now < before[track] - 100 or now > max(ends.values()) + 10_000):
+                    part[track] += 1
+                    if part[track] == len(self.shifts):  # the first track to get there sets the clock for both
+                        self.shifts.append(ends[track] - p.dts * tick)
+                    now = p.dts * tick + self.shifts[part[track]]
+                before[track], ends[track] = now, now + (p.duration or 0) * tick
+                shift = round(self.shifts[part[track]] / tick)
+                p.pts, p.dts = p.pts + shift if p.pts is not None else None, p.dts + shift
+            if track in tracks:
+                yield p
+
+    def _decoded(self, box, track: int, packets: Iterator | None = None) -> Iterator:
+        """Decoded frames in order. What is damaged is skipped and mentioned once."""
+        packets = packets or self._packets(box, track)
+        while True:
+            try:
+                packet = next(packets, None)
+                if not packet:
+                    return
+                yield from packet.decode()
+            except av.FFmpegError:
+                self.note(f"Part of the {box.streams[track].type} data is damaged and was skipped.")
+
+    def note(self, warning: str) -> None:
+        if warning not in self.warnings:
+            self.warnings.append(warning)
 
     def frames(
         self,
@@ -85,50 +229,95 @@ class Media:
 
         `width` scales by area averaging and keeps the shape.
         """
-        with av.open(str(self.path)) as box:
-            stream = box.streams.video[0]
-            stream.codec_context.thread_type = "AUTO"
-            tick = float(stream.time_base) * 1000
-            if start > 0:
-                box.seek(round((start + self.origin) / tick), stream=stream, backward=True)
-            for frame in self._decoded(box, stream):
-                if frame.pts is None:
+        first = int(np.searchsorted(self.times, start - 0.01))
+        box, found = self._reach(None, first)
+        with box:
+            for index, frame in found:
+                if index < first:
                     continue
-                ms = frame.pts * tick - self.origin
-                if ms < start - 0.01:
-                    continue
-                if ms >= end - 0.01:
+                if self.times[index] >= end - 0.01:
                     return
-                index = int(np.searchsorted(self.times, ms - 0.01))
                 if pick is None or index in pick:
-                    yield Frame(index, ms, self._pixels(frame, width, fmt))
+                    yield Frame(index, float(self.times[index]), self._pixels(frame, width, fmt))
 
-    def _decoded(self, box, stream) -> Iterator:
-        """Decoded frames in order. A damaged spot is skipped and mentioned once."""
-        for packet in box.demux(stream):
-            try:
-                yield from packet.decode()
-            except av.InvalidDataError:
-                note = f"Part of the {stream.type} data is damaged and was skipped."
-                if note not in self.warnings:
-                    self.warnings.append(note)
+    def _open(self):
+        box = av.open(str(self.path))
+        box.streams[self.picture].codec_context.thread_type = "AUTO"
+        return box
+
+    def _reach(self, box, first: int) -> tuple:
+        """The open file, and (index, decoded frame) from a place in it no later than frame `first`."""
+        near, back = sum(d.index <= first for d in self.doors), 1
+        while True:
+            door = self.doors[max(0, near - back)]
+            if not box or not door.index:
+                box = self._open()
+            frames = self._from(box, door)
+            found = next(frames, None)
+            if not door.index or found and found[0] <= first:
+                return box, chain([found] if found else [], frames)
+            back *= 2  # where the picture is renewed in stripes, no frame is whole for a while after the door: begin further back
+
+    def _from(self, box, door: Door) -> Iterator:
+        """(index, decoded frame) from a key frame on. The first door is the start of a file just opened."""
+        stream, packets = box.streams[self.picture], None
+        if door.index:
+            box.seek(door.aim, stream=stream, backward=True)
+            if not (packets := self._after(box, door)):  # this kind of file cannot be jumped in
+                self.doors = self.doors[:1]
+                yield from self._from(self._open(), self.doors[0])
+                return
+            packets = takewhile(lambda _: index >= door.index or next(fed) < WAIT, packets)
+        tick, index, fed = float(stream.time_base) * 1000, door.index - 1, count()
+        for frame in self._decoded(box, self.picture, packets):
+            if self.counted:
+                index += 1
+            elif frame.pts is None:
+                continue
+            else:
+                index = int(np.searchsorted(self.times, frame.pts * tick - self.origin + 0.01, "right")) - 1
+            if 0 <= index < len(self.times):
+                yield index, frame
+
+    def _after(self, box, door: Door) -> Iterator | None:
+        """Packets from the key frame on. Transport streams land near it, on any frame."""
+        packets = self._packets(box, self.picture)
+        for p in packets:
+            if p.pts == door.mark:
+                return chain([p], packets)
+            if p.dts is not None and p.dts > door.aim + 1:
+                return None
+        return None
+
+    def _shown(self, frame) -> tuple[int, int]:
+        """Width and height of a frame when it stands upright and its pixels are square."""
+        size = round(frame.width * self.stretch), frame.height
+        return size[::-1] if _turn(frame)[0] else size
 
     def _pixels(self, frame, width: int | None, fmt: str) -> np.ndarray:
-        turned = frame.rotation % 180 != 0
-        w, h = round(frame.width * self.stretch), frame.height
+        w, h = own = self.width, self.height
         if width:
-            shown = h if turned else w
-            ratio = min(1, width / shown)
-            w, h = round(w * ratio / 2) * 2, round(h * ratio / 2) * 2
+            ratio = min(1, width / w)
+            w, h = (max(2, round(side * ratio / 2) * 2) for side in own)
+        inner = w, h
+        if (size := self._shown(frame)) != own:
+            self.note(f"The picture changes from {own[0]}x{own[1]} to {size[0]}x{size[1]} on the way. All is told in the first size.")
+            scale = min(w / size[0], h / size[1])
+            inner = tuple(max(2, round(side * scale)) for side in size)
+        turned, across, down = _turn(frame)
         space = Colorspace.ITU709 if frame.colorspace == 2 and frame.height >= 720 else None
         hdr = frame.color_trc in HDR
-        small = frame.reformat(w, h, "rgb24" if hdr else fmt, src_colorspace=space, interpolation=Interpolation.AREA)
+        small = frame.reformat(*(inner[::-1] if turned else inner), "rgb24" if hdr else fmt, src_colorspace=space, interpolation=Interpolation.AREA)
         image = small.to_ndarray()
         if hdr:
             image = _to_sdr(image, frame.color_trc)
             if fmt != "rgb24":
                 image = av.VideoFrame.from_ndarray(image, "rgb24").reformat(format=fmt).to_ndarray()
-        return np.ascontiguousarray(np.rot90(image, frame.rotation // 90)) if frame.rotation else image
+        image = (image.swapaxes(0, 1) if turned else image)[::down, ::across]
+        if inner != (w, h):  # another shape: bars beside it, as in a player
+            x, y = (w - inner[0]) // 2, (h - inner[1]) // 2
+            image = np.pad(image, ((y, h - inner[1] - y), (x, w - inner[0] - x), *[(0, 0)] * (image.ndim - 2)))
+        return np.ascontiguousarray(image)
 
     def audio(self, rate: int, channels: int, start: float = 0, end: float | None = None) -> np.ndarray:
         """Sound in [start, end) ms as float32 (n, channels). Sample 0 is heard at `start` on the picture's clock.
@@ -140,18 +329,25 @@ class Media:
         if not self.has_audio:
             return np.zeros((total, channels), np.float32)
         with av.open(str(self.path)) as box:
-            stream = box.streams.audio[0]
-            if start > 1000:
+            stream = box.streams[self.sound]
+            if start > 1000 and self.jumps:
                 box.seek(int((start + self.origin - 500) / 1000 / stream.time_base), stream=stream, backward=True)
-            at, out = None, np.zeros((total, 1), np.float32)
-            for frame in chain(self._decoded(box, stream), [None]):
+            at, kind, out = None, None, room((total, 1), np.float32)
+            for frame in chain(self._decoded(box, self.sound), [None]):
+                if frame:
+                    if kind is None:
+                        sides = min(frame.layout.nb_channels, 2)
+                        out = room((total, sides), np.float32)
+                    if kind != (kind := (frame.format.name, frame.layout.name, frame.sample_rate)):
+                        resampler = av.AudioResampler(format="flt", layout=("mono", "stereo")[sides - 1], rate=rate)
+                    if frame.pts is not None:
+                        due = round((float(frame.pts * frame.time_base) * 1000 - self.origin - start) * rate / 1000)
+                        if at is None or abs(due - at) > DRIFT * rate / 1000:  # the first one, or some of the sound before it is missing
+                            at = due
                 if at is None:
-                    if frame is None:
+                    if not frame:
                         break
-                    at = round((float(frame.pts * frame.time_base) * 1000 - self.origin - start) * rate / 1000)
-                    sides = min(frame.layout.nb_channels, 2)
-                    resampler = av.AudioResampler(format="flt", layout=("mono", "stereo")[sides - 1], rate=rate)
-                    out = np.zeros((total, sides), np.float32)
+                    at = 0
                 if at >= total:
                     break
                 for part in resampler.resample(frame):
@@ -161,9 +357,23 @@ class Media:
                         out[low:high] = block[low - at : high - at]
                     at += len(block)
         if out.shape[1] == 1:
-            return np.repeat(out, channels, 1)
+            return np.broadcast_to(out, (total, channels))
         _agree(out, rate)
         return out if channels == 2 else out.sum(1, keepdims=True) * np.float32(0.5**0.5)
+
+
+def _usual(tracks):
+    """The track a player starts with."""
+    return next((t for t in tracks if t.disposition & Disposition.default), tracks[0])
+
+
+def _turn(frame) -> tuple[bool, int, int]:
+    """How to put a frame upright: whether rows and columns change places, then the step along each row and along each column, 1 or -1."""
+    if "DISPLAYMATRIX" not in frame.side_data:
+        return False, 1, 1
+    a, b, c, d = np.frombuffer(frame.side_data["DISPLAYMATRIX"], np.int32)[[0, 1, 3, 4]].tolist()
+    turned = abs(b) > abs(a)
+    return turned, -1 if (c if turned else a) < 0 else 1, -1 if (b if turned else d) < 0 else 1
 
 
 def _agree(sound: np.ndarray, rate: int) -> None:
@@ -173,7 +383,7 @@ def _agree(sound: np.ndarray, rate: int) -> None:
     """
     hop, long = rate // 50, 30 * rate
     window = np.sin(np.pi * (np.arange(2 * hop) + 0.5) / (2 * hop)).astype(np.float32)
-    change = np.zeros(len(sound), np.float32)
+    change = room((len(sound),), np.float32)
     for at in range(0, len(sound), long):  # with a second on each side, which the averages below reach into
         low, high = max(0, at - rate), min(len(sound), at + long + rate)
         rows = np.lib.stride_tricks.sliding_window_view(np.pad(sound[low:high].T, ((0, 0), (hop, 3 * hop))), 2 * hop, axis=1)[:, ::hop]

@@ -1,11 +1,13 @@
 from fractions import Fraction
+from types import SimpleNamespace
 
 import av
+import cv2
 import numpy as np
 import pytest
 from av.video.reformatter import ColorTrc
 
-from pavfmt.media import Media, _to_sdr
+from pavfmt.media import Media, _to_sdr, _turn
 
 
 def film(path, times_ms, sound_from=None, size=(64, 48), stretch=1, codec="ffv1"):
@@ -122,16 +124,116 @@ def test_a_file_that_breaks_off_says_so(tmp_path):
     assert "breaks off: it should last 3.0 s" in warnings[0] and not any("goes on" in w for w in warnings)
 
 
-def test_sound_after_the_last_picture_is_mentioned(tmp_path):
-    with av.open(str(tmp_path / "a.mp4"), "w") as box:
-        v, a = box.add_stream("libx264", 25, width=64, height=48, pix_fmt="yuv420p"), box.add_stream("aac", 48000)
-        for i in range(25):
-            box.mux(v.encode(av.VideoFrame.from_ndarray(np.full((48, 64, 3), i, np.uint8), "rgb24")))
-        tone = av.AudioFrame.from_ndarray(np.zeros((1, 3 * 48000), np.float32), "fltp", "mono")
-        tone.sample_rate = 48000
-        box.mux(a.encode(tone))
+def recording(path, tones, greys=range(0, 250, 10), size=(64, 48), codec="libx264", begin=(0, 0), **how):
+    """A 25 fps clip whose frame i is `greys[i]`, with one sound track at 8 kHz for each entry of `tones`: (Hz or 0, seconds).
+
+    `begin` is when the picture and the sound start, in ms.
+    """
+    with av.open(str(path), "w") as box:
+        v = box.add_stream(codec, 25, width=size[0], height=size[1], pix_fmt="yuv420p", **how)
+        tracks = [box.add_stream("mp2" if path.suffix == ".ts" else "pcm_s16le", 48000, layout="mono") for _ in tones]
+        for i, grey in enumerate(greys):
+            frame = av.VideoFrame.from_ndarray(np.full((size[1], size[0], 3), grey, np.uint8), "rgb24")
+            frame.pts, frame.time_base = round(begin[0] / 40) + i, Fraction(1, 25)
+            box.mux(v.encode(frame))
+        box.mux(v.encode(None))
+        for track, (hz, seconds) in zip(tracks, tones):
+            sound = (16000 * np.sin(2 * np.pi * hz * np.arange(round(48000 * seconds)) / 48000)).astype(np.int16)
+            for at in range(0, len(sound), 1152):
+                part = av.AudioFrame.from_ndarray(sound[None, at : at + 1152], "s16", "mono")
+                part.sample_rate, part.pts, part.time_base = 48000, begin[1] * 48 + at, Fraction(1, 48000)
+                box.mux(track.encode(part))
+            box.mux(track.encode(None))
+    return path
+
+
+def greys(media, *span, **how):
+    return [(f.index, round(float(f.image.mean()) / 10)) for f in media.frames(*span, **how)]
+
+
+def test_the_last_frame_stays_while_the_sound_goes_on(tmp_path):
+    media = Media(recording(tmp_path / "a.mkv", [(500, 3)]))
+    assert media.duration_ms == pytest.approx(3000, abs=30) and media.times[-1] == 960
+    assert strength(media.audio(48000, 1, 2000, 2900)[:, 0], 500, 48000) > 0.4
+    assert "ends at 1.00 s and the sound goes on to 3.0" in media.warnings[0]
+
+
+def test_sound_before_the_picture_is_kept(tmp_path):
+    media = Media(recording(tmp_path / "a.mkv", [(500, 1)], begin=(800, 0)))
+    assert media.times[:3].tolist() == [0, 840, 880] and "0.80 s before the picture" in media.warnings[0]
+    assert greys(media, 0, 900) == [(0, 0), (1, 1), (2, 2)] and strength(media.audio(48000, 1, 100, 700)[:, 0], 500, 48000) > 0.4
+
+
+def test_a_hole_in_the_sound_does_not_move_what_comes_after(tmp_path):
+    with av.open(str(tmp_path / "a.mkv"), "w") as box:
+        v, a = box.add_stream("ffv1", 25, width=16, height=16, pix_fmt="yuv420p"), box.add_stream("pcm_s16le", 8000, layout="mono")
+        for _ in range(50):
+            box.mux(v.encode(av.VideoFrame.from_ndarray(np.zeros((16, 16, 3), np.uint8), "rgb24")))
+        for at in [*range(0, 4000, 400), *range(8000, 12000, 400)]:
+            part = av.AudioFrame.from_ndarray(np.full((1, 400), 9000 if at == 8000 else 0, np.int16), "s16", "mono")
+            part.sample_rate, part.pts, part.time_base = 8000, at, Fraction(1, 8000)
+            box.mux(a.encode(part))
         box.mux([*v.encode(None), *a.encode(None)])
-    assert "goes on for 2.0 s after the last picture" in Media(tmp_path / "a.mp4").warnings[0]
+    loud = np.flatnonzero(np.abs(Media(tmp_path / "a.mkv").audio(16000, 1)[:, 0]) > 0.1) / 16
+    assert loud[0] == pytest.approx(1000, abs=2) and loud[-1] == pytest.approx(1050, abs=2)
+
+
+def test_long_sound_is_kept_in_a_file_and_is_the_same(tmp_path, monkeypatch):
+    found = Media(recording(tmp_path / "a.mkv", [(500, 1)])).audio(48000, 2)
+    monkeypatch.setattr("pavfmt.media.LARGE", 1000)
+    kept = Media(tmp_path / "a.mkv").audio(48000, 2)
+    assert isinstance(kept.base.base, np.memmap) and np.array_equal(kept, found) and found.any()
+
+
+def test_a_silent_first_sound_track_is_passed_over(tmp_path):
+    path = recording(tmp_path / "a.mkv", [(0, 1), (500, 1)])
+    media = Media(path)
+    assert media.track == 2 and media.audio(8000, 1).any() and "track 2 was measured, because" in media.warnings[0]
+    assert not Media(path, 1).audio(8000, 1).any()
+    with pytest.raises(ValueError, match="no sound track 3"):
+        Media(path, 3)
+
+
+def test_recordings_stuck_together_keep_one_clock_and_one_size(tmp_path):
+    one = recording(tmp_path / "1.ts", [(500, 1)], [50] * 25).read_bytes()
+    two = recording(tmp_path / "2.ts", [(500, 1)], [200] * 25, size=(96, 48)).read_bytes()
+    (tmp_path / "a.ts").write_bytes(one + two)
+    media = Media(tmp_path / "a.ts")
+    assert len(media.times) == 50 and np.allclose(np.diff(media.times), 40, atol=5)
+    seen = list(media.frames())
+    assert [f.index for f in seen] == list(range(50)) and {f.image.shape for f in seen} == {(48, 64, 3)}
+    assert seen[30].image[24].mean() > 190 and seen[30].image[1].mean() < 5  # the wider picture is fitted in, with bars
+    assert any("from 64x48 to 96x48" in w for w in media.warnings)
+
+
+@pytest.mark.parametrize("name, how", [("a.ts", {}), ("a.mp4", {}), ("a.mp4", {"options": {"x264-params": "intra-refresh=1:keyint=8"}}), ("a.avi", {})])
+def test_reading_from_the_middle_gives_the_same_frames(tmp_path, name, how):
+    path = recording(tmp_path / name, [], [5 * i for i in range(50)], **{"options": {"x264-params": "keyint=10:bframes=3:b-adapt=0"}} | how)
+    media = Media(path)
+    whole = greys(media)
+    assert [i for i, _ in whole] == list(range(50)) and all(abs(g - i / 2) <= 1 for i, g in whole)
+    for start in (media.times[10], media.times[27], media.times[45]):
+        assert greys(media, start - 0.01) == [f for f in whole if media.times[f[0]] >= start - 0.01]
+
+
+def test_a_stream_that_begins_between_key_frames_starts_with_the_first_whole_picture(tmp_path):
+    data = recording(tmp_path / "1.ts", [], [5 * i for i in range(50)], options={"x264-params": "keyint=20:scenecut=0:bframes=0"}).read_bytes()
+    (tmp_path / "a.ts").write_bytes(data[len(data) // 4 // 188 * 188 :])
+    media = Media(tmp_path / "a.ts")
+    assert greys(media)[0] == (0, 10) and len(media.times) == 30
+
+
+def test_uneven_gaps_still_give_a_frame_rate(tmp_path):
+    assert film(tmp_path / "a.mkv", [0, 10, 110]).frame_ms == pytest.approx(55)
+
+
+@pytest.mark.parametrize("matrix, shown", [((1, 0, 0, 1), "ab/cd"), ((-1, 0, 0, 1), "ba/dc"), ((-1, 0, 0, -1), "dc/ba"), ((0, 1, -1, 0), "ca/db"), ((0, -1, 1, 0), "bd/ac"), ((0, 1, 1, 0), "ac/bd")])
+def test_turned_and_mirrored_pictures_stand_upright(matrix, shown):
+    a, b, c, d = matrix
+    frame = SimpleNamespace(side_data={"DISPLAYMATRIX": (np.array([a, b, 0, c, d, 0, 0, 0, 16384], np.int32) << 16).tobytes()})
+    turned, across, down = _turn(frame)
+    picture = np.array([list("ab"), list("cd")])
+    assert "/".join("".join(row) for row in (picture.T if turned else picture)[::down, ::across]) == shown
 
 
 def test_wide_pixels_are_shown_wide(tmp_path):
@@ -145,7 +247,26 @@ def test_hdr_paper_white_is_nearly_white_and_order_is_kept():
     assert 225 <= seen[3] <= 250 and seen[-1] == 255 and (np.diff(seen) >= 0).all()
 
 
-def test_what_is_not_a_video_says_so(tmp_path):
-    (tmp_path / "a.mp4").write_text("hello")
-    with pytest.raises(ValueError, match="not a video"):
-        Media(tmp_path / "a.mp4")
+def test_what_is_not_a_video_says_what_it_is(tmp_path):
+    (tmp_path / "text.mp4").write_text("hello")
+    (tmp_path / "empty.mp4").write_bytes(b"")
+    whole = recording(tmp_path / "a.mp4", []).read_bytes()
+    (tmp_path / "half.mp4").write_bytes(whole[: whole.index(b"moov") - 4])
+    with av.open(str(tmp_path / "song.mkv"), "w") as box:
+        a = box.add_stream("pcm_s16le", 8000, layout="mono")
+        part = av.AudioFrame.from_ndarray(np.zeros((1, 800), np.int16), "s16", "mono")
+        part.sample_rate = 8000
+        box.mux([*a.encode(part), *a.encode(None)])
+    assert cv2.imwrite(str(tmp_path / "photo.png"), np.zeros((48, 64, 3), np.uint8))
+    for name, why in {"text.mp4": "not a video", "empty.mp4": "empty", "half.mp4": "still being written", "song.mkv": "sound but no", "photo.png": "single picture"}.items():
+        with pytest.raises(ValueError, match=why):
+            Media(tmp_path / name)
+
+
+def test_a_file_without_one_whole_picture_is_refused(tmp_path):
+    data = bytearray(recording(tmp_path / "a.mp4", [], options={"x264-params": "keyint=50"}).read_bytes())
+    at = data.index(b"mdat") + 4
+    data[at : data.index(b"moov") - 4] = bytes(data.index(b"moov") - 4 - at)
+    (tmp_path / "b.mp4").write_bytes(data)
+    with pytest.raises(ValueError, match="none of its pictures"):
+        Media(tmp_path / "b.mp4")

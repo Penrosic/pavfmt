@@ -78,7 +78,7 @@ def describe_source(job: Job, folder: Path, stages: list[str]) -> dict:
         "duration": round(media.duration_ms, 1),
         "sound": media.has_audio,
         "measured": stages,
-    }
+    } | ({"track": media.track} if media.track else {})
 
 
 class Pack:
@@ -94,9 +94,9 @@ class Pack:
                 return cls(folder)
         raise SystemExit(f"No pack at {given}. Make one with: pavfmt VIDEO")
 
-    def fits(self, video: Path) -> bool:
+    def fits(self, video: Path, track: int | None = None) -> bool:
         source = self.timeline["source"]
-        return source["tool"] == tool() and source["id"] == fingerprint(video)
+        return source["tool"] == tool() and source["id"] == fingerprint(video) and track in (None, source.get("track", 1))
 
     @cached_property
     def media(self) -> Media:
@@ -105,7 +105,7 @@ class Pack:
         source = self.timeline["source"]
         for path in (self.folder / source["path"], self.folder.resolve().parent / source["file"]):
             if path.is_file():
-                return Media(path)
+                return Media(path, source.get("track"))
         raise SystemExit(f"The video is gone. Put {source['file']} beside the folder {self.folder.name} and try again.")
 
     @property

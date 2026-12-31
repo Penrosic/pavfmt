@@ -1,12 +1,13 @@
 # timeline.json
 
-One clock: milliseconds from the first shown frame. `end` is when the thing is gone, so `end - start` is its length.
+One clock: milliseconds from the first shown frame, or from the first sound where that comes over 0.2 s before it. `end` is when the thing is gone, so `end - start` is its length.
 
 ```
 {"version": 1, "source": {...}, "events": [...], "links": [...], "sync": {...}, "absent": [...], "warnings": [...], "pictures": [...]}
 ```
 
 `source` has the file's name, size, `fps`, `frames`, `duration`, and `measured`: the analysers that ran. What is not in that list was not looked for.
+`source.track` is the sound track that was measured, counted from 1, when the file has several. `pavfmt VIDEO --sound N` measures another.
 `absent` lists what was looked for and not found. `pictures` lists every picture in the pack: `file`, `kind`, `start`, `end`, `tokens`, and `times` of the frames on it.
 `parts` is there for long videos: `[start, end]` of each file in `parts/`. What readers saw is in `findings.jsonl`, one line each: `target`, `start`, `end`, `from`, `text`.
 

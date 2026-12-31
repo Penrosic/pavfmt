@@ -92,3 +92,18 @@ def test_something_sliding_along_upright_stripes_is_not_the_camera(tmp_path):
     for k, frame in enumerate(frames):
         frame[100 + 8 * k : 160 + 8 * k, 200:280] = textured(8)[:60, :80]
     assert np.abs(Scan(save(tmp_path / "a.mp4", frames)).step[:, :2].sum(0)).max() < 12
+
+
+def test_frames_that_cannot_be_read_repeat_a_neighbour_and_are_told(tmp_path):
+    media = save(tmp_path / "a.mp4", [view(textured(1), dx=4 * k) for k in range(30)])
+    whole = media.frames
+    media.frames = lambda *a, **k: (f for f in whole(*a, **k) if f.index not in (0, 1, 20, 21))
+    scan = Scan(media)
+    assert (scan.luma[0] == scan.luma[2]).all() and (scan.luma[21] == scan.luma[19]).all() and scan.luma[0].any()
+    assert "4 of 30 frames cannot be read: 0.00-0.07, 0.67-0.73 s." in media.warnings[-1]
+
+
+def test_a_picture_of_a_few_pixels_is_refused_and_a_small_one_is_not(tmp_path):
+    with pytest.raises(ValueError, match="2x2 pixels are too few"):
+        Scan(save(tmp_path / "a.mp4", [np.full((2, 2), k, np.uint8) for k in range(3)]))
+    assert Scan(save(tmp_path / "b.mp4", [np.full((10, 12), 20 * k, np.uint8) for k in range(3)])).change[1] > 10

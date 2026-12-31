@@ -67,7 +67,9 @@ def look(pack: Pack, given: str, box: list[int] | None = None, every: bool = Fal
             return f"{pack.folder / name} · {cost:,} tokens · {clock(a.ms)}, {clock(b.ms)}, then what changed: red got brighter, blue got darker"
         lines = []
         for i, asked in sorted(picks.items()):
-            f = frames[i]
+            if not (f := frames.get(i)):
+                lines.append(f"The frame at {clock(asked)} cannot be read: the file is damaged there.")
+                continue
             image = enlarge(crop(f.image, box)) if box else f.image
             name = f"look/{clock(f.ms)}{tail}.webp"
             cost = save(full(image), pack.folder / name)
@@ -99,6 +101,8 @@ def stretch(pack: Pack, spans: list[tuple[float, float]], box, every: bool, fps:
     for f in picked(media, {i for r in rows for i in r}):
         part = crop(f.image, box)
         seen[f.index] = Cell(f.ms, shrink(enlarge(part) if box else part, w - 2, h).copy(), *shot_of(pack, f.ms))
+    if not seen:
+        raise SystemExit("No frame of that stretch can be read: the file is damaged there.")
     cells = [seen.get(i) for r in rows for i in r + [-1] * (-len(r) % cols if len(rows) > 1 else 0)]
     kind = "every" if every else f"{fps:g}fps" if fps else "some"
     name = f"look/{clock(spans[0][0])}-{clock(spans[-1][1])}_{kind}{tail}"
@@ -107,7 +111,8 @@ def stretch(pack: Pack, spans: list[tuple[float, float]], box, every: bool, fps:
     lines = []
     for n in range(0, len(cells), per):
         page = cells[n : n + per]
-        shown = [c for c in page if c]
+        if not (shown := [c for c in page if c]):
+            continue
         file = pack.folder / f"{name}{f'_{n // per + 1}' if len(cells) > per else ''}.webp"
         cost = save(sheet(page, w, h, cols), file)
         lines.append(f"{file} · {cost:,} tokens · {len(shown)} frames, {clock(shown[0].ms)} to {clock(shown[-1].ms)}")

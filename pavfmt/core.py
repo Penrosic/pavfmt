@@ -38,8 +38,8 @@ class Event:
 class Job:
     """One video being analysed. Analysers read it, append to `events`, and say what they looked for and did not find."""
 
-    def __init__(self, video: Path, out: Path):
-        self.media = Media(video)
+    def __init__(self, video: Path, out: Path, track: int | None = None):
+        self.media = Media(video, track)
         self.out = out
         self.events: list[Event] = []
         self.absent: list[str] = []
