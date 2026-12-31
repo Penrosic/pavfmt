@@ -508,3 +508,10 @@ def test_what_is_unlike_the_rest_is_pointed_out_and_nothing_else():
     flicker = [event("text", t, t + (900 if t else 120), "text", id=f"text{t}", text=f"line {t}", role="title") for t in range(0, 8000, 1000)]
     text = brief.render(timeline(shots + joins + flicker, 9000), [])
     assert "## Unlike the rest\n0.00 text of 3 frames, “line 0”, the only one · 4.90 dissolve, the only one\n" in text
+
+
+def test_a_dense_screen_says_when_and_where_most_of_it_changes():
+    left = [event("text", 0, 60_000, "text", id=f"l{i}", text=f"menu {i} item", role="ui", box=[5, 20 * i, 60, 11], height=11) for i in range(8)]
+    panel = [event("text", 20_000 + i, 40_000, "text", id=f"p{i}", text=f"detail {i} line", role="ui", box=[110, 20 * i, 60, 11], height=11) for i in range(6)]
+    text = brief.render(timeline([event("shot", 0, 60_000, id="S01", n=1), *left, *panel], 60_000), [])
+    assert "text: the screen changes most at 20.00 on the right, 40.00 on the right · " in text

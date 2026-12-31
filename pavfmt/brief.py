@@ -702,7 +702,8 @@ class Brief:
                 pages[-1].append(b)
             else:
                 pages.append([b])
-        rows = [self.when(page[0], shot) + self.laid_out([(b["box"], b["text"]) for b in page]) for page in pages]
+        rows = [f"the screen changes most at {', '.join(turns)}"] if (turns := self.turns(shot)) else []
+        rows += [self.when(page[0], shot) + self.laid_out([(b["box"], b["text"]) for b in page]) for page in pages]
         return rows + ([f"and {len(blocks) - len(kept)} more, small or brief"] if len(kept) < len(blocks) else [])
 
     text_room = 12_000  # characters for all dense screens together
@@ -726,6 +727,29 @@ class Brief:
             for e in texts:
                 together[i, round(e["end"] / 40)].append(e)
         return [page for page in together.values() if len(page) >= 5]
+
+    def turns(self, shot: dict) -> list[str]:
+        """When a third or more of what stands on a screen comes or goes at once, and on which side if only on one."""
+        texts = [e for e in self.of("text") if "box" in e["data"] and e["data"].get("role") not in ("caption", "scene")]
+        edges = sorted((ms, e["id"], e) for e in texts for ms in (e["start"], e["end"]) if shot["start"] + 200 < ms < shot["end"] - 200)
+        groups: list[list] = []
+        for edge in edges:
+            if groups and edge[0] - groups[-1][0][0] < screens.TOGETHER:
+                groups[-1].append(edge)
+            else:
+                groups.append([edge])
+        found = []
+        for group in groups:
+            first, last = group[0][0], group[-1][0]
+            new, gone = ([e for ms, _, e in group if ms == e[side]] for side in ("start", "end"))
+            much, stay = max(len(new), len(gone)), sum(e["start"] < first and e["end"] > last for e in texts)
+            if much < 4 or much < (much + stay) / 3:
+                continue
+            changed = new if len(new) >= 4 else gone
+            middle = [e["data"]["box"][0] + e["data"]["box"][2] / 2 for e in changed]
+            side = " on the right" if min(middle) > self.source["width"] / 2 else " on the left" if max(middle) < self.source["width"] / 2 else ""
+            found.append((much, median(e["start"] if changed is new else e["end"] for e in changed), side))
+        return [clock(ms) + side for _, ms, side in sorted(sorted(found, reverse=True)[:8], key=lambda f: f[1])]
 
     def spoken(self, e: dict) -> bool:
         """A caption of the voice, whose word times are given anyway."""

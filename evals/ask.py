@@ -10,6 +10,7 @@ SET holds clips/, truth/ and questions/. One fresh reader answers every question
     agent       the video itself, with ffmpeg and ffprobe, and the questions known from the start
     notes       text only: what an agent with ffmpeg wrote about the video before any question was known
     brief       text only: the pack's brief
+    glance      the pack's brief and its sheets of frames, nothing to run
     pack        the pavfmt pack and the pavfmt command
 """
 
@@ -53,6 +54,7 @@ MATERIAL = {
     "agent": "The video is {box}/video.mp4. You may run ffmpeg and ffprobe and open pictures. Write only inside {box}.",
     "notes": "All you get is this account of it, written by someone who studied it:\n\n{how}",
     "brief": "All you get is this account of it, measured by a tool:\n\n{how}",
+    "glance": "You get this account of it, measured by a tool, and frames of it with their times in {box}/01.webp and on. Open all of them in one step.\n\n{how}",
     "pack": "The folder {box} was made from the video by a tool. {how}",
 }
 TOOLS = {
@@ -62,6 +64,7 @@ TOOLS = {
     "agent": ["Read", "Glob", "Write", "Bash(ffmpeg:*)", "Bash(ffprobe:*)", "Bash(ls:*)"],
     "notes": [],
     "brief": [],
+    "glance": ["Read", "Glob"],
     "pack": ["Read", "Glob", "Bash(pavfmt:*)"],
 }
 
@@ -92,8 +95,11 @@ def prepare(how: str, clip: str, data: Path, packs: Path | None, box: Path) -> s
         )
     elif how in ("agent", "notes"):
         shutil.copy(video, box / "video.mp4")
-    elif how == "brief":
-        return MATERIAL[how].format(how=(packs / f"{video.name}.pavfmt" / "brief.md").read_text("utf-8"))
+    elif how in ("brief", "glance"):
+        pack = packs / f"{video.name}.pavfmt"
+        if how == "glance":
+            shutil.copytree(pack / "sheets", box, dirs_exist_ok=True)
+        return MATERIAL[how].format(box=box, how=(pack / "brief.md").read_text("utf-8"))
     else:
         name = f"{video.name}.pavfmt"
         shutil.copytree(packs / name, box / name)
