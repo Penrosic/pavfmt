@@ -178,9 +178,17 @@ def premultiply(image):
     return np.concatenate([rgba[..., :3] * alpha, alpha], 2)
 
 
+def face_for(font, px):
+    try:
+        return ImageFont.truetype(f"{font}.ttf", px)
+    except OSError:
+        family = {"arialbd": "Sans-Bold", "georgiab": "Serif-Bold", "segoeui": "Sans-Regular"}[font]
+        return ImageFont.truetype(f"Liberation{family}.ttf", px)
+
+
 def text_sprite(text, px, colour="white", font="arialbd", outline=None):
     """Sprite trimmed to its ink, height of its capital letters, and how far the ink's middle sits below theirs."""
-    face = ImageFont.truetype(f"{font}.ttf", px)
+    face = face_for(font, px)
     stroke = max(2, px // 14) if outline else 0
     x0, y0, x1, y1 = face.getbbox(text, stroke_width=stroke)
     image = Image.new("RGBA", (x1 - x0 + 4, y1 - y0 + 4))
@@ -192,7 +200,7 @@ def text_sprite(text, px, colour="white", font="arialbd", outline=None):
 
 def letter_edges(text, px, font):
     """How much of the line's width is shown after each letter."""
-    face = ImageFont.truetype(f"{font}.ttf", px)
+    face = face_for(font, px)
     return [face.getlength(text[: i + 1]) / face.getlength(text) for i in range(len(text))]
 
 

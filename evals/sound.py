@@ -3,6 +3,7 @@
 import json
 import re
 import subprocess
+import sys
 from functools import lru_cache
 from hashlib import sha1
 
@@ -46,6 +47,11 @@ def band(x, low=None, high=None, order=2):
 
 def speak(voice, text, cache):
     """Mono speech at 48 kHz and its words as (text, start ms, end ms). `text` may hold SSML tags."""
+    if sys.platform.startswith("linux"):
+        import flite
+
+        return flite.speak(voice, text)
+
     name, language = VOICES[voice]
     ssml = f"<speak version='1.0' xmlns='http://www.w3.org/2001/10/synthesis' xml:lang='{language}'>{text}</speak>"
     cache.mkdir(parents=True, exist_ok=True)

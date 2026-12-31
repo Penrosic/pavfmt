@@ -21,7 +21,10 @@ dependencies = [
 pavfmt = "pavfmt.cli:main"
 
 [dependency-groups]
-dev = ["pytest"]
+dev = [
+    "pytest",
+    "scikit-image>=0.26.0",
+]
 
 [build-system]
 requires = ["uv_build"]

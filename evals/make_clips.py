@@ -6,7 +6,7 @@
 
     uv run evals/make_clips.py --out DIR [--only NAME ...] [--jobs 4] [--text-only]
 
-Writes DIR/clips/NAME.mp4, DIR/truth/NAME.json and DIR/questions/NAME.json. Needs Windows for its offline voices and fonts.
+Writes DIR/clips/NAME.mp4, DIR/truth/NAME.json and DIR/questions/NAME.json. On Debian or Ubuntu install libflite1 and fonts-liberation. Windows uses its own voices and fonts.
 """
 
 import argparse
