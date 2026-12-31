@@ -83,7 +83,8 @@ def fit_ease(ms: np.ndarray, values: np.ndarray, first: float, last: float, begi
         t, l = (x.reshape(count, -1) for x in np.broadcast_arrays(t, l))
         at = np.clip((ms - t[..., None]) / l[..., None], 0, 1) * LAST
         low = np.minimum(at.astype(int), LAST - 1)
-        e = TABLE[rows[..., None], low] * (low + 1 - at) + TABLE[rows[..., None], low + 1] * (at - low)
+        spot = low + rows[..., None] * (LAST + 1)
+        e = TABLE.take(spot) * (low + 1 - at) + TABLE.take(spot + 1) * (at - low)
         gone = e[..., 0].copy()
         e -= (e @ weight)[..., None]
         power = e**2 @ weight
@@ -150,22 +151,23 @@ class Stretch:
         for i, step in enumerate(steps):
             at = _similarity(*step, (self.w - 1) / 2, (self.h - 1) / 2) @ at if i else at
             self.path[i] = at
+        self.back = np.linalg.inv(self.path)
+        self.corners = np.array([[0, 0, 1], [self.w, 0, 1], [0, self.h, 1], [self.w, self.h, 1]], float).T
         keep = ~_rhythm(job.scan.repeat[index], ms)
         keep[[0, -1]] = True
-        self.index, self.ms, self.luma, self.path = index[keep], ms[keep], self.luma[keep], self.path[keep]
-        self.level, self.contrast = self.luma.mean((1, 2)), self.luma.std((1, 2))
+        self.index, self.ms, self.luma, self.path, self.back = index[keep], ms[keep], self.luma[keep], self.path[keep], self.back[keep]
+        self.level, self.contrast = np.array([cv2.meanStdDev(frame) for frame in self.luma])[..., 0, 0].T
         self.frame_ms = float(np.median(np.diff(self.ms))) if len(self.ms) > 1 else job.media.frame_ms
 
     def __len__(self) -> int:
         return len(self.ms)
 
     def carry(self, i: int, j: int) -> np.ndarray:
-        return self.path[j] @ np.linalg.inv(self.path[i])
+        return self.path[j] @ self.back[i]
 
     def moved(self, i: int, j: int) -> float:
         """The furthest the camera carries any corner between two frames, px."""
-        corners = np.array([[0, 0, 1], [self.w, 0, 1], [0, self.h, 1], [self.w, self.h, 1]], float).T
-        return float(np.abs((self.carry(i, j) @ corners - corners)[:2]).max())
+        return float(np.abs((self.carry(i, j) @ self.corners - self.corners)[:2]).max())
 
     def carried(self, image: np.ndarray, i: int, j: int) -> np.ndarray:
         """A picture that belongs to frame i as the camera and the light would show it at frame j."""
@@ -540,8 +542,9 @@ WIDER = ((0, 0.25), (0, -0.25), (0, 0.55), (0, -0.55), (0.2, 0), (-0.2, 0), (0.4
 def _window(pose: np.ndarray, layer: np.ndarray, shape: tuple[int, int]) -> tuple[int, int, int, int]:
     """x0, y0, x1, y1 around the layer at this pose, inside the picture."""
     radius = np.hypot(*layer.shape) / 2 * np.exp(pose[2]) + 6
-    (x0, x1), (y0, y1) = (np.clip([at - radius, at + radius + 1], 0, side).astype(int) for at, side in ((pose[0], shape[1]), (pose[1], shape[0])))
-    return x0, y0, x1, y1
+    x, y, r = float(pose[0]), float(pose[1]), float(radius)
+    inside = lambda at, side: int(min(max(at, 0), side))
+    return inside(x - r, shape[1]), inside(y - r, shape[0]), inside(x + r + 1, shape[1]), inside(y + r + 1, shape[0])
 
 
 def _rate(image, plate, layer, cover, centre, bare, pose) -> tuple[float, np.ndarray]:
