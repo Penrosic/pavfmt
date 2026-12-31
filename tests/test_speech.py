@@ -87,9 +87,9 @@ def test_numbers_as_read(text, read):
 
 
 def test_the_coin_is_said_after_the_million():
-    line = words(("$100", 0, 0.3, 1), ("million,", 0.3, 0.6, 1), ("50", 0.7, 0.9, 1), ("each", 0.9, 1.1, 1))
+    line = words(("$300", 0, 0.3, 1), ("million,", 0.3, 0.6, 1), ("50", 0.7, 0.9, 1), ("each", 0.9, 1.1, 1))
     prosody.read_numbers(line)
-    assert [w.data.get("said") for w in line] == ["a hundred", "million dollars", "fifty", None]
+    assert [w.data.get("said") for w in line] == ["three hundred", "million dollars", "fifty", None]
 
 
 def test_words_without_times_take_them_from_the_guide():
@@ -101,11 +101,11 @@ def test_words_without_times_take_them_from_the_guide():
 
 
 def test_a_doubtful_hindi_word_takes_the_second_reading():
-    heard = SimpleNamespace(tokens=[" डेंगू", " का", "उं", "ट्स", " चार", ",", " file", " है", "।"], logprobs=[0, -0.1, -1.2, 0, -0.7, -3, -2, 0, -0.1])
+    heard = SimpleNamespace(tokens=[" नदी", " के", "ब", "ा", " सम", ",", " file", " है", "।"], logprobs=[0, -0.1, -1.2, 0, -0.7, -3, -2, 0, -0.1])
     first = languages.scored(heard)
-    assert [t for t, _ in first] == ["डेंगू", "काउंट्स", "चार,", "file", "है।"] and [round(p, 2) for _, p in first] == [1, 0.3, 0.5, 0.14, 1]
-    second = [("डेंगू", 0.9), ("का", 0.9), ("उपचार", 0.3), ("फाइल", 0.9), ("हैं", 0.9)]
-    assert [t for t, _ in languages.settled(first, [*second[:3], ("file", 1), *second[4:]])] == ["डेंगू", "का", "उपचार,", "file", "है।"]
+    assert [t for t, _ in first] == ["नदी", "केबा", "सम,", "file", "है।"] and [round(p, 2) for _, p in first] == [1, 0.3, 0.5, 0.14, 1]
+    second = [("नदी", 0.9), ("के", 0.9), ("पास", 0.3), ("फाइल", 0.9), ("हैं", 0.9)]
+    assert [t for t, _ in languages.settled(first, [*second[:3], ("file", 1), *second[4:]])] == ["नदी", "के", "पास,", "file", "है।"]
     assert languages.settled(first, second) == first  # with an English word in it nothing is touched
 
 
@@ -136,12 +136,12 @@ def test_hum_and_octave_slips_are_not_the_voice():
 def test_only_sure_plain_talk_skips_the_language_check():
     heard = lambda text, sure: SimpleNamespace(text=text, logprobs=[sure])
     assert languages.plainly(heard("The new camera is in the box that you gave me.", -0.01)) == "en"
-    assert languages.plainly(heard("这条才发二十一分钟,就被判九成扑街。", -0.05)) == "zh"
+    assert languages.plainly(heard("院子里的猫每天下午都在晒太阳。", -0.05)) == "zh"
     assert languages.plainly(heard("この動画はとても静かです。", -0.05)) == "ja"
-    assert not languages.plainly(heard("ويكيبيديا لا تحصل على التمويل من الإعلانات", -0.01))  # Persian and Urdu look like this too
-    assert not languages.plainly(heard("想降水冷,是不下怕我老上来。", -0.3))
-    assert not languages.plainly(heard("If you have a file document, important mark here.", -0.4))
-    assert not languages.plainly(heard("Agla page memory size hai, yaha virtual machine ke liye", -0.05))
+    assert not languages.plainly(heard("القطة تنام في الحديقة كل يوم بعد الظهر", -0.01))  # Persian and Urdu look like this too
+    assert not languages.plainly(heard("山上下了很大的雪我们回家吧。", -0.3))
+    assert not languages.plainly(heard("If you have the paper then it is the morning here.", -0.4))
+    assert not languages.plainly(heard("Kal subah market band hai, isliye online order karna padega", -0.05))
     assert not languages.plainly(heard("Yes, of course.", -0.01))
 
 
@@ -219,12 +219,12 @@ def test_a_sentence_in_another_language_is_read_on_its_own(monkeypatch):
     sound[8 * RATE :] = 2  # the last four seconds; the whole clip is heard as English and says nothing about them
     chance = np.ones(round(12 * RATE / speech.STEP))
     english = " We need the change that you want and it is time for all of us".split(" ")
-    whole, alone = [f" {w}" for w in english if w], [" Para", " proteger", " el", " Amazonas."]
+    whole, alone = [f" {w}" for w in english if w], [" El", " gato", " duerme", " aquí."]
     reader = reading(monkeypatch, {2: (alone, -0.03)}, {2: ("es", 0.96)})
     first = SimpleNamespace(text=" ".join(w.strip() for w in whole), tokens=whole, timestamps=[i / 2 for i in range(len(whole))], end_timestamps=[(i + 1) / 2 for i in range(len(whole))], logprobs=[-0.01] * len(whole))
     read, reader.recognize = reader.recognize, lambda clip, sample_rate: first if len(clip) == len(sound) else read(clip, sample_rate)
     found, unknown = speech.recognise(sound, [(0, 12)], chance)
-    assert [w.text for w in found if w.language == "es"] == ["Para", "proteger", "el", "Amazonas."] and not unknown
+    assert [w.text for w in found if w.language == "es"] == ["El", "gato", "duerme", "aquí."] and not unknown
     assert found[-1].start > 8 and len(found) == len(whole) + 4
 
 

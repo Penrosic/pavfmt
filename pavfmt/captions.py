@@ -142,7 +142,7 @@ def misheard(shown: list[Unit], heard: list[Unit], agreed: set[int]) -> bool:
 
 
 def sound(text: str) -> str:
-    """Latin letters by how they sound, roughly: EKRE and Acri, Kaja and Kaya are the same."""
+    """Latin letters by how they sound, roughly: Ukre and Ocri, Toja and Toya are the same."""
     plain = "".join(c for c in unicodedata.normalize("NFKD", text) if not unicodedata.combining(c)).replace("ph", "f")
     return re.sub(r"(.)\1+", r"\1", re.sub("[aeiou]+", "a", plain.translate(str.maketrans("cqzyw", "kksjv"))))
 

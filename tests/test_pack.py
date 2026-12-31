@@ -556,7 +556,7 @@ def test_long_work_says_now_and_then_what_it_is_at(tmp_path, monkeypatch, capsys
     with cli.signs_of_life():
         cli.run(SimpleNamespace(events=[], absent=[], warnings=[], scan=None), ("shots",), tmp_path, "mark", [])
     told = [line for line in capsys.readouterr().err.splitlines() if "still at" in line]
-    assert 1 <= len(told) <= 6 and all(line.endswith("still at words on screen") for line in told)  # after 50, 150, 350 ms and so on
+    assert 1 <= len(told) <= 6 and told[-1].endswith("still at words on screen")  # after 50, 150, 350 ms and so on, the first perhaps before the stage has begun
 
 
 def test_unreadable_pictures_are_said_once_and_leave_a_brief(tmp_path, monkeypatch, video):
