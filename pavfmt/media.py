@@ -8,9 +8,9 @@ from pathlib import Path
 from typing import NamedTuple
 
 import av
+import cv2
 import numpy as np
 from av.video.reformatter import ColorTrc, Colorspace, Interpolation
-from scipy import ndimage
 
 HDR = (ColorTrc.SMPTE2084, ColorTrc.ARIB_STD_B67)
 
@@ -178,9 +178,9 @@ def _agree(sound: np.ndarray, rate: int) -> None:
         low, high = max(0, at - rate), min(len(sound), at + long + rate)
         rows = np.lib.stride_tricks.sliding_window_view(np.pad(sound[low:high].T, ((0, 0), (hop, 3 * hop))), 2 * hop, axis=1)[:, ::hop]
         left, right = np.fft.rfft(rows * window)
-        near = (25, 9)  # half a second and 225 Hz
-        both = ndimage.uniform_filter(np.square(np.abs(left)) + np.square(np.abs(right)), near)
-        against = ndimage.uniform_filter((left * right.conj()).real, near) < -0.15 * both  # sounds of their own on each side come to 0 +- 0.05
+        near = {"ksize": (9, 25), "borderType": cv2.BORDER_REFLECT}  # 225 Hz and half a second
+        both = cv2.blur(np.square(np.abs(left)) + np.square(np.abs(right)), **near)
+        against = cv2.blur((left * right.conj()).real, **near) < -0.15 * both  # sounds of their own on each side come to 0 +- 0.05
         against &= both > 1e-5 * both.max()  # codecs fill what nobody hears with noise of any phase
         if against.any():
             parts = (np.fft.irfft((left - right) * against) * window)[: len(rows[0]) // 2 * 2]

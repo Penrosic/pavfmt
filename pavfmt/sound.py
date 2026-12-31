@@ -4,12 +4,12 @@ from __future__ import annotations
 
 from typing import NamedTuple
 
+import cv2
 import numpy as np
-from scipy import ndimage
 
 from . import hearing
 from .core import Event, Job
-from .hearing import RATE, db, levels, runs
+from .hearing import RATE, bridged, db, highest_near, levels, mean_near, rank_near, runs
 
 STEP = 5  # ms between rows of the spectrum effects are found in
 LEFT = 0.03  # share of the voice's power that may stay behind when it is taken out
@@ -91,7 +91,7 @@ def level_fades(level: np.ndarray) -> list[tuple[str, float, float]]:
         if len(loud) < 100 or line[max(0, len(line) - 10) :].max() > line.max() - 20 and len(line) - loud[-1] < 3:
             continue
         end = loud[-1] + 1
-        tops = ndimage.percentile_filter(line[:end], 80, 40, mode="nearest")[:: 5]
+        tops = rank_near(line[:end], 32, 40, "edge", every=5)
         best = (2.7, 0, "")
         for start in range(max(20, len(tops) - 120), len(tops) - 8):
             before = tops[max(0, start - 20) : start]
@@ -190,8 +190,8 @@ def ducks(job: Job, power: np.ndarray) -> list[tuple[float, float, float]]:
     talk = np.zeros(len(power) * STEP // 10 + 1, bool)
     for w in words:
         talk[int(w.start / 10) : int(w.end / 10) + 1] = True
-    talk = ndimage.binary_closing(np.pad(talk, 80), iterations=75)[80:-80]
-    clear = ~ndimage.maximum_filter1d(talk, 81, origin=10)  # a fader moves up to 0.3 s before the first word and 0.5 s after the last
+    talk = bridged(talk, 150)
+    clear = highest_near(talk.astype(np.uint8), 81, before=50) == 0  # a fader moves up to 0.3 s before the first word and 0.5 s after the last
     playing, music = np.zeros(len(talk), bool), job.of("music")
     for m in music:
         playing[int(m.start / 10) : int(m.end / 10) + 1] = True  # a change of tempo is no end
@@ -246,7 +246,7 @@ def beat_time(beats: np.ndarray, number: np.ndarray) -> np.ndarray:
 def beat_bed(power: np.ndarray, beats: np.ndarray, lags: tuple[int, ...]) -> np.ndarray:
     """What the music plays at each moment, taken from the same place in other beats and bars. Sound that comes once is not in it."""
     where = beat_position(beats, np.arange(len(power)) * STEP)
-    wide = ndimage.maximum_filter1d(power, 3, axis=0)  # beats are known to about one row
+    wide = highest_near(power, 3)  # beats are known to about one row
 
     def shifted(lag: int) -> np.ndarray:
         i = np.round(beat_time(beats, where + lag) / STEP).astype(int)
@@ -277,7 +277,7 @@ def quiet_bed(power: np.ndarray, busy: np.ndarray) -> np.ndarray:
 
 def leftover(voice: np.ndarray) -> np.ndarray:
     """What the voice may have left behind after it was taken out: a share of it, a little early and late."""
-    return ndimage.maximum_filter1d(voice, 9, axis=0) * LEFT
+    return highest_near(voice, 9) * LEFT
 
 
 class Heard(NamedTuple):
@@ -301,7 +301,7 @@ def find_effects(job: Job, whole: np.ndarray, heard: Heard, down: np.ndarray | f
     words = job.of("word")
     sound, left, right, voice, centres = heard
     mono = sound.mean(1)
-    power = ndimage.uniform_filter((left + right) / 2, (3, 3), mode="nearest")
+    power = cv2.blur((left + right) / 2, (3, 3), borderType=cv2.BORDER_REPLICATE)
     talk = np.zeros(len(power), bool)
     for w in words:
         talk[max(0, int((w.start - 60) / STEP)) : int((w.end + 80) / STEP)] = True
@@ -372,7 +372,7 @@ def one_each(found: list[dict]) -> list[dict]:
 
 def attacks(group: np.ndarray) -> np.ndarray:
     """dB by which each row of each group stands above the 20 ms before it."""
-    before = np.roll(ndimage.maximum_filter1d(group, 4, axis=1, origin=1, mode="nearest"), 1, 1)
+    before = np.roll(highest_near(np.pad(group, ((0, 0), (3, 0)), "edge"), 4, axis=1, before=3)[:, 3:], 1, 1)
     return np.maximum(np.roll(group, -1, 1), np.roll(group, -2, 1)) - before
 
 
@@ -428,7 +428,7 @@ def measure(mono, left, right, power, bed, over, centres, a: int, b: int, talk) 
     use = use if use.any() else band == band.max()
     low, high = centres[use][0] * 0.85, centres[use][-1] * 1.15
     size = np.sqrt(extra[:, use].sum(1))
-    smooth = ndimage.uniform_filter1d(size, 7 if b - a > 30 else 1, mode="constant")
+    smooth = mean_near(size, 7 if b - a > 30 else 1, cv2.BORDER_CONSTANT)
     p = int(smooth.argmax())
     on = smooth > 0.1 * smooth[p]
     s = p - int(np.argmin(on[: p + 1][::-1])) + 1 if not on[: p + 1].all() else 0
@@ -436,7 +436,7 @@ def measure(mono, left, right, power, bed, over, centres, a: int, b: int, talk) 
     start, peak, end = ((a + i) * STEP for i in (s, p, e))
     # The attack, from the samples in the band where the sound lives.
     base = max(0, a * STEP - 100)
-    fine = ndimage.uniform_filter1d(band_level(mono[base * 48 : (b * STEP + 100) * 48], low, high), 3)
+    fine = mean_near(band_level(mono[base * 48 : (b * STEP + 100) * 48], low, high), 3)
     rest = float(np.median(fine[:80]))
     line = 20 * np.log10(fine + rest + 1e-6)
     rise = line[10:] - line[:-10]
@@ -444,7 +444,7 @@ def measure(mono, left, right, power, bed, over, centres, a: int, b: int, talk) 
     near = max(c0, c1 - 80)
     steep = float(rise[near:c1].max()) if len(rise[near:c1]) else 0.0
     calm = max(8, int(1000 / max(low, 40)))  # one wave of the lowest tone, or its swing looks like bursts
-    bursts, armed, tops = 0, True, ndimage.uniform_filter1d(fine, calm)[c0 : int(end - base) + 1]
+    bursts, armed, tops = 0, True, mean_near(fine, calm)[c0 : int(end - base) + 1]
     for y in tops / max(tops.max(initial=0), 1e-9):
         if armed and y > 0.4:
             bursts, armed = bursts + 1, False

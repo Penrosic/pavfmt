@@ -5,7 +5,9 @@ from __future__ import annotations
 import json
 from concurrent.futures import ThreadPoolExecutor
 from functools import cache
+from itertools import pairwise
 
+import cv2
 import numpy as np
 
 from . import models
@@ -21,6 +23,15 @@ def runs(mask: np.ndarray) -> list[tuple[int, int]]:
     return list(zip(np.flatnonzero(edge == 1).tolist(), np.flatnonzero(edge == -1).tolist()))
 
 
+def bridged(mask: np.ndarray, gap: int) -> np.ndarray:
+    """`mask` with every break of up to `gap` steps between two true stretches filled."""
+    out = mask.copy()
+    for (_, a), (b, _) in pairwise(runs(mask)):
+        if b - a <= gap:
+            out[a:b] = True
+    return out
+
+
 def db(power: np.ndarray | float) -> np.ndarray:
     return 10 * np.log10(np.maximum(power, 1e-12))
 
@@ -30,6 +41,27 @@ def levels(sound: np.ndarray, ms: int = 10) -> np.ndarray:
     step = RATE * ms // 1000
     count = len(sound) // step
     return db(np.square(sound[: count * step], dtype=np.float64).reshape(count, -1).mean(1))
+
+
+# ---- the neighbours of every value, with cv2 because importing scipy.ndimage costs seconds on every run
+
+
+def highest_near(rows: np.ndarray, count: int, axis: int = 0, before: int | None = None) -> np.ndarray:
+    """The highest of the `count` values around each one, `before` of them ahead of it (half). The ends are mirrored."""
+    at = count // 2 if before is None else before
+    reach, at = (np.ones((1, count), np.uint8), (at, 0)) if axis else (np.ones((count, 1), np.uint8), (0, at))
+    return cv2.dilate(rows.reshape(len(rows), -1), reach, anchor=at, borderType=cv2.BORDER_REFLECT).reshape(rows.shape)
+
+
+def mean_near(rows: np.ndarray, count: int, border: int = cv2.BORDER_REFLECT) -> np.ndarray:
+    """The mean of the `count` values around each one, down the rows."""
+    return cv2.blur(rows.reshape(len(rows), -1), (1, count), borderType=border).reshape(rows.shape)
+
+
+def rank_near(line: np.ndarray, rank: int, count: int, mode: str = "symmetric", every: int = 1) -> np.ndarray:
+    """For every step, or one in `every`: the value at place `rank` when the `count` around it are put in order."""
+    around = np.lib.stride_tricks.sliding_window_view(np.pad(line, (count // 2, (count - 1) // 2), mode), count)[::every]
+    return np.partition(around, rank, axis=1)[:, rank]
 
 
 # ---- filters, written out because importing scipy.signal costs seconds on every run

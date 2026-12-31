@@ -6,7 +6,6 @@ import itertools
 from pathlib import Path
 
 import numpy as np
-from scipy import ndimage, special
 
 from . import hearing, models
 from .core import Event, Job
@@ -35,8 +34,10 @@ def music_spans(mono16: np.ndarray) -> tuple[list[tuple[float, float]], np.ndarr
     scores = hearing.name_sounds([np.pad(c, (0, size - len(c))) for c in clips])
     score = scores[:, hearing.names().index("Music")]
     second = np.array([np.max(score[(starts <= t) & (t < starts + 3)], initial=0) for t in np.arange(0, total, 0.5)])
-    likely = ndimage.binary_propagation(second > 0.3, mask=second > 0.12)  # a voice on top lowers the score
-    likely = ndimage.binary_closing(np.pad(likely, 6), iterations=5)[6:-6]
+    likely = second > 0.12  # a voice on top lowers the score
+    for a, b in hearing.runs(likely):
+        likely[a:b] = second[a:b].max() > 0.3
+    likely = hearing.bridged(likely, 10)
     spans = [(a / 2, min(b / 2, total)) for a, b in hearing.runs(likely) if b - a >= 6]
     clear = score > 0.3
     return spans, scores[clear].mean(0) if clear.any() else scores.mean(0)
@@ -52,7 +53,7 @@ def trim(span: tuple[float, float], sound: np.ndarray) -> tuple[float, float]:
 def is_music(part: np.ndarray, beats: list[float]) -> bool:
     """A few booms also score as music and draw beats from the model. Music sounds without a break, or strikes on most of its beats."""
     level = hearing.levels(part[:, None])
-    held = np.mean(ndimage.maximum_filter1d(level, 5) > np.percentile(level, 95) - 35) > 0.95
+    held = np.mean(hearing.highest_near(level, 5) > np.percentile(level, 95) - 35) > 0.95
     if not beats:
         return held and len(part) >= 8 * hearing.RATE
     rise = np.maximum(level[3:] - level[:-3], 0)
@@ -165,11 +166,11 @@ def find_meter(up: np.ndarray, number: np.ndarray) -> tuple[int, int, float]:
 def track_beats(mono: np.ndarray, spans: list[tuple[float, float]]) -> list[dict]:
     """Parts of steady tempo: `tempo`, `beats` as (seconds, first of bar, bar, confidence), `unsure` when it may be half or double."""
     logits = beat_logits(mono)
-    sure = special.expit(logits)
+    sure = 1 / (1 + np.exp(-logits))
     parts, bar = [], 0
     for low, high in spans:
         a, b = int(low * FPS), int(high * FPS)
-        near = ndimage.maximum_filter1d(sure, 3, axis=1)  # a beat may fall between two steps
+        near = hearing.highest_near(sure, 3, axis=1)  # a beat may fall between two steps
         steps = follow_beats(near[0, a:b]) + a
         seen = near[0, steps] > 0.3
         if seen.sum() < 6 or seen.mean() < 0.4:
@@ -212,7 +213,7 @@ def chroma(mono: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
     frames = np.lib.stride_tricks.sliding_window_view(np.pad(low, 2048), 4096)[::1200]
     size = np.abs(np.fft.rfft(frames * np.hanning(4096)))
     f = np.fft.rfftfreq(4096, 4 / hearing.RATE)
-    size = np.sqrt(np.where(size == ndimage.maximum_filter1d(size, 3, axis=1), size, 0))
+    size = np.sqrt(np.where(size == hearing.highest_near(size, 3, axis=1), size, 0))
     note = np.round(12 * np.log2(np.maximum(f, 1) / 440)).astype(int) % 12
 
     def fold(a: float, b: float) -> np.ndarray:
@@ -229,7 +230,7 @@ def first_note(mono: np.ndarray) -> int | None:
     frames = np.lib.stride_tricks.sliding_window_view(np.pad(low, (0, 4096)), 4096)[: len(low) : 1200]
     size = np.median(np.abs(np.fft.rfft(frames * np.hanning(4096), 16384)), 0)  # the median drops drums
     f = np.fft.rfftfreq(16384, 4 / hearing.RATE)
-    tall = np.flatnonzero((f > 62) & (f < 500) & (size == ndimage.maximum_filter1d(size, 15)))
+    tall = np.flatnonzero((f > 62) & (f < 500) & (size == hearing.highest_near(size, 15)))
     tall = tall[size[tall] > 0.3 * size[tall].max()]
     return round(12 * np.log2(f[tall[0]] / 440) + 9) % 12
 
