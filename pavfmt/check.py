@@ -5,6 +5,7 @@ from __future__ import annotations
 from bisect import bisect_left, bisect_right
 from itertools import groupby
 
+import cv2
 import numpy as np
 
 from .brief import UNSURE, clock, many, shots_of, span
@@ -35,6 +36,13 @@ def doubled(ms: np.ndarray, change: np.ndarray, shots: list[dict]) -> list[list]
     return found
 
 
+def changed(one: np.ndarray, two: np.ndarray) -> float:
+    """Share of the picture that is another one, 0 to 1. In cuts most of it is, in cartoons, glares and passing things less than half. 0 when it is too dark to tell."""
+    one, two = (cv2.resize(image, (96, 96), interpolation=cv2.INTER_AREA).astype(np.int16).reshape(12, 8, 12, 8, 3) for image in (one, two))
+    light = np.maximum(one.mean((1, 3, 4)), two.mean((1, 3, 4))) > 16
+    return float((np.abs(one - two).mean((1, 3, 4)) > 12)[light].mean()) if light.mean() > 0.5 else 0.0
+
+
 class Check:
     def __init__(self, pack: Pack):
         self.pack, self.timeline, self.source = pack, pack.timeline, pack.timeline["source"]
@@ -53,18 +61,31 @@ class Check:
 
     # Picture
 
-    def strays(self) -> None:
-        """A frame or two of something else: left over from a cut, or slipped in."""
-        for before, s, after in zip([None, *self.shots], self.shots, [*self.shots[1:], None]):
-            frames = round((s["end"] - s["start"]) / self.tick)
-            if frames > 2:
+    def strays(self) -> bool:
+        """A frame or two of something else, or a few black ones: left over from a cut, or slipped in."""
+        found = []
+        for k, s in enumerate(self.shots):
+            frames, dark = round((s["end"] - s["start"]) / self.tick), s["data"].get("brightness", 100) < 2
+            if frames > (5 if dark else 2) or len(self.shots) == 1:
                 continue
-            same = before and after and before["data"].get("setup") == after["data"].get("setup") is not None
-            where = f"in the middle of {before['id']}" if same else f"between {before['id']} and {after['id']}" if before and after else "at the start" if after else "at the end"
-            self.tell(s["start"], f"{s['id']} is only {many(frames, 'frame')} long, {where}: a leftover? Look at it, and take it out if it is.")
-        for s in self.shots:
-            if s["data"].get("brightness", 100) < 2 and "text" not in s["data"] and s["end"] - s["start"] < 1500 and not self.near(s["start"], self.tick, "transition"):
-                self.tell(s["start"], f"Black for {(s['end'] - s['start']) / 1000:.2f} s ({s['id']}). Is that meant?")
+            try:
+                film = self.pack.media
+            except SystemExit:
+                return False
+            first = int(np.abs(film.times - s["start"]).argmin())
+            edges = [(i, i + 1) for i in (first - 1, first + frames - 1) if 0 <= i < len(film.times) - 1]
+            pick = {i for edge in edges for i in edge}
+            seen = {f.index: f.image for f in film.frames(film.times[min(pick)] - 1, film.times[max(pick)] + 1, width=320, pick=pick)}
+            if all(changed(seen[a], seen[b]) > 0.65 for a, b in edges):
+                before, after = (self.shots[n]["id"] if 0 <= n < len(self.shots) else None for n in (k - 1, k + 1))
+                where = f"between {before} and {after}" if before and after else "at the start" if after else "at the end"
+                found.append((s, f"{many(frames, 'black frame')} {where}" if dark else f"{s['id']} is only {many(frames, 'frame')} long, {where}"))
+        if len(found) > 4:
+            self.tell(found[0][0]["start"], f"{len(found)} shots are only a frame or two long: {', '.join(clock(s['start']) for s, _ in found[:8])}. Right if they are meant to flash by.")
+        else:
+            for s, text in found:
+                self.tell(s["start"], f"{text}: a leftover? Look at it, and take it out if it is.")
+        return True
 
     def stutter(self) -> bool:
         """Frames shown twice, which were found while the pack was made. Older packs do not say."""
@@ -87,17 +108,18 @@ class Check:
         for e in texts:
             d, long = e["data"], (e["end"] - e["start"]) / 1000
             crowd = bisect_left(starts, e["end"]) - bisect_right(ends, e["start"])  # shown at the same time, this one too
-            if e["conf"] < UNSURE or d.get("role") not in ("title", "caption") or "box" not in d or crowd > 5:  # a page or a program is not there to be read
+            if e["conf"] < UNSURE or d.get("role") not in ("title", "caption") or "box" not in d or crowd > 3:  # a page, a list or a program is not there to be read
                 continue
             x, y, wide, high = d["box"]
-            sides = [side for side, off in (("left", x < 0.004 * w), ("right", x + wide > 0.996 * w), ("top", y < 0.002 * h), ("bottom", y + high > 0.998 * h)) if off]
-            if sides and d.get("enter") != "slide":
+            sides = [side for side, off in (("left", x < 0.004 * w), ("right", x + wide > 0.996 * w)) if off]
+            if sides and d.get("enter") != "slide" and high > 0.035 * h:  # smaller print is part of a map or a page
                 self.tell(e["start"], f"Text “{d['text']}” ({span(e)}) touches the {' and '.join(sides)} edge: is part of it cut off?")
             words = len(tokens(d["text"]))
             if d["role"] == "title" and 2 < words < 13 and long < words / READ / 2:
                 self.tell(e["start"], f"Text “{d['text']}” stays {long:.2f} s: too short to read, {many(words, 'word')} need about {max(0.5, words / READ):.1f} s.")
-        gap = ((self.timeline.get("sync") or {}).get("captions") or {}).get("median_offset", 0)
-        if abs(gap) > 250:
+        captions = (self.timeline.get("sync") or {}).get("captions") or {"median_offset": 0}
+        gap = captions["median_offset"]
+        if abs(gap) > 250 and captions["words"] >= 8 and captions["spread"] < abs(gap) + 150:  # all of them by about the same
             self.tell(0, f"The captions come {abs(gap)} ms {'before' if gap > 0 else 'after'} the voice: move all of them.")
 
     # Sound
@@ -119,7 +141,7 @@ class Check:
         self.jumps(level)
         for e in self.of("loudness"):
             if e["data"].get("peak", -9) > 0.5:
-                self.tell(0, f"The sound clips: its peak is {e['data']['peak']:+.1f} dBTP. Turn it down until the peak is under -1.")
+                self.tell(0, f"The sound peaks at {e['data']['peak']:+.1f} dBTP, which can crackle on some players. Turn it down until the peak is under -1.")
         words = [w for w in self.of("word") if not w["data"].get("doubt")]
         if words and words[-1]["end"] > self.length - 40 and level[-3:].max() > level.max() - 30:
             self.tell(words[-1]["start"], f"The last word, “{words[-1]['data']['text']}”, runs into the end: is it cut off?")
@@ -149,13 +171,14 @@ class Check:
                 continue
             j = max(range(max(wide, k - 3), min(len(level) - wide, k + 3) + 1), key=lambda j: abs(level[j : j + 2].mean() - level[j - 2 : j].mean()))
             jump, step = floor(j), abs(level[j : j + 2].mean() - level[j - 2 : j].mean())
-            if jump > max(12, usual) and step > 10 and not self.near(e["start"], 60, "word"):
+            steady = max(np.ptp(np.percentile(side, (10, 90))) for side in (level[j - wide : j], level[j : j + wide]))  # a background is, an event in a film is not
+            if jump > max(12, usual) and step > 10 and steady < 10 and not self.near(e["start"], 60, "word"):
                 self.tell(e["start"], f"The background sound jumps by {jump:.0f} dB at the cut at {clock(e['start'])}. Blend the two over 2 or 3 frames.")
 
     def run(self) -> str:
-        self.strays()
         self.texts()
-        done, blind = ["stray and black frames", "texts at the edge or too short"], []
+        done, blind = ["texts at the edge or too short"], []
+        (done if self.strays() else blind).append("stray and black frames")
         (done if self.stutter() else blind).append("doubled frames")
         if self.source["sound"]:
             try:

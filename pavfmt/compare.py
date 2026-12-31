@@ -7,6 +7,7 @@ moves everything after it, and that is one fault, not twenty. The rest is then c
 from __future__ import annotations
 
 from bisect import bisect_left, bisect_right
+from collections.abc import Callable
 from collections import defaultdict
 from dataclasses import dataclass, replace
 from difflib import SequenceMatcher
@@ -42,9 +43,11 @@ class Side:
         self.links = brief.links
         self.fit(1, 1, 1)
 
-    def fit(self, time: float, x: float, y: float) -> None:
+    def fit(self, time: float, x: float, y: float, sound: float = 1) -> None:
+        """`sound` is a pace of its own for everything that is heard."""
+
         def moved(e: dict) -> dict:
-            d = dict(e["data"])
+            d, time = dict(e["data"]), self.time * (1 if e["track"] in ("picture", "text") else sound)
             d |= {k: d[k] * time for k in ("onset", "peak") if k in d and e["kind"] != "loudness"}
             d |= {k: [v * s for v, s in zip(d[k], (x, y, x, y))] for k in ("box", "box_from", "box_to") if k in d}
             d |= {"height": d["height"] * y} if "height" in d else {}
@@ -52,11 +55,12 @@ class Side:
             d |= {"amount": d["amount"] * x} if d.get("move", "").startswith(("pan", "tilt", "shake")) and "amount" in d else {}
             return e | {"start": e["start"] * time, "end": e["end"] * time, "data": d}
 
+        self.time, self.scale, self.sound = time, (x, y), sound
         self.events = [moved(e) for e in self.timeline["events"]]
         self.by_id = {e["id"]: e for e in self.events}
         self.shots = shots_of({"events": self.events, "source": self.source | {"duration": self.source["duration"] * time}})
         self.starts = [s["start"] for s in self.shots]
-        self.time, self.length = time, self.source["duration"] * time
+        self.length = self.source["duration"] * time
         self.joins = {round(e["start"]): e for e in self.of("cut", "transition") if e["data"].get("type") != "fade_out"}
 
     def of(self, *kinds: str) -> list[dict]:
@@ -113,11 +117,18 @@ class Fault:
     where: tuple = ()  # moments of the original, a box and a letter height: frames that look the same there acquit
     heard: tuple = ()  # stretches of the original, start and end: sound that is the same there acquits
     because: tuple = ()  # faults that would explain this one
+    again: Callable | None = None  # looks at the two frames itself, puts the numbers right and says whether it is a fault
 
 
 @lru_cache(100_000)
 def plain(text: str) -> str:
     return " ".join(tokens(text))
+
+
+def short(e: dict) -> str:
+    """What a movement is, as the beginning of a sentence."""
+    text = tell(e).split(", ")[0]
+    return text[0].upper() + text[1:]
 
 
 def seconds(ms: float) -> str:
@@ -139,7 +150,13 @@ def middle(b: list[float]) -> np.ndarray:
     return np.array([b[0] + b[2] / 2, b[1] + b[3] / 2])
 
 
-def drift(start: float, long: float, now: float, held: float) -> float:
+def around(one: list[float], two: list[float]) -> list[float]:
+    """The box that holds both."""
+    x, y = min(one[0], two[0]), min(one[1], two[1])
+    return [x, y, max(one[0] + one[2], two[0] + two[2]) - x, max(one[1] + one[3], two[1] + two[3]) - y]
+
+
+def displaced(start: float, long: float, now: float, held: float) -> float:
     """How far a box moved along one side. Its edges are measured roughly, so both edges and the middle must agree."""
     gaps = now - start, now + held - start - long, now + held / 2 - start - long / 2
     return min(gaps, key=abs) if len(set(np.sign(gaps))) == 1 else 0.0
@@ -237,9 +254,10 @@ class Check:
 
     @cached_property
     def alike(self) -> np.ndarray:
-        """How much the pictures of every two shots are alike, 0 to 1."""
+        """How much the pictures of every two shots are alike, 0 to 1. Without pictures their main colours have to do, which never make them the same."""
         if not self.pictures:
-            return np.zeros((len(self.a.shots), len(self.b.shots)))
+            one, two = (np.array([lab((s["data"].get("colours") or ["#808080"])[0]) for s in side.shots]) for side in (self.a, self.b))
+            return 0.45 * np.clip(1 - np.linalg.norm(one[:, None] - two, axis=2) / 40, 0, 1)
         size = [BLOCK * max(1, round(12 * side / STILL)) for side in self.a.stills.shape[2:0:-1]]
         one, two = (np.stack([cv2.resize(image, size, interpolation=cv2.INTER_AREA) for image in side.stills]) for side in (self.a, self.b))
         grey = [np.stack([cv2.cvtColor(image, cv2.COLOR_BGR2GRAY) for image in images]) for images in (one, two)]
@@ -250,7 +268,7 @@ class Check:
     def pair(self) -> None:
         a, b = self.a, self.b
         said = np.array([[len(x & y) / len(x | y) if x | y else 0 for y in b.tokens] for x in a.tokens])
-        same = np.maximum(self.alike, 0.8 * said)
+        same = np.maximum(self.alike, 0.8 * said) if self.pictures else np.minimum(1, self.alike + 0.55 * said)
         one, two = (np.log([max(s.lasts(k), 1) for k in range(len(s.shots))]) for s in (a, b))
         row = align(0.8 * (1 - same) + 0.2 * np.minimum(1, np.abs(one[:, None] - two)))
         # a shot that got a stranger for a partner may have its own somewhere else
@@ -479,9 +497,9 @@ class Check:
         return e["track"] == "picture" or e["track"] == "text" and whole and not self.replaced
 
     def mark(self, fault: Fault | None, *events: dict) -> None:
-        """What else is off at this time and place comes from this fault."""
+        """What else is off at this time and place comes from this fault. A text moves for a while before it can be read."""
         for e in events if fault else ():
-            self.told.append((e["start"] - 300, e["end"] + 100, e["data"].get("box_to") or e["data"].get("box") or [0, 0, 1e6, 1e6], fault))
+            self.told.append((e["start"] - 700, e["end"] + 100, e["data"].get("box_to") or e["data"].get("box") or [0, 0, 1e6, 1e6], fault))
 
     def causes(self, *events: dict) -> tuple:
         places = [(e["start"], e["data"].get("box_to") or e["data"].get("box")) for e in events]
@@ -517,17 +535,15 @@ class Check:
     def where(e: dict, *moments: float) -> tuple:
         """The frames that show whether something is there: early, in the middle and late, or at the moments given."""
         d = e["data"]
-        place = d.get("box")
-        if "box_from" in d and "box_to" in d:
-            (x, y, w, h), (p, q, r, s) = d["box_from"], d["box_to"]
-            place = [min(x, p), min(y, q), max(x + w, p + r) - min(x, p), max(y + h, q + s) - min(y, q)]
+        place = around(d["box_from"], d["box_to"]) if "box_from" in d and "box_to" in d else d.get("box")
         return moments or tuple(e["start"] + share * (e["end"] - e["start"]) for share in (0.15, 0.5, 0.85)), place, d.get("height")
 
     def text(self, x: dict, y: dict) -> None:
         d, e, thing = x["data"], y["data"], ("texts", x["id"])
         at, conf, name = y["start"], min(x["conf"], y["conf"]), f"Text “{e['text']}”"
         named = f"{name} ({clock(at)})"
-        middle = self.where(x, (x["start"] + x["end"]) / 2)
+        both = {"box": around(d["box"], e["box"])} if "box" in d and "box" in e else {}  # one of the two packs may have it in the wrong place
+        middle = self.where(x | {"data": d | both}, (x["start"] + x["end"]) / 2)
         one, two = (plain(v["text"]).replace(" ", "") for v in (d, e))
         self.judge(thing, one != two, 0.25, 3, "wording", at, f"{named} should read “{d['text']}”.", conf, where=middle)
         limit = x["err"] + y["err"] + self.frame / 10
@@ -539,11 +555,12 @@ class Check:
             self.judge(thing, first, limit, 5, "text start", at, f"{name} comes {when(first)}: start it at {clock(x['start'])}, not {clock(at)}.", conf, where=between(x["start"], first))
             self.judge(thing, last, limit, 5, "text end", y["end"], f"{name} leaves {when(last)}: end it at {clock(x['end'])}, not {clock(y['end'])}.", conf, where=between(x["end"], last))
         if self.same_shape and "box" in d and "box" in e and one == two:
-            right, down = (drift(d["box"][k], d["box"][k + 2], e["box"][k], e["box"][k + 2]) for k in (0, 1))
-            move = [f"{abs(down):.0f} px {'up' if down > 0 else 'down'}"] if abs(down) > 0.006 * self.short else []
-            move += [f"{abs(right):.0f} px {'left' if right > 0 else 'right'}"] if abs(right) > 0.006 * self.short else []
-            text = f"{named} is in the wrong place: move it {' and '.join(move)}, to {box(d['box'])}."
-            self.mark(self.judge(thing, max(right, down, key=abs), 0.012 * self.short, 6, "text place", at, text, conf, where=middle), x, y)
+            right, down = (displaced(d["box"][k], d["box"][k + 2], e["box"][k], e["box"][k + 2]) for k in (0, 1))
+            whole = middle[0], None, max(d.get("height", 0) / 2, 2 * BLOCK)  # the frame, not the box: a box can be wrong in either pack
+            found = self.judge(thing, max(right, down, key=abs), 0.012 * self.short, 6, "text place", at, "", conf, where=whole)
+            if found:
+                self.mark(found, x, y)
+                self.relocate(found, named, e["box"], right, down)
             grow = min(d["box"][2] / max(1, e["box"][2]), d.get("height", 1) / max(1, e.get("height", 1)), key=lambda r: abs(r - 1))  # both have to say so
             text = f"{named} is too {'small' if grow > 1 else 'large'}: scale it x{grow:.2f}, letters {d.get('height', 0):.0f} px high."
             self.judge(thing, grow - 1, 0.06, 6, "text size", at, text, conf, amount=grow, where=middle)
@@ -553,6 +570,25 @@ class Check:
         for side, word, moment, way in (("enter", "comes", x["start"], 1), ("exit", "leaves", x["end"], -1)):
             if d.get(side) and e.get(side):
                 self.judge(thing, d[side] != e[side], 0.5, 6, f"text {side}", at, f"{named} {word} by {e[side]}: make it {d[side]}.", conf, where=self.where(x, moment + 70 * way, moment + 200 * way))
+
+    def relocate(self, fault: Fault, name: str, now: list[float], right: float, down: float, *frames: np.ndarray) -> bool:
+        """Say how far a text has to go. In the frames of both it is found again to the pixel. False when it does not have to go at all."""
+        if frames:
+            one, two = frames
+            size = one.shape[1] / self.a.source["width"]
+            x, y, w, h = (max(0, round(v * size)) for v in now)
+            part = two[y : y + h, x : x + w]
+            if part.size and part.shape[0] <= one.shape[0] and part.std() > 5:
+                _, sure, _, (left, top) = cv2.minMaxLoc(cv2.matchTemplate(one, part, cv2.TM_CCOEFF_NORMED))
+                if sure > 0.7:
+                    right, down = (x - left) / size, (y - top) / size
+        far = 0.006 * self.short
+        move = [f"{abs(down):.0f} px {'up' if down > 0 else 'down'}"] if abs(down) > far else []
+        move += [f"{abs(right):.0f} px {'left' if right > 0 else 'right'}"] if abs(right) > far else []
+        fault.amount, fault.size = down + right, max(abs(right), abs(down)) / (2 * far)
+        fault.text = f"{name} is in the wrong place: move it {' and '.join(move)}, to {box([now[0] - right, now[1] - down, *now[2:]])}."
+        fault.again = lambda *frames: self.relocate(fault, name, now, right, down, *frames)
+        return bool(move) and fault.size > 1
 
     def movements(self) -> None:
         for kinds in (("camera",), ("move",), ("appear", "vanish", "change"), ("flash", "freeze", "speed")):
@@ -579,22 +615,27 @@ class Check:
         apart = np.abs(middle(one) - middle(two)).max() / self.short if one and two and self.same_shape else 0
         return gap / max(800, 2 * (x["end"] - x["start"])) + 2 * apart
 
+    def veil(self, side: Side, e: dict) -> float:
+        """How long a transition hides where this movement begins."""
+        join = side.join(side.shot_at(e["start"]))
+        return join["end"] - join["start"] if e["start"] <= join["end"] + self.frame else 0
+
     def movement(self, x: dict, y: dict) -> None:
         d, e, thing = x["data"], y["data"], ("movements", x["id"])
-        name, at = f"{tell(y).split(', ')[0]} ({span(y)})", y["start"]
+        name, at = f"{short(y)} ({span(y)})", y["start"]
         more = {"conf": min(x["conf"], y["conf"]), "where": self.where(x), "because": self.causes(x, y)}
-        limit = x["err"] + y["err"] + self.frame
+        limit = x["err"] + y["err"] + self.frame + max(self.veil(self.a, x), self.veil(self.b, y))
         long, held = x["end"] - x["start"], y["end"] - y["start"]
         first, last = self.late(x["start"], y["start"]), self.late(x["end"], y["end"])
         found = self.judge(thing, held - long, max(limit, 0.15 * long), 5, f"{x['kind']} length", at, f"{name} takes {seconds(held)}: make it {seconds(long)}, {span(x)}.", **more)
         found = found or self.judge(thing, min(first, last, key=abs), limit, 5, f"{x['kind']} time", at, f"{name} is {when(first)}: start it at {clock(x['start'])}.", **more)
         if "amount" in d and "amount" in e and d["move"] != "shake":
             one, two = (abs(v["amount"] - 1) if "zoom" in v["move"] else v["amount"] for v in (d, e))
-            text = f"{name} goes {'too far' if two > one else 'not far enough'}: {tell(x).split(', ')[0]} is right."
+            text = f"{name}, which is too {'much' if two > one else 'little'}. It should be: {tell(x).split(', ')[0]}."
             self.judge(thing, two - one, 0.12 * one + (0.01 if "zoom" in d["move"] else 5), 5, "camera amount", at, text, **more)
         if "box_from" in d and "box_from" in e and self.same_shape:
             one, two = (middle(v["box_to"]) - middle(v["box_from"]) for v in (d, e))
-            text = f"{name} takes another way: {box(d['box_from'])} → {box(d['box_to'])} is right."
+            text = f"{name} takes another way. It should be: {box(d['box_from'])} → {box(d['box_to'])}."
             found = self.judge(thing, float(np.linalg.norm(two - one)), 0.05 * self.short + 0.1 * float(np.linalg.norm(one)), 5, "way", at, text, **more) or found
         if d.get("curve") and e.get("curve"):
             text = f"{name} moves with {ease(e['ease'])}: make it {ease(d['ease'])} ({d['ease']})."
@@ -612,6 +653,7 @@ class Check:
 
     def sound(self) -> None:
         """Voice, music and effects each keep one clock. If all of them are off by the same time, that is one fault."""
+        self.drift()
         words, differ = self.words()
         for one, two in differ:
             one, two = [x for x in one if not self.lost(x)], [y for y in two if not self.foreign(y)]
@@ -623,7 +665,7 @@ class Check:
             for e in one or two:
                 self.things["words"].add(e["id"] if one else f"added {e['id']}")
             self.judge(("words", (one or two)[0]["id"]), 1 + len(one) + len(two), 1, 3, "words", at, text, min(e["conf"] for e in one + two), heard=self.hear(*(one or [self.back(e) for e in two])))
-        effects, gone, added = match(self.a.of("effect"), self.b.of("effect"), self.unheard, self.reach)
+        effects, gone, added = self.same_effects()
         self.partner |= {x["id"]: y for x, y in effects}
         groups = {
             "voice": [(x["start"], y["start"], x["err"] + y["err"]) for x, y in words],
@@ -649,16 +691,49 @@ class Check:
         self.effects(effects, gone, added, off.get("effects", 0))
         self.music()
 
+    def drift(self) -> None:
+        """Sound that runs a little faster or slower than the picture. It takes minutes to be noticed, and is one fault, not one for each word."""
+        row = [(x["start"], y["start"]) for x, y in self.words()[0]]
+        row += [(self.point(x), self.point(y)) for x, y in self.same_effects()[0]]
+        x, y = np.array(sorted(row)[:: len(row) // 400 + 1] or [(0, 0)]).T
+        late = y - x - [self.shift.get(self.a.shot_at(ms), 0) for ms in x]
+        far = np.abs(x[:, None] - x) > 60_000
+        if len(x) < 8 or x[-1] - x[0] < 120_000 or not far.any():
+            return
+        rate = float(np.median((late[:, None] - late)[far] / (x[:, None] - x)[far]))
+        fits = lambda rate: np.mean(np.abs(late - rate * x - np.median(late - rate * x)) < 45)
+        if fits(rate) < 0.8 or fits(0) > 0.6:
+            return
+        end = rate * self.a.length
+        text = f"The sound runs {abs(rate):.2%} too {'slow' if rate > 0 else 'fast'}, {when(end)} at the end: change its length by x{1 / (1 + rate):.4f}."
+        if self.judge(("basics", "sound speed"), rate, 0.0002, 2, "sound speed", 0, text):
+            self.b.fit(self.b.time, *self.b.scale, 1 / (1 + rate))
+
     @staticmethod
     def point(e: dict) -> float:
         """The part of a sound that an editor lines up with the picture."""
         part = POINT.get(e["data"].get("shape"), "onset")
         return e["data"].get(part, e["end"] if part == "end" else e["start"])
 
-    def unheard(self, x: dict, y: dict) -> float:
-        d, e = x["data"], y["data"]
-        gap = abs(self.late(self.point(x), self.point(y), 300))
-        return gap / 1000 + 0.4 * (d.get("shape") != e.get("shape")) + min(0.3, abs(d.get("level", 0) - e.get("level", 0)) / 60)
+    def same_effects(self) -> tuple[list[tuple], list, list]:
+        """Pairs of effects. All of them may be late by the same time: then those close together only find their own partners when that is known."""
+        one, two = self.a.of("effect"), self.b.of("effect")
+        slip = 0.0
+        for ride in (lambda x: 0, lambda x: self.shift.get(self.a.shot_at(x), 0)):
+            gaps = [self.point(y) - self.point(x) - ride(self.point(x)) for x in one for y in two if x["data"].get("shape") == y["data"].get("shape")]
+            gaps = np.sort([g for g in gaps if abs(g) < 1000])
+            votes = np.searchsorted(gaps, gaps + 30) - np.arange(len(gaps))  # how many agree to 30 ms
+            if len(gaps) and votes.max() >= max(2, 0.7 * min(len(one), len(two))):
+                first = min(np.flatnonzero(votes == votes.max()), key=lambda i: abs(gaps[i]))
+                slip = float(np.median(gaps[first : first + votes[first]]))
+                break
+
+        def cost(x: dict, y: dict) -> float:
+            d, e = x["data"], y["data"]
+            gap = abs(self.late(self.point(x), self.point(y) - slip, 300))
+            return gap / 1000 + 0.4 * (d.get("shape") != e.get("shape")) + min(0.3, abs(d.get("level", 0) - e.get("level", 0)) / 60)
+
+        return match(one, two, cost, self.reach)
 
     def offset(self, row: list[tuple]) -> float:
         """How late a whole group of sounds is, or 0. It follows the picture or its own clock, whichever explains it better."""
@@ -742,6 +817,11 @@ class Check:
 
     def prove(self) -> None:
         """Acquit what the videos do not confirm: at the moment and place in question both look or sound the same."""
+        if abs(self.b.time - 1) > 0.01:  # nothing sounds the same at another speed, so nothing about the sound can be proved
+            self.blind.append("effects and levels of the sound until the speed is right")
+            for f in [f for f in self.faults if f.heard]:
+                self.faults.remove(f)
+                self.things[f.thing[0]].discard(f.thing[1])
         if not any(f.where or f.heard for f in self.faults):
             return
         try:
@@ -753,8 +833,7 @@ class Check:
         self.faults = [f for f in self.faults if id(f) not in same]
 
     def heard_same(self, asked: list[Fault], one, two) -> set[int]:
-        if self.b.time != 1:  # played faster, nothing sounds the same
-            return set()
+        pace = self.b.time * self.b.sound
         louder = self.lufs[1] - self.lufs[0] if None not in self.lufs else 0
 
         def same(start: float, end: float) -> bool:
@@ -768,8 +847,8 @@ class Check:
                 while together(last + 1):
                     last += 1
                 tries.append((by, max(start, self.a.starts[first]), min(end, self.a.shots[last]["end"])))
-            sound = lambda film, start, end: film.audio(48000, 1, start, end)[:, 0]
-            return any(sounds_same(sound(one, a, b), sound(two, a + by, b + by), louder) for by, a, b in tries if a + by >= 0 and b + by <= self.b.length)
+            sound = lambda film, start, long: film.audio(48000, 1, start, start + long)[:, 0]
+            return any(sounds_same(sound(one, a, b - a), sound(two, (a + by) / pace, b - a), louder) for by, a, b in tries if a + by >= 0 and b + by <= self.b.length)
 
         return {id(f) for f in asked if all(same(*stretch) for stretch in f.heard)}
 
@@ -796,7 +875,14 @@ class Check:
                 for frame in film.frames(film.times[picks[first]] - 1, film.times[picks[stop - 1]] + 1, pick=set(picks[first:stop])):
                     found |= {(n, m): self.crop(side, frame.image, *asked[n].where[1:]) for n, m in wanted[frame.index]}
             cuts.append(found)
-        return {id(f) for n, f in enumerate(asked) if all(looks_same(cuts[0].get((n, m)), cuts[1].get((n, m))) for m in range(len(f.where[0])))}
+        same = set()
+        for n, f in enumerate(asked):
+            frames = [(cuts[0].get((n, m)), cuts[1].get((n, m))) for m in range(len(f.where[0]))]
+            if f.again and all(image is not None for image in frames[0]):
+                same |= set() if f.again(*frames[0]) else {id(f)}
+            elif all(looks_same(*pair) for pair in frames):
+                same.add(id(f))
+        return same
 
     def crop(self, side: Side, image: np.ndarray, place: list[float] | None, tall: float | None) -> np.ndarray:
         """That part of a frame, as large in both videos: letters two blocks high, other things fifteen blocks long."""

@@ -86,6 +86,17 @@ def test_a_late_cut_is_told_as_a_cut_and_not_as_two_wrong_lengths(pack):
     assert len(faults(told)) == 1 and "The cut to S03 is 0.08 s late (2 frames): move it from 5.08 to 5.00" in told
 
 
+def test_a_pan_that_starts_under_a_wrong_dissolve_is_not_wrong_too(pack):
+    pan = lambda start: event("picture", "camera", start, 6450, 50, move="pan_left", amount=80, ease="out", curve=["cubic"])
+    a, b = pack("a", things=[pan(5000)]), pack("b", things=[pan(5400)])
+    for e in b.timeline["events"]:
+        if e["kind"] == "cut" and e["start"] == 5000:
+            e |= {"kind": "transition", "end": 5400, "data": {"type": "dissolve"}}
+    told = compare(a, b)
+    assert len(faults(told)) == 1 and "S03 begins with a dissolve: make it a hard cut" in told, told
+    assert len(faults(compare(pack("c", things=[pan(5000)]), pack("d", things=[pan(5400)])))) == 1  # without a dissolve it is late
+
+
 def test_missing_added_and_swapped_shots_are_named_and_nothing_after_them_is_late(pack):
     a = pack("a", things=[])
     gone = compare(a, pack("gone", SHOTS[:2] + SHOTS[3:], []))
@@ -170,6 +181,12 @@ class Film:
             x, y, w, h = box
             self.image[y : y + h, x : x + w] = 255 - self.image[y : y + h, x : x + w]
 
+    def write(self, y: int) -> "Film":
+        """Something like a line of letters at 20,y, 100 wide and 20 high, light on a dark plate."""
+        self.image[y - 4 : y + 24, 16:124] = 20
+        self.image[y : y + 20, 20:120] = np.random.default_rng(1).integers(0, 2, (4, 20)).repeat(5, 0).repeat(5, 1)[..., None] * 230
+        return self
+
     def audio(self, rate, channels, start, end):
         return self.sound[round(start * 48) : round(end * 48), None]
 
@@ -184,6 +201,32 @@ def test_the_frames_overrule_a_text_that_was_misread(pack):
     assert "same. All" in compare(a, b)
     b.media = Film(60, 205, 20, 10)
     assert len(faults(compare(a, b))) == 2
+
+
+def test_a_moved_text_is_found_again_in_the_picture(pack):
+    """The pack of the original has the text 30 px too high. The frames know better."""
+    a = pack("a", things=[text("hello there", 2500, 4000, (20, 170, 100, 20)), *THINGS[1:]])
+    b = pack("b", things=[text("hello there", 2500, 4000, (20, 250, 100, 20)), *THINGS[1:]])
+    a.media, b.media = Film().write(200), Film().write(250)
+    told = compare(a, b)
+    assert len(faults(told)) == 1 and "is in the wrong place: move it 50 px up, to 20,200,100,20" in told, told
+    b.media = Film().write(200)
+    assert "same. All" in compare(a, b)  # there it is in the same place
+
+
+def test_a_text_that_slides_to_the_wrong_place_is_one_fault(pack):
+    slide = lambda y: event("picture", "move", 2100, 2600, 20, box_from=[20, 320, 100, 20], box_to=[20, y, 100, 20], ease="out", curve=["cubic"])
+    at = lambda y: [slide(y), text("hello there", 2500, 4000, (20, y, 100, 20), enter="slide"), *THINGS[1:]]  # it can be read only at the end of its way
+    told = compare(pack("a", things=at(200)), pack("b", things=at(250)))
+    assert len(faults(told)) == 1 and "is in the wrong place" in told, told
+
+
+def test_another_word_is_not_missed_when_one_pack_has_the_wrong_place(pack):
+    a = pack("a", things=[text("hello there", 2500, 4000, (20, 120, 100, 20)), *THINGS[1:]])
+    b = pack("b", things=[text("hello thore", 2500, 4000, (20, 200, 100, 20)), *THINGS[1:]])
+    a.media, b.media = Film().write(200), Film().write(200)
+    b.media.image[200:220, 60:80] = 20  # one letter is another
+    assert "should read “hello there”" in compare(a, b)
 
 
 def test_the_sound_overrules_an_effect_that_was_heard_in_only_one(pack):
@@ -211,8 +254,20 @@ def test_sound_that_is_late_as_a_whole_and_one_effect_that_is_early(pack):
     alone = [e for e in THINGS if e["kind"] != "effect"] + [effect(6510)]  # one effect has no group of its own
     together = compare(pack("c", things=alone), pack("d", things=[*THINGS[:2], *moved(alone[2:], 120)]))
     assert len(faults(together)) == 1 and "All sound is 0.12 s late" in together
+    burst = [*(effect(at) for at in (3000, 5010, 7400, 9030)), *(effect(at, "click") for at in (5600, 5690, 5770, 5920))]  # closer together than they are late
+    assert len(faults(compare(pack("e", things=burst), pack("f", things=moved(burst, 150))))) == 1
     early = compare(a, pack("early", things=[*THINGS[:3], effect(6410), *THINGS[4:]]))
     assert len(faults(early)) == 1 and "The impact at 6.41 is 0.10 s early: move it to 6.51" in early
+
+
+def test_sound_that_slowly_runs_away_from_a_long_video_is_one_fault(pack):
+    shots = [(n, 8000 + 500 * (n % 3)) for n in range(30)]  # over four minutes
+    word = lambda n, at: event("voice", "word", at, at + 300, 20, text=f"word{n}")
+    say = lambda rate: [*(word(n, (2000 + 6100 * n) * rate) for n in range(38)), *(effect((5000 + 21000 * n) * rate) for n in range(11))]
+    told = compare(pack("a", shots, say(1)), pack("b", shots, say(0.999)))
+    assert len(faults(told)) == 1 and "The sound runs 0.10% too fast" in told and "0.26 s early at the end" in told, told
+    late = say(1)[:20] + [e | {"start": e["start"] + 300, "end": e["end"] + 300} for e in say(1)[20:38]] + say(1)[38:]
+    assert "runs 0." not in compare(pack("c", shots, say(1)), pack("d", shots, late))  # half of the words are late, which is no drift
 
 
 def test_speed_size_and_rate_are_one_line_each(pack):
@@ -221,6 +276,9 @@ def test_speed_size_and_rate_are_one_line_each(pack):
     things = [fast(e) for e in THINGS[:5]] + beats(every=400)
     told = compare(a, pack("fast", [(p, ms / 1.25) for p, ms in SHOTS], things))
     assert len(faults(told)) == 1 and "1.25x too fast: slow it down to 0.800x" in told, told
+    told = compare(a, pack("faster", [(p, ms / 1.25) for p, ms in SHOTS], [*things, effect(4000, "whoosh")]))
+    assert len(faults(told)) == 1 and "Not compared: effects and levels of the sound until the speed is right" in told, told
+    assert "3 of 3 sound effects" in told  # the fourth could not be judged, so it is not said to fit
     half = [e | {"data": e["data"] | {"box": [v / 2 for v in e["data"]["box"]], "height": 10}} if e["kind"] == "text" else e for e in THINGS]
     told = compare(a, pack("half", things=half, width=90, height=160))
     assert len(faults(told)) == 1 and "The picture is 90x160: make it 180x320." in told
