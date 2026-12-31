@@ -1,4 +1,5 @@
 from pathlib import Path
+from types import SimpleNamespace
 
 import av
 import cv2
@@ -72,6 +73,15 @@ def test_a_card_slides_in_and_lands_on_time(tmp_path):
     assert move.end == pytest.approx(28 / 30 * 1000, abs=34)
     assert move.data["box_to"] == pytest.approx([180, 260, 120, 80], abs=6)
     assert seen.data["style"] == "slide" and not job.of("camera", "vanish")
+
+
+def test_a_slow_start_out_of_sight_and_a_slow_landing_are_timed(tmp_path):
+    ground, way = view(textured(1)), lambda p: 4 * p**3 if p < 0.5 else 1 - (2 - 2 * p) ** 3 / 2
+    frames = [card(ground, -155 + 395 * way(np.clip((k / 30 - 0.4) / 0.7, 0, 1)), 300, 276, 80) for k in range(45)]
+    (move,) = moved(tmp_path / "a.mp4", frames).of("move")
+    assert move.data["ease"] == "in-out" and "scale" not in move.data
+    assert (move.start, move.end) == pytest.approx((400, 1100), abs=25)
+    assert move.data["box_to"] == pytest.approx([102, 260, 276, 80], abs=5)
 
 
 def test_a_slow_zoom_is_the_camera_and_nothing_else(tmp_path):
@@ -170,3 +180,54 @@ def test_holes_are_filled_and_bays_stay_open():
     ring[8:10, 12:] = False
     ring[6:12, 12:] = False
     assert not motion._solid(ring)[8, 8]
+
+
+def page(*things: tuple) -> np.ndarray:
+    """A dark page with flat boxes (x, y, w, h, level) on it."""
+    frame = np.full((H, W), 14, np.uint8)
+    for x, y, w, h, level in things:
+        frame[y : y + h, x : x + w] = level
+    return frame
+
+
+def test_a_blinking_caret_and_a_pulsing_dot_are_told_once(tmp_path):
+    caret = moved(tmp_path / "a.mp4", [page((40, 280, 200, 24, 200), *([(250, 270, 18, 40, 230)] if k // 12 % 2 == 0 else [])) for k in range(120)])
+    (blink,) = caret.of("move", "appear", "vanish", "change")
+    assert blink.kind == "change" and blink.data["times"] == 5 and blink.data["every"] == pytest.approx(800, abs=40)
+    dots = [cv2.circle(page(), (240, 300), int(round(30 + 12 * np.sin(k / 36 * 2 * np.pi))), 200, -1, cv2.LINE_AA) for k in range(150)]
+    (pulse,) = moved(tmp_path / "b.mp4", dots).of("move", "appear", "vanish", "change")
+    assert pulse.data["times"] == 4 and pulse.data["every"] == pytest.approx(1200, abs=40)
+
+
+def test_like_things_that_come_one_after_another_are_no_loop(tmp_path):
+    job = moved(tmp_path / "a.mp4", [page(*((90, 60 + 150 * n, 300, 110, 90) for n in range(4) if k >= 10 + 10 * n)) for k in range(60)])
+    assert [e.kind for e in job.of("move", "appear", "vanish", "change")] == ["appear"] * 4
+
+
+def test_a_picture_that_flickers_is_told_once(tmp_path):
+    picture, rng = view(textured(9)).astype(float), np.random.default_rng(1)
+    light = 1 + 0.12 * np.sign(np.sin(np.arange(75) * 0.9)) * rng.uniform(0.4, 1, 75)
+    job = moved(tmp_path / "a.mp4", [np.clip(picture * light[k] + rng.normal(0, 2, picture.shape), 0, 255).astype(np.uint8) for k in range(75)])
+    (flicker,) = job.of("move", "appear", "vanish", "change")
+    assert flicker.data["times"] > 10 and flicker.end - flicker.start > 2000
+
+
+def test_things_that_touch_but_come_apart_in_time_are_two_and_a_wipe_is_one(tmp_path):
+    def fading(k):
+        first, second = (np.clip((k - at) / 6, 0, 1) for at in (15, 19))
+        return page((100, 200, 130, 220, 14 + 96 * first), (232, 200, 130, 220, 14 + 96 * second))
+
+    one, two = moved(tmp_path / "a.mp4", [fading(k) for k in range(50)]).of("move", "appear", "vanish", "change")
+    assert (one.kind, two.kind) == ("appear", "appear") and two.start - one.start == pytest.approx(133, abs=40)
+    job = moved(tmp_path / "b.mp4", [page((90, 200, round(300 * np.clip((k - 15) / 12, 0, 1)), 220, 110)) for k in range(50)])
+    assert len(job.of("appear")) == 1
+
+
+def test_stragglers_scattered_over_a_thing_do_not_split_it():
+    active = np.zeros((12, 8, 8), np.float32)
+    active[1:3, 1:7, 1:7] = 40
+    for x, y in ((1, 1), (6, 1), (1, 6), (6, 6), (3, 4)):
+        active[1:3, y, x], active[9, y, x] = 0, 40
+    cells = active.any(0)
+    tube = motion.Tube(1, 9, (0, 0, 48, 48), cells, 40.0)
+    assert motion._staggered(SimpleNamespace(ms=np.arange(12) * 33.3, w=48, h=48, apart=lambda a, b: np.zeros((48, 48), np.uint8)), active, tube) == [tube]

@@ -20,7 +20,10 @@ CELL = 6  # px here: change is judged per cell
 FAINT, CLEAR = 3.5, 7.0  # levels: a change must reach CLEAR somewhere or add up to it, and is followed while it stays over FAINT
 SMEAR = 0.12  # beside a change and just after it, less than this share of it is what compression leaves
 SLOW_MS = 200  # a fade or a drift too slow to show from one frame to the next is judged over this long
+STAGGER_MS = 45  # what comes this much later is another thing
 GAP_MS = 90  # pauses shorter than this do not split one movement
+PULSE_MS = 250  # a beat faster than this is flicker, not a pulse
+LOOP_MS = 1500  # what is undone sooner than this, again and again, is a loop
 LONG_MS = 4000  # what never rests for longer is living movement, not a move
 CHUNK_MS = 30000  # longer shots are worked on in pieces, to keep memory small
 SAMPLES = 45  # frames looked at closely in one movement, about
@@ -57,16 +60,20 @@ FAMILY = np.array([family for family, *_ in CURVES])
 LAST = TABLE.shape[1] - 1
 
 
-def fit_ease(ms: np.ndarray, values: np.ndarray, first: float, last: float, floor: float = -np.inf, roof: float = np.inf, leaves: bool = False, plain: bool = False) -> dict:
+def fit_ease(ms: np.ndarray, values: np.ndarray, first: float, last: float, begins: tuple = (-np.inf, np.inf), ends: tuple = (-np.inf, np.inf), leaves: bool = False, plain: bool = False, hidden: float = 1, weight: np.ndarray | None = None) -> dict:
     """The one start, length and curve that carry every channel of `values` (n, k) from rest to rest.
 
-    `first` and `last` are when change was first and last seen. Nothing starts before `floor` or ends after `roof`.
+    `first` and `last` are when change was first and last seen. It `begins` and `ends` within these bounds.
     Channels share a unit. When the thing `leaves` the picture its landing is out of sight, so only what speeds up or holds its speed fits.
     `plain` rules out swinging past the end, which a hand-held camera seems to do by chance.
+    At most the share `hidden` of the way lies before the first value. `weight` says how far each row can be trusted.
     """
     count = len(TABLE)
-    centred = values - values.mean(0)
-    total = (centred**2).sum()
+    weight = np.ones(len(ms)) if weight is None else weight
+    weight = weight / weight.sum()
+    middle = weight @ values
+    centred = values - middle
+    total = weight @ (centred**2).sum(1)
     begin, length = np.full(count, float(first)), np.full(count, max(last - first, 1.0))
     reach_t, reach_l = max(length[0] * 0.6, 60), 0.9
     rows = np.arange(count)[:, None]
@@ -77,14 +84,15 @@ def fit_ease(ms: np.ndarray, values: np.ndarray, first: float, last: float, floo
         at = np.clip((ms - t[..., None]) / l[..., None], 0, 1) * LAST
         low = np.minimum(at.astype(int), LAST - 1)
         e = TABLE[rows[..., None], low] * (low + 1 - at) + TABLE[rows[..., None], low + 1] * (at - low)
-        e -= e.mean(-1, keepdims=True)
-        power = (e**2).sum(-1)
-        left = np.where(power < 1e-6, total, total - ((e @ centred) ** 2).sum(-1) / np.maximum(power, 1e-9))
-        left[(t < floor) | (t + l > roof)] = np.inf
+        gone = e[..., 0].copy()
+        e -= (e @ weight)[..., None]
+        power = e**2 @ weight
+        left = np.where(power < 1e-8, total, total - ((e @ (weight[:, None] * centred)) ** 2).sum(-1) / np.maximum(power, 1e-9))
+        left[(t < begins[0]) | (t > begins[1]) | (t + l < ends[0]) | (t + l > ends[1]) | (gone > hidden)] = np.inf
         pick = left.argmin(1)
         begin, length, best = t[rows[:, 0], pick], l[rows[:, 0], pick], left.min(1)
         reach_t, reach_l = reach_t * 0.37, reach_l * 0.37
-    rms = np.sqrt(np.clip(best, 0, 1e9) / len(ms))
+    rms = np.sqrt(np.clip(best, 0, 1e9))
     if leaves:
         rms = np.where(np.isin(FAMILY, ("linear", "in")), rms, np.inf)
     if plain:
@@ -92,8 +100,9 @@ def fit_ease(ms: np.ndarray, values: np.ndarray, first: float, last: float, floo
     k = _choose(rms, values)
     family, name, curve = CURVES[k]
     e = np.interp((ms - begin[k]) / length[k], np.linspace(0, 1, LAST + 1), curve)
-    slope = ((e - e.mean()) @ centred) / max(((e - e.mean()) ** 2).sum(), 1e-9)
-    origin = values.mean(0) - slope * e.mean()
+    e -= (mean := weight @ e)
+    slope = (weight * e) @ centred / max(weight @ e**2, 1e-9)
+    origin = middle - slope * mean
     seen = np.flatnonzero(np.abs(curve) > 0.02)[0], np.flatnonzero(np.abs(curve - 1) > 0.02)[-1]
     return {
         "start": begin[k],
@@ -106,6 +115,7 @@ def fit_ease(ms: np.ndarray, values: np.ndarray, first: float, last: float, floo
         "to": origin + slope,
         "peak": float(begin[k] + length[k] * np.abs(np.diff(curve)).argmax() / LAST),
         "overshoot": float(max(curve.max() - 1, 0)),
+        "path": lambda t: origin + slope * np.interp((t - begin[k]) / length[k], np.linspace(0, 1, LAST + 1), curve)[:, None],
     }
 
 
@@ -200,6 +210,9 @@ class Stretch:
             if fits.mean() < still + 0.25:
                 return None
             gain, offset = np.polyfit(x[fits], y[fits], 1)
+        down, across = np.divmod(rough[fits], self.w // 3 + (self.w % 3 > 0))
+        if np.ptp(np.percentile(down, (3, 97))) * np.ptp(np.percentile(across, (3, 97))) * 9 < 0.4 * self.h * self.w:
+            return None  # one thing that fades in, not the page around it
         if gain > 1 and (back := self.light(j, i)) and back[0] < 1:
             return 1 / back[0], -back[1] / back[0]  # read from the picture with more contrast, where rounding costs less
         return float(gain), float(offset)
@@ -255,6 +268,7 @@ class Tube:
     peak: float
     calm: float = 0.0  # change per frame in its place just before or just after, whichever is stiller
     busy: np.ndarray | None = None  # per frame of the shot, whether anything in its place changed
+    own: np.ndarray | bool = True  # pixels that do not belong to a neighbour that came at another time
 
 
 def _activity(s: Stretch) -> np.ndarray:
@@ -298,7 +312,7 @@ def _tubes(s: Stretch, active: np.ndarray) -> tuple[list[Tube], np.ndarray, np.n
     near = np.stack([cv2.dilate(x, BLOCK) for x in highest_near(active, 2 * reach + 1)])
     low = active > np.maximum(np.maximum(FAINT, 2.5 * np.median(active[1:], 0)), SMEAR * near)
     whole = low.mean((1, 2)) > 0.7
-    restless = (active > FAINT)[~whole].mean(0) > 0.5
+    restless = (active > FAINT)[~whole].sum(0) > 0.5 * (~whole).sum()
     low[whole] = False
     grown = np.pad(_spread(low), ((reach, reach), (0, 0), (0, 0))).astype(np.uint8)
     closed = cv2.morphologyEx(grown.reshape(len(grown), -1), cv2.MORPH_CLOSE, np.ones((2 * reach + 1, 1), np.uint8))  # over time
@@ -314,7 +328,7 @@ def _tubes(s: Stretch, active: np.ndarray) -> tuple[list[Tube], np.ndarray, np.n
                 pieces = _patches(_spread(mine & stretch[:, None, None]))
                 tubes += [piece for piece, _ in _cut_out(s, active, pieces * mine)]
         else:
-            tubes.append(tube)
+            tubes += _staggered(s, active, tube)
     tubes = _chained(s, active, tubes)
     for tube in tubes:
         sides = [active[max(tube.first - 5, 1) : tube.first - 1], active[tube.last + 2 : tube.last + 6]]
@@ -386,6 +400,36 @@ def _cut_out(s: Stretch, active: np.ndarray, labels: np.ndarray) -> Iterator[tup
             continue
         box = (max(0, (x.start - 2) * CELL), max(0, (y.start - 2) * CELL), min(s.w, (x.stop + 3) * CELL), min(s.h, (y.stop + 3) * CELL))
         yield Tube(int(times[0]), int(times[-1]), box, cells, peak), k
+
+
+def _staggered(s: Stretch, active: np.ndarray, tube: Tube) -> list[Tube]:
+    """Things that touch but come one after another. The cells of one thing change around one moment, or sweep on without a gap when it travels."""
+    ys, xs = np.nonzero(tube.cells)
+    change = active[tube.first : tube.last + 1, ys, xs]
+    change = change * (change > FAINT)
+    when = s.ms[tube.first : tube.last + 1] @ change / np.maximum(change.sum(0), 1e-6)
+    order, least = np.argsort(when), max(4, len(xs) // 30)  # fewer cells are stragglers of the same thing
+    waits = np.diff(when[order])[least - 1 : 1 - least]
+    if not len(waits):
+        return [tube]
+    cut = int(waits.argmax()) + least
+    groups = order[:cut], order[cut:]
+    if waits.max() < STAGGER_MS or any(np.ptp(np.percentile(when[g], (10, 90))) > waits.max() for g in groups):
+        return [tube]
+    side = np.zeros(tube.cells.shape, np.float32)
+    side[ys[groups[0]], xs[groups[0]]], side[ys[groups[1]], xs[groups[1]]] = -1, 1
+    side = cv2.blur(side, (5, 5), borderType=cv2.BORDER_CONSTANT)[ys, xs]  # a stray cell goes with those around it
+    if min((side > 0).sum(), (side <= 0).sum()) < least:
+        return [tube]
+    before, between = max(tube.first - 1, 0), int(np.searchsorted(s.ms, when[order[cut - 1 : cut + 1]].mean()))
+    early, out = 2.0 * s.apart(before, between) > s.apart(before, tube.last), []
+    for mine, own in ((side <= 0, early), (side > 0, ~early)):
+        y, x, times = ys[mine], xs[mine], tube.first + np.flatnonzero(change[:, mine].any(1))
+        cells = np.zeros_like(tube.cells)
+        cells[y, x] = True
+        box = max(0, (x.min() - 2) * CELL), max(0, (y.min() - 2) * CELL), min(s.w, (x.max() + 4) * CELL), min(s.h, (y.max() + 4) * CELL)
+        out += _staggered(s, active, Tube(int(times[0]), int(times[-1]), tuple(map(int, box)), cells, float(change[:, mine].max()), own=tube.own & own))
+    return out
 
 
 def _chained(s: Stretch, active: np.ndarray, tubes: list[Tube]) -> list[Tube]:
@@ -470,7 +514,7 @@ def _settle(image, plate, layer, cover, centre, pose) -> np.ndarray:
         change = drawn - seen * plate
         error = image - plate - pose[4] * change
         far = np.abs(error)
-        cost = float(np.minimum(far, 40).mean())
+        cost = float(np.where(far < 8, far**2 / 16, far - 4).mean())  # what the weights below make smaller at every step
         if cost >= best_cost:
             break
         best, best_cost = pose.copy(), cost
@@ -553,10 +597,11 @@ def _follow(s: Stretch, tube: Tube, thing: Thing, frames: range, alone: bool = F
     ys, xs = np.nonzero(cover > 0.5)
     if len(xs) < 6:
         return None
-    centre = np.array([xs.min() + xs.max(), ys.min() + ys.max()]) / 2
-    size = np.array([np.ptp(xs) + 1.0, np.ptp(ys) + 1.0])
+    ends = np.array([np.flatnonzero(mask.any(axis))[[0, -1]] + (0, 1) for axis in (0, 1)]) / shrink
+    centre, size = ends.mean(1) - 0.5, np.ptp(ends, 1)
     tight = np.s_[max(ys.min() - 2, 0) : ys.max() + 3, max(xs.min() - 2, 0) : xs.max() + 3]
-    layer, cover = (small(s.luma[thing.at][crop]) * cover)[tight], cover[tight]
+    bare = small(np.where(thing.mask, thing.clean, s.luma[thing.at])[crop]) * (1 - cover)
+    layer, cover = ((small(s.luma[thing.at][crop]) - bare) * (cover > 0))[tight], cover[tight]  # so that it gives back the frame it was cut out of
     inner = centre - (tight[1].start, tight[0].start)
     coarse = 2 if size.min() > 14 else 1
     rough = (small(layer, 2), small(cover, 2), inner / 2 - 0.25)
@@ -586,7 +631,9 @@ def _follow(s: Stretch, tube: Tube, thing: Thing, frames: range, alone: bool = F
         rated = [_rate(*look, bare, ahead * unit - half)]
         if rated[0][0] > -0.8 * nearby:
             rated += [_rate(*look, bare, start * unit - half) for start in (pose, _outline(gap, size, pose), _outline(near, size, pose)) if start is not None]
-        if min(rated, key=lambda r: r[0])[0] > -0.6 * nearby and (not fits or fits[-1] > 0.5):
+        half_size = size * np.exp(pose[2]) / 2
+        whole = (ahead[:2] > half_size - 2).all() and (ahead[:2] + half_size < np.add(image.shape[::-1], 1)).all()  # a sliver at the edge fits at any scale
+        if whole and min(rated, key=lambda r: r[0])[0] > -0.6 * nearby and (not fits or fits[-1] > 0.5):
             rated += [_rate(*look, bare, (pose + (0, 0, grow, turn, 0)) * unit - half) for grow, turn in WIDER]
         rated.sort(key=lambda r: r[0])
         if coarse > 1:
@@ -598,7 +645,9 @@ def _follow(s: Stretch, tube: Tube, thing: Thing, frames: range, alone: bool = F
         if x1 - x0 > 2 and y1 - y0 > 2:
             here = np.s_[y0:y1, x0:x1]
             drawn, seen = _render(found, layer, cover, inner, (x0, y0), (y1 - y0, x1 - x0))
-            visible = seen.sum() * found[4]
+            due = found[4] * np.abs(drawn - seen * plate[here]) * seen  # what it must change here, against what did change
+            if due.sum() < FAINT * seen.sum() or (gap[here] * seen).sum() > 0.3 * due.sum():
+                visible = seen.sum() * found[4]
         if visible < 0.02 * cover.sum() or found[4] < 0.05:
             lost += 1
             if lost > 1:
@@ -620,7 +669,7 @@ def _follow(s: Stretch, tube: Tube, thing: Thing, frames: range, alone: bool = F
             return None
         if len(fits) > 4 and max(fits[-3:]) < 0.1:
             break
-        speed = np.array([*(found - pose)[:4], 0]) / abs(used[-1] - used[-2]) if len(poses) > 1 else speed
+        speed = np.array([*(found - pose)[:2], 0, 0, 0]) / abs(used[-1] - used[-2]) if len(poses) > 1 else speed
         pose = found
     there = np.flatnonzero(np.array(fits) > 0.3)
     if len(there) < 2:
@@ -658,7 +707,7 @@ def _room(s: Stretch, tube: Tube) -> np.ndarray:
     room = np.zeros((s.h, s.w), np.uint8)
     near = cv2.dilate(tube.cells.astype(np.uint8), BLOCK).repeat(CELL, 0).repeat(CELL, 1)
     room[: near.shape[0], : near.shape[1]] = near
-    return room
+    return room * tube.own
 
 
 def _parts(s: Stretch, tube: Tube, a: int, b: int) -> list[tuple[np.ndarray, float]]:
@@ -725,12 +774,15 @@ def _recall(s: Stretch, tube: Tube, parts: list[tuple[np.ndarray, float]], known
     cells = tube.cells.repeat(CELL, 0).repeat(CELL, 1)
     touched = np.pad(cells, ((0, s.h - cells.shape[0]), (0, s.w - cells.shape[1])))
     for thing in list(known):
-        if (thing.mask & touched).sum() < 0.15 * thing.mask.sum() or len(tracks) > 5:
+        outline = cv2.morphologyEx(thing.mask.astype(np.uint8), cv2.MORPH_GRADIENT, BLOCK) > 0  # all that changes when something plain grows
+        if (thing.mask & touched).sum() < 0.15 * thing.mask.sum() and (outline & touched).sum() < 0.5 * outline.sum() or len(tracks) > 5:
             continue
         mask = max((thing.mask, _shift(thing.mask.astype(np.uint8), s.carry(thing.at, before)) > 0), key=lambda m: _step(s.luma[before], m))
         clean = s.carried(thing.clean, thing.at, before)
-        edge = (cv2.morphologyEx(mask.astype(np.uint8), cv2.MORPH_GRADIENT, BLOCK) > 0) & (cv2.absdiff(s.luma[before], clean) > CLEAR)
-        if parts and edge.any() and (gap[edge] < CLEAR).mean() > 0.5:
+        whole = mask.astype(np.uint8)
+        edge = (cv2.morphologyEx(whole, cv2.MORPH_GRADIENT, BLOCK) > 0) & (cv2.absdiff(s.luma[before], clean) > CLEAR)
+        rim = (cv2.dilate(edge.astype(np.uint8), BLOCK, iterations=2) > 0) & (cv2.dilate(whole, BLOCK) == 0)  # one that grows leaves its old edge as it was, but not what lay around it
+        if parts and edge.any() and all((gap[place] < CLEAR).mean() > 0.5 for place in (edge, rim) if place.any()):
             continue  # it stays where it is, and something else came or went over it
         track = _follow(s, tube, Thing(before, mask, clean), _around(s, tube))
         if track and track.before and track.worth > 0.6:
@@ -833,37 +885,56 @@ def _event(kind: str, start: float, end: float, conf: float, err: float, **data)
 
 def _describe(s: Stretch, tube: Tube, track: Track, alive: bool = False) -> list[Event]:
     """A followed thing in words: how it came, moved, changed or left."""
-    ms = s.ms[track.frames]
-    solid = track.pose[:, 4] > 0.25
+    ms, pose, fade, reach = s.ms[track.frames], track.pose, track.pose[:, 4], float(np.sqrt(track.size.prod()))
+    solid = fade > 0.12
     if solid.sum() < 2:
         return []
-    pose, reach = track.pose, float(np.sqrt(track.size.prod()))
     turned = abs(np.median(pose[solid][-3:, 3]) - np.median(pose[solid][:3, 3])) > np.radians(TURN)
     shape = np.column_stack([pose[:, :2], np.exp(pose[:, 2]) * reach / 2, pose[:, 3] * reach / 2])
     first, last = s.ms[max(tube.first - 1, 0)], s.ms[tube.last]
-    inside = [_inside(s, track, j) for j in (0, -1)]
+    sides = track.size * np.exp(pose[:, 2:3])
+    corner = pose[:, :2] - sides / 2
+    shown = ((np.minimum(corner + sides, (s.w, s.h)) - np.maximum(corner, 0)).clip(0) / sides).prod(1)
+    inside = [shown[j] > 0.97 for j in (0, -1)]
+    fades = float(np.ptp(fade)) > 0.4 and int(((fade > 0.15) & (fade < 0.85)).sum()) > 1
+    if fades:
+        pads = [(1 - there) * REST for there in (track.before, track.after)]  # just before it came and after it went there was nothing
+        when = ms[0] + s.frame_ms * np.arange(-pads[0], 0), ms, ms[-1] + s.frame_ms * np.arange(1, pads[1] + 1)
+        faded = fit_ease(np.concatenate(when), np.pad(fade, pads)[:, None] * 40, first, last)
     if track.before:
-        floor = -np.inf
+        floor, hidden = -np.inf, 1
     elif inside[0]:
-        floor = min(ms[0], s.ms[tube.first]) - s.frame_ms
+        floor, hidden = (min(faded["start"], ms[0]) if fades else min(ms[0], s.ms[tube.first])) - s.frame_ms, 1
     else:
-        floor = ms[0] - 0.3 * (last - ms[0])  # it starts out of sight, but not far away
+        floor, hidden = 2 * ms[0] - last, 0.25  # it starts out of sight, but not far away
     roof = np.inf if track.after or not inside[1] else ms[-1] + s.frame_ms
     leaves = not track.after and not inside[1]
     if leaves:
         roof = ms[-1] + 1.5 * s.frame_ms
-    fit = fit_ease(ms[solid], shape[solid, :3], first, last, floor, roof, leaves)
-    whole = fit_ease(ms[solid], shape[solid], first, last, floor, roof, leaves) if turned else None
+    limits = {"begins": (floor, np.inf if track.before or inside[0] else ms[0] - 1), "ends": (-np.inf, roof), "leaves": leaves, "hidden": hidden, "weight": (np.minimum(shown + 0.02, 0.5) * np.minimum(fade, 1) ** 2)[solid]}  # a sliver or a shadow of it is hard to place
+    fit = fit_ease(ms[solid], shape[solid, :3], first, last, **limits)
+    if fades:  # what fades and moves does both together, unless the numbers speak against it
+        a, b = faded["start"], faded["end"]
+        window = {"begins": (a - s.frame_ms, a + s.frame_ms)}, {"ends": (b - s.frame_ms, b + s.frame_ms)}
+        tries = [fit_ease(ms[solid], shape[solid, :3], a, b, **limits | bounds) for bounds in (window[0] | window[1], window[0])]
+        fit = next((x for x in tries if x["rms"] < 1.25 * fit["rms"] + 0.12), fit)
+    whole = fit_ease(ms[solid], shape[solid], first, last, **limits) if turned else None
     if whole and (whole["rms"] < 1.3 * fit["rms"] + 0.2 or np.abs(fit["to"] - fit["from"]).max() < 1):
         fit = whole
     else:
         fit |= {side: np.append(fit[side], 0) for side in ("from", "to")}
+    if hidden < 1 and fit["ease"] not in ("in", "in-out"):  # only a slow start tells how far away it began: the others begin where they come into sight
+        at, soon = fit["path"](ms[[0, 0]] + (0, 1))[:, :2]
+        speed = np.where(np.abs(soon - at) > 1e-4, soon - at, 1e-4)
+        ago = (np.where(speed > 0, corner[0] + sides[0], (s.w, s.h) - corner[0]) / np.abs(speed)).min()
+        fit["start"], fit["from"][:2] = ms[0] - ago, at - speed * ago
     travel = float(np.hypot(*(fit["to"] - fit["from"])[:2])) * s.ratio
     scale = [max(float(fit[side][2] / (reach / 2)), 0) for side in ("from", "to")]
     grow = scale[1] / max(scale[0], 0.01) if scale[1] > scale[0] else scale[0] / max(scale[1], 0.01)
     turn = float(np.degrees((fit["to"] - fit["from"])[3] / (reach / 2)))
     short = min(s.w, s.h) * s.ratio
-    moves = travel > 0.012 * short or grow > 1.05 or abs(turn) > TURN
+    begun, done = fit["path"](ms[solid][[0, -1]])  # what was seen of it
+    moves = np.hypot(*(done - begun)[:2]) * s.ratio > 0.012 * short or abs(np.log(done[2] / begun[2])) > np.log(1.05) or abs(turn) > TURN
     if alive and (moves and (grow > 6 or min(scale) ** 2 * track.size.prod() < LARGE * s.w * s.h) or fit["rms"] * s.ratio > 0.04 * max(travel, 0.02 * short)):
         return []
     stray = max(0.5, 0.12 * float(np.ptp(shape[solid, :3], 0).max())) if moves else 0.012 * min(s.w, s.h)
@@ -894,15 +965,12 @@ def _describe(s: Stretch, tube: Tube, track: Track, alive: bool = False) -> list
         if cut_off:
             data["cut_off"] = True
         if fit["ease"] != "linear":
-            data["peak"] = round(fit["peak"])
-        data |= {"curve": fit["alike"], "seen": [round(v) for v in fit["seen"]], "off": round(fit["rms"] * s.ratio, 1)}
+            data["peak"] = round(max(fit["peak"], fit["start"]))
+        data |= {"curve": fit["alike"], "seen": [round(max(v, fit["start"])) for v in fit["seen"]], "off": round(fit["rms"] * s.ratio, 1)}
         events.append(_event("move", fit["start"], fit["end"], conf, err, **data))
-    fade = track.pose[:, 4]
-    fades = float(np.ptp(fade)) > 0.4 and int(((fade > 0.15) & (fade < 0.85)).sum()) > 1
-    begin, settled = s.ms[track.frames[0]], fit["end"] if moves else last
-    if fades and not moves:
-        faded = fit_ease(ms, fade[:, None] * 40, first, last)
-        begin, settled = min(begin, max(faded["start"], begin - 2 * s.frame_ms)), faded["end"]
+    begin, settled = ms[0], fit["end"] if moves else last
+    if fades:
+        begin, settled = min(begin, faded["start"]), max(faded["end"], fit["end"]) if moves else faded["end"]
     style = "slide" if moves and travel > 0.05 * short else "fade" if fades else "pop"
     if not track.before:
         events.append(_event("appear", begin, max(begin, settled), conf, s.frame_ms / 2, box=boxes[1], style=style))
@@ -910,12 +978,6 @@ def _describe(s: Stretch, tube: Tube, track: Track, alive: bool = False) -> list
         gone = s.ms[track.frames[-1] + 1]
         events.append(_event("vanish", gone, gone, conf, s.frame_ms / 2, box=boxes[0], style=style))
     return events
-
-
-def _inside(s: Stretch, track: Track, j: int) -> bool:
-    """The picture's edge does not cut into the thing in row j."""
-    half = track.size * np.exp(track.pose[j, 2]) / 2
-    return bool((track.pose[j, :2] - half > 1).all() and (track.pose[j, :2] + half < (s.w - 2, s.h - 2)).all())
 
 
 def _instant(s: Stretch, tube: Tube, parts: list[tuple[np.ndarray, float]], known: list[Thing]) -> list[Event]:
@@ -958,8 +1020,10 @@ def _crisp(s: Stretch, tube: Tube, parts: list[tuple[np.ndarray, float]]) -> boo
 def _things(s: Stretch, active: np.ndarray, sways: bool) -> tuple[list[Event], dict]:
     """Everything that changes inside one shot beside the camera, and a summary of what never settles."""
     alive = sways or float(np.median((active[1:] > FAINT).mean((1, 2)))) > 0.022
+    pulses = []
     if not alive:
-        active = _slowly(s, active)
+        pulses, taken = _pulses(s, active)
+        active = np.where(taken, 0, _slowly(s, active))
     tubes, restless, whole = _tubes(s, active)
     events, living = [], restless.copy()
     fit = [t for t in tubes if s.ms[t.last] - s.ms[t.first] <= LONG_MS and restless[t.cells].mean() <= 0.6 and (t.calm < STILL or t.peak > 90) and t.cells.mean() < 0.6]
@@ -997,22 +1061,106 @@ def _things(s: Stretch, active: np.ndarray, sways: bool) -> tuple[list[Event], d
         for tube in group:
             if not one(tube, known):
                 living[tube.cells] = True
-    events += _light(s, whole)
+    events = _loops(s, events) + _light(s, whole) + pulses
     return events, {"living": round(float(living.mean()), 2)}
 
 
 def _light(s: Stretch, whole: np.ndarray) -> list[Event]:
-    """The whole picture gets lighter, darker or another tone, and stays that way."""
+    """The whole picture gets lighter, darker or another tone and stays that way, or it flickers."""
     out, level = [], s.level
-    shines = np.array([False, *(s.light(k - 1, k) is not None for k in range(1, len(s)))])
-    for a, b in runs(whole | shines):
-        if a < 4 or b > len(s) - 4 or whole[a:b].any() and b - a > 3 or s.moved(a - 1, b) >= 2:
+    lit = whole | [False, *(s.light(k - 1, k) is not None for k in range(1, len(s)))]
+    box, step = [0, 0, round(s.w * s.ratio), round(s.h * s.ratio)], np.diff(level, prepend=level[0])
+    lit_steps = np.flatnonzero(lit & (np.abs(step) > 2))
+    turns = np.array([b for a, b in zip(lit_steps, lit_steps[1:]) if step[a] * step[b] < 0 and s.ms[b] - s.ms[a] < LOOP_MS], int)
+    for many in np.split(turns, np.flatnonzero(np.diff(s.ms[turns]) > LOOP_MS) + 1):
+        if len(many) > 2:
+            a, b = many[0] - 1, many[-1]
+            out.append(_event("change", s.ms[a], s.ms[b], 0.7, s.frame_ms, box=box, style="cut", times=len(many) // 2 + 1))
+            lit[a : b + 2] = False
+    for a, b in runs(bridged(lit, round(GAP_MS / s.frame_ms))):
+        if a < 4 or b > len(s) - 4 or s.moved(a - 1, b) >= 2:
             continue
         light = s.light(a - 1, b + 2)
+        if not light and b - a > 3:
+            continue
         if abs(light[0] - 1) > 0.1 if light else abs(np.median(level[b : b + 6]) - np.median(level[a - 6 : a])) > 2:
-            data = {"box": [0, 0, round(s.w * s.ratio), round(s.h * s.ratio)], "style": "cut" if b - a < 4 else "fade"}
-            out.append(_event("change", s.ms[a], s.ms[b - 1], 0.7, s.frame_ms / 2, **data, **({"light": round(light[0], 2)} if light else {})))
+            more = {"light": round(light[0], 2)} if light else {}
+            out.append(_event("change", s.ms[a], s.ms[b - 1], 0.7, s.frame_ms / 2, box=box, style="cut" if b - a < 4 else "fade", **more))
     return out
+
+
+def _loops(s: Stretch, events: list[Event]) -> list[Event]:
+    """What comes and goes, or moves to and fro, in one place again and again is one thing told once: a caret, a pulsing dot."""
+    out, chains = [], []
+    for e in sorted(events, key=lambda e: e.start):
+        chain = next((c for c in chains if e.start - c[-1].end < LOOP_MS and _undoes(s, c[-1], e)), None)
+        if chain:
+            chain.append(e)
+        else:
+            chains.append([e])
+    for chain in chains:
+        if len(chain) < 4:
+            out += chain
+            continue
+        first, turns = chain[0], np.diff([e.start for e in chain[::2]])
+        more = {"times": (len(chain) + 1) // 2} | ({"every": round(float(turns.mean()))} if turns.std() < 0.2 * turns.mean() else {})
+        kept = {k: first.data[k] for k in ("box", "style", "box_from", "box_to", "scale", "rotate") if k in first.data}
+        out.append(_event("move" if first.kind == "move" else "change", first.start, chain[-1].end, min(e.conf for e in chain), first.err, **kept, **more))
+    return out
+
+
+def _pulses(s: Stretch, active: np.ndarray) -> tuple[list[Event], np.ndarray]:
+    """What gets lighter and darker in a steady beat and never rests, such as a pulsing dot or a spinner, and the cells it fills."""
+    rows, cols = active.shape[1:]
+    busy, taken, out = active > FAINT, np.zeros((rows, cols), bool), []
+    first, last = busy.argmax(0), len(s) - 1 - busy[::-1].argmax(0)
+    lasting = s.ms[last] - s.ms[first] > 3 * PULSE_MS
+    ys, xs = np.nonzero(lasting & (busy.sum(0) > 0.3 * (last - first)))
+    if not 1 < len(ys) < 0.3 * rows * cols or s.moved(0, len(s) - 1) > 2:
+        return out, taken
+    level = np.stack([cv2.resize(image[: rows * CELL, : cols * CELL], (cols, rows), interpolation=cv2.INTER_AREA)[ys, xs] for image in s.luma]).astype(np.float32)
+    at = np.searchsorted(s.ms, np.arange(s.ms[0], s.ms[-1], s.frame_ms) - 1)[:, None]  # frames left out as copies are back in their place
+    level, seen = level[at[:, 0]], (at >= first[ys, xs]) & (at <= last[ys, xs])
+    level = (level - (level * seen).sum(0) / seen.sum(0)) * seen
+    alike = np.fft.irfft(np.abs(np.fft.rfft(level, 2 * len(at), axis=0)) ** 2, axis=0)[: len(at)]
+    alike /= np.maximum(alike[0], 1e-6) * np.maximum(1 - np.arange(len(at))[:, None] / seen.sum(0), 0.2)
+    low, high = round(PULSE_MS / s.frame_ms), len(at) // 2
+    inner = alike[low : high + 1]
+    peak = np.where((inner[1:-1] >= inner[:-2]) & (inner[1:-1] > inner[2:]), inner[1:-1], 0)
+    top = (peak > 0.7) & (peak > 0.9 * peak.max(0))  # twice the beat fits as well: the first one counts
+    beat = np.where(top.any(0) & (alike[:low].min(0) < 0.5), top.argmax(0) + low + 1, 0)
+    place = np.zeros((rows, cols), int)
+    place[ys, xs] = beat
+    count, labels = cv2.connectedComponents(cv2.dilate((place > 0).astype(np.uint8), BLOCK), connectivity=4)
+    for k in range(1, count):
+        mine = (labels == k) & (place > 0)
+        every, a, b = float(np.median(place[mine])), int(np.median(first[mine])), int(np.median(last[mine]))
+        times = (s.ms[b] - s.ms[a]) / (every * s.frame_ms)
+        if mine.sum() < 2 or times < 2.5:
+            continue
+        y, x = np.nonzero(mine)
+        taken[max(y.min() - 2, 0) : y.max() + 3, max(x.min() - 2, 0) : x.max() + 3] = True
+        box = [round(float(v) * CELL * s.ratio) for v in (x.min(), y.min(), np.ptp(x) + 1, np.ptp(y) + 1)]
+        out.append(_event("change", s.ms[a], s.ms[b], 0.8, 2 * s.frame_ms, box=box, times=round(times), every=round(every * s.frame_ms)))
+    return out, taken
+
+
+def _undoes(s: Stretch, last: Event, e: Event) -> bool:
+    """After this change everything there is as it was before the last one."""
+    if "move" in (last.kind, e.kind):
+        return last.kind == e.kind and all(_overlap(last.data[a], e.data[b]) > 0.6 for a, b in (("box_from", "box_to"), ("box_to", "box_from")))
+    if _overlap(last.data["box"], e.data["box"]) < 0.6 or "times" in last.data or "times" in e.data:
+        return False
+    before, after = max(int(np.searchsorted(s.ms, last.start - 1)) - 1, 0), min(int(np.searchsorted(s.ms, e.end + 1)), len(s) - 1)
+    x, y, w, h = (round(v / s.ratio) for v in e.data["box"])
+    there = s.apart(before, after)[max(y, 0) : y + h, max(x, 0) : x + w]
+    return there.size > 0 and float((there > CLEAR).mean()) < 0.1
+
+
+def _overlap(one: list[int], two: list[int]) -> float:
+    """Shared part of two boxes, 0 to 1."""
+    w, h = (max(min(one[k] + one[k + 2], two[k] + two[k + 2]) - max(one[k], two[k]), 0) for k in (0, 1))
+    return w * h / max(one[2] * one[3] + two[2] * two[3] - w * h, 1)
 
 
 def _groups(tubes: list[Tube]) -> list[list[Tube]]:

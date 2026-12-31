@@ -25,7 +25,7 @@ Boxes are `[x, y, w, h]` in source pixels. Levels are dB. Pan runs from -1 (left
 | picture | `flash` | `colour` |
 | picture | `camera` | `move`: pan_left, pan_right, tilt_up, tilt_down, zoom_in, zoom_out, rotate, shake. `amount`: pixels for pans, tilts and shake, a ratio for zooms, degrees for rotate. `centre`: [x, y] a zoom goes towards. `ease`, `curve`, `made_by`: camera, edit, unknown. `evidence`: why. `fixed`: a box that stays put while the page slides |
 | picture | `move` | something travels, scales or turns inside the shot: `box_from`, `box_to`, `scale`, `rotate`, `ease`, `curve`, `overshoot`, `peak` (ms of top speed), `what`, `cut_off`: the shot ends before the move does, `colour`: its main colour, when it has one |
-| picture | `appear`, `vanish`, `change` | `box`, `style`, `what`, `colour`. `light`: the whole picture is this many times as bright afterwards, as when a page dims behind a window that opens, or when the sun comes out |
+| picture | `appear`, `vanish`, `change` | `box`, `style`, `what`, `colour`. `light`: the whole picture is this many times as bright afterwards, as when a page dims behind a window that opens, or when the sun comes out. `times`: what comes and goes, pulses or flickers is told once, with how often and, when it keeps a beat, `every` how many ms. A `move` with `times` goes to and fro |
 | picture | `freeze` | nothing at all changes |
 | picture | `ending` | how the video stops, from where its last picture stands still: `still_for` (ms), `sound_after` (ms the sound goes on after the last picture), `loops` (the last frame leads into the first), `cut_off` (speech: the last sentence breaks off) |
 | picture | `speed` | `from`, `to` playback speed |
