@@ -8,7 +8,6 @@ from __future__ import annotations
 import io
 import os
 from collections import defaultdict
-from collections.abc import Iterable
 from concurrent.futures import ThreadPoolExecutor
 from functools import lru_cache
 from itertools import pairwise
@@ -180,12 +179,14 @@ class Track:
             write(draw, (x + 4, y + TILE + 5), said, size, VOICE, bold=False)
 
 
-def sheet(cells: list[Cell], w: int, h: int, cols: int, track: Track | None = None, end: float = 0) -> Image.Image:
+def sheet(cells: list[Cell | None], w: int, h: int, cols: int, track: Track | None = None, end: float = 0) -> Image.Image:
     """Frames in reading order. Above each: its time. Below, if there is a track: the sound until the next one."""
     tall = h + TILE + (LANE if track else 0)
     page = Image.new("RGB", (cols * w, ceil(len(cells) / cols) * tall), DARK)
     draw = ImageDraw.Draw(page)
     for i, cell in enumerate(cells):
+        if cell is None:  # the rest of a row
+            continue
         x, y = i % cols * w, i // cols * tall
         draw.rectangle((x, y, x + w - 3, y + TILE - 1), BANDS[cell.shot % 2])
         if cell.first:
@@ -513,12 +514,12 @@ def full(image: np.ndarray) -> Image.Image:
     return Image.fromarray(image if scale == 1 else shrink(image, round(w * scale), round(h * scale)))
 
 
-def shape_for(count: int, ratio: float, lane: bool) -> tuple[int, int, int]:
+def shape_for(count: int, ratio: float) -> tuple[int, int, int]:
     """The largest cells that still put `count` of them on one sheet: width, height, columns."""
     for area in range(1600, 27, -4):
         w, h = slot(ratio, area)
-        cols, rows = grid(w, h + TILE + (LANE if lane else 0))
-        if cols * rows >= count and fits(cols * w, rows * (h + TILE + (LANE if lane else 0))):
+        cols, rows = grid(w, h + TILE)
+        if cols * rows >= count and fits(cols * w, rows * (h + TILE)):
             return w, h, min(cols, count)
     w, h = slot(ratio, 28)
     return w, h, grid(w, h + TILE)[0]
@@ -528,8 +529,3 @@ def capacity(ratio: float) -> int:
     w, h = slot(ratio, 28)
     cols, rows = grid(w, h + TILE)
     return cols * rows
-
-
-def pages(cells: Iterable[Cell], per: int) -> list[list[Cell]]:
-    cells = list(cells)
-    return [cells[i : i + per] for i in range(0, len(cells), per)]

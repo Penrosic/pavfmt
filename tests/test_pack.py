@@ -73,6 +73,12 @@ def test_brief_says_when_a_sound_comes_against_the_cut_and_leaves_empty_lanes_ou
     assert "said:" not in text and "text:" not in text
 
 
+def test_a_very_short_shot_is_called_an_insert():
+    shots = [event("shot", 0, 1000, id="S01", n=1), event("shot", 1000, 1120, id="S02", n=2, insert=True), event("shot", 1120, 3000, id="S03", n=3)]
+    text = brief.render(timeline([*shots, event("cut", 1000, frame=25)]), [])
+    assert "S02 1.00-1.12 (0.12 s) 3-frame insert f25 · hard cut" in text and text.count("insert") == 1
+
+
 def test_brief_never_claims_what_was_not_measured():
     made = timeline(SHOTS)
     made["source"]["measured"] = ["shots"]
@@ -203,12 +209,12 @@ def test_only_what_a_viewer_notices_is_told_and_the_rest_is_counted():
 
 
 def test_a_shared_look_is_told_once():
-    usual = {"role": "label", "box": [60, 400, 200, 30], "height": 27, "colour": "#fefefe"}
+    usual = {"role": "label", "box": [60, 400, 200, 30], "height": 27, "colour": "#fefefe", "highlight": "#ffd400"}
     names = [event("text", 100 * i, 100 * i + 90, "text", id=f"text{i}", text=f"name {i}", **usual) for i in range(4)]
     odd = event("text", 2000, 2900, "text", id="text9", text="other", role="label", box=[60, 900, 200, 60], height=60, colour="#d01010")
     text = brief.render(timeline([*SHOTS, *names, odd]), [])
     assert "0.10-0.19 “name 1”, label ·" in text and "“other”, label, at 60,900,200,60, red, letters 60 px high" in text
-    assert "Labels: 5, usually letters 27 px high, white" in text
+    assert "Labels: 5, usually letters 27 px high, white, the newest word is yellow" in text
 
 
 def test_diff_and_listen_write_their_files(pack):
@@ -228,9 +234,26 @@ def test_notes_reach_the_brief_and_unsupported_ones_do_not(pack, tmp_path):
     assert "1 of 2 shots" in text
 
 
+@pytest.mark.parametrize("box", [["--box", "40,20,100,40"], ["--box", "40,", "20,", "100,", "40"]])
+def test_several_times_at_once_and_a_box_in_any_shell(pack, capsys, box):
+    main(["look", str(pack.folder), *box, "1.2", "1.4-1.6", "--every"] if len(box) == 2 else ["look", str(pack.folder), "1.2", "1.4-1.6", "--every", *box])
+    found = capsys.readouterr().out
+    assert "1.20_40-20-100-40.webp" in found and "5 frames, 1.40 to 1.56" in found
+    main(["at", str(pack.folder), "0.5,1.0-1.2"])
+    assert capsys.readouterr().out.count("· S0") == 2
+
+
+def test_many_short_stretches_share_sheets(pack, capsys):
+    main(["look", str(pack.folder), "0.9-1.1", "1.4-1.6", "2.0-2.2", "2.5-2.7", "--every"])
+    found = capsys.readouterr().out.strip().splitlines()
+    assert len(found) == 1 and "22 frames, 0.88 to 2.68" in found[0]
+    look.look(pack, "0.9-1.1 2.5-2.7", fps=5)
+
+
 def test_a_second_run_reuses_the_pack(pack, video, capsys):
-    main([str(video)])
-    assert capsys.readouterr().out.startswith("# two shots.mp4")
+    for given in (video, pack.folder):
+        main([str(given)])
+        assert capsys.readouterr().out.startswith("# two shots.mp4")
 
 
 def test_a_failing_analyser_leaves_a_warning_and_the_rest_goes_on(tmp_path, monkeypatch):

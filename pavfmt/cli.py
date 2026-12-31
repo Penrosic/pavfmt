@@ -30,6 +30,7 @@ pavfmt look PACK 6.75                     a full-size frame; 6.4-7.1 for a sheet
             [--box x,y,w,h]               that part only, from the original pixels
             [--diff]                      with two times, 6.70,6.77: what changed
 pavfmt listen PACK 6-9                    the sound as a picture, as text and as a .wav
+            at, look and listen take several times at once: look PACK 3.2 6.4-7.1
 pavfmt note PACK FILE                     add what you saw to the brief: lines of  target | picture | text
 
 PACK is the .pavfmt folder or the video it was made from. Times are seconds."""
@@ -139,6 +140,8 @@ def finish(timeline: dict, job: Job, folder: Path) -> dict:
 
 
 def make(video: Path, out: Path | None, again: bool) -> str:
+    if (video / "timeline.json").is_file():
+        return Pack(video).render()
     if not video.is_file():
         raise SystemExit(f"There is no file {video}.")
     folder = folder_for(video, out)
@@ -159,6 +162,46 @@ def make(video: Path, out: Path | None, again: bool) -> str:
     return text
 
 
+def closer(args: list[str]) -> str:
+    """The commands that work on a finished pack. Each takes several times at once."""
+    p = argparse.ArgumentParser(prog="pavfmt", usage=HELP, add_help=False)
+    p.add_argument("command")
+    p.add_argument("pack")
+    p.add_argument("what", nargs="*")
+    p.add_argument("--every", action="store_true")
+    p.add_argument("--fps", type=float)
+    p.add_argument("--box", nargs="+", default=[])
+    p.add_argument("--diff", action="store_true")
+    a = p.parse_args(args)
+    # a box may be written with spaces, or stand before the time
+    numbers = [n for n in ",".join(a.box).split(",") if n]
+    what = numbers[4:] + a.what
+    if not what:
+        raise SystemExit(f"Say what: pavfmt {a.command} PACK {'FILE' if a.command == 'note' else '6.4-7.1'}")
+    if a.command == "note":
+        if not Path(what[0]).is_file():
+            raise SystemExit(f"There is no file {what[0]}. Write the lines to a file first.")
+        return notes.note(Pack.open(a.pack), Path(what[0]))
+    pack = Pack.open(a.pack)
+    if a.command == "at":
+        times = [t for w in what for t in w.split(",") if t]
+        return "\n\n".join(notes.at(pack, w) for w in (times if all(map(notes.is_time, times)) else [" ".join(what)]))
+    from . import look
+
+    if a.command == "listen":
+        return "\n\n".join(look.listen(pack, w) for w in what)
+    try:
+        box = [round(float(n)) for n in numbers[:4]]
+    except ValueError:
+        box = [0]
+    if len(box) not in (0, 4):
+        raise SystemExit("--box needs four numbers: x,y,width,height.")
+    moments = [w for w in what if "-" not in w]
+    spans = [w for w in what if "-" in w]
+    asked = ([",".join(moments)] if moments else []) + ([" ".join(spans)] if spans else [])
+    return "\n".join(look.look(pack, w, box or None, a.every, a.fps, a.diff) for w in asked)
+
+
 def main(args: list[str] | None = None) -> None:
     for stream in (sys.stdout, sys.stderr):
         stream.reconfigure(encoding="utf-8", errors="replace")
@@ -167,35 +210,9 @@ def main(args: list[str] | None = None) -> None:
         return print(HELP)
     if args[0] == "--version":
         return print(tool())
-    p = argparse.ArgumentParser(prog="pavfmt", usage=HELP, add_help=False)
     if args[0] in ("at", "listen", "look", "note"):
-        p.add_argument("command")
-        p.add_argument("pack")
-        p.add_argument("what")
-        if args[0] == "look":
-            p.add_argument("--every", action="store_true")
-            p.add_argument("--fps", type=float)
-            p.add_argument("--box", type=lambda s: [round(float(v)) for v in s.split(",")])
-            p.add_argument("--diff", action="store_true")
-        a = p.parse_args(args)
-        pack = Pack.open(a.pack)
-        if a.command == "at":
-            print(notes.at(pack, a.what))
-        elif a.command == "look":
-            from . import look
-
-            if a.box and len(a.box) != 4:
-                raise SystemExit("--box needs four numbers: x,y,width,height.")
-            print(look.look(pack, a.what, a.box, a.every, a.fps, a.diff))
-        elif a.command == "note":
-            if not Path(a.what).is_file():
-                raise SystemExit(f"There is no file {a.what}. Write the lines to a file first.")
-            print(notes.note(pack, Path(a.what)))
-        else:
-            from .look import listen
-
-            print(listen(pack, a.what))
-        return
+        return print(closer(args))
+    p = argparse.ArgumentParser(prog="pavfmt", usage=HELP, add_help=False)
     p.add_argument("video", type=Path)
     p.add_argument("--out", type=Path)
     p.add_argument("--again", action="store_true")

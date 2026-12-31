@@ -21,6 +21,10 @@ def when(text: str) -> tuple[float, float]:
     return start, end
 
 
+def is_time(text: str) -> bool:
+    return bool(re.fullmatch(r"[\d.\s-]+", text))
+
+
 def inside(pack: Pack, start: float, end: float) -> tuple[float, float]:
     length = pack.timeline["source"]["duration"]
     if start >= length:
@@ -31,7 +35,7 @@ def inside(pack: Pack, start: float, end: float) -> tuple[float, float]:
 def at(pack: Pack, given: str) -> str:
     """What was measured at a time, or where a phrase is said or shown."""
     late = given.isdigit() and int(given) * 1000 >= pack.timeline["source"]["duration"]  # "2026" is a word here
-    if late or not re.fullmatch(r"[\d.\s-]+", given):
+    if late or not is_time(given):
         return find(pack.timeline, pack.findings, given)
     text = around(pack.timeline, *inside(pack, *when(given)))
     if len(text) > LIMIT:

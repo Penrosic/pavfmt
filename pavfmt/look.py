@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import wave
 
 import cv2
@@ -11,7 +12,7 @@ from PIL import Image, ImageDraw
 from .brief import clock, shots_of
 from .notes import at, inside, when
 from .pack import Pack
-from .sheets import INK, TILE, Cell, Track, capacity, fits, frame_at, full, pages, save, shape_for, sheet, shrink, sound_picture, strip_times, write
+from .sheets import INK, TILE, Cell, Track, capacity, fits, frame_at, full, grid, save, shape_for, sheet, shrink, slot, sound_picture, strip_times, write
 
 SHEETS = 4  # the most one `look` may write
 
@@ -65,37 +66,74 @@ def look(pack: Pack, given: str, box: list[int] | None = None, every: bool = Fal
             moved = "" if abs(f.ms - asked) < 6 else f" (asked {clock(asked)})"
             lines.append(f"{pack.folder / name} · {cost:,} tokens · frame {f.index} at {clock(f.ms)}{moved}")
         return "\n".join(lines)
-    return stretch(pack, *inside(pack, *when(given)), given, box, every, fps, tail)
+    return stretch(pack, [inside(pack, *when(g)) for g in given.split()], box, every, fps, tail)
 
 
-def stretch(pack: Pack, start: float, end: float, given: str, box, every: bool, fps: float | None, tail: str) -> str:
+def stretch(pack: Pack, spans: list[tuple[float, float]], box, every: bool, fps: float | None, tail: str) -> str:
+    """Frames of one stretch as large as they fit, or of several on shared sheets, each beginning a new row."""
     media = pack.media
     shape = box[2:] if box else (media.width, media.height)
     ratio = shape[0] / shape[1]
-    first, last = frame_at(media, start), max(frame_at(media, start), int(np.searchsorted(media.times, end - 0.5)) - 1)
-    chosen = list(range(first, last + 1))
-    if fps:
-        chosen = sorted({frame_at(media, ms) for ms in np.arange(media.times[first], end - 0.5, 1000 / fps)})
-    elif not every and len(chosen) > 12:
-        chosen = [chosen[round(i)] for i in np.linspace(0, len(chosen) - 1, 12)]
-    most = SHEETS * capacity(ratio)
-    if len(chosen) > most:
-        raise SystemExit(f"{len(chosen)} frames are too many. Ask for at most {most}: {most / media.fps:.1f} s with --every, or a lower --fps.")
-    per = min(len(chosen), capacity(ratio))
-    w, h, cols = shape_for(per, ratio, lane=False)
-    cells = []
-    for f in media.frames(max(0, start - 1000), end + 1000, pick=set(chosen)):
-        number, fresh = shot_of(pack, f.ms)
-        part = crop(f.image, box)
-        cells.append(Cell(f.ms, shrink(enlarge(part) if box else part, w - 2, h).copy(), number, fresh))
+    some = 12 if len(spans) == 1 else 6
+    rows, skipped = [], 0
+    for start, end in spans:
+        first, last = frame_at(media, start), max(frame_at(media, start), int(np.searchsorted(media.times, end - 0.5)) - 1)
+        chosen = list(range(first, last + 1))
+        if fps:
+            chosen = sorted({frame_at(media, ms) for ms in np.arange(media.times[first], end - 0.5, 1000 / fps)})
+        elif not every and len(chosen) > some:
+            chosen = [chosen[round(i)] for i in np.linspace(0, len(chosen) - 1, some)]
+        rows.append(chosen)
+        skipped += last - first + 1 - len(chosen)
+    w, h, cols, per = layout([len(r) for r in rows], ratio, media.fps)
+    wanted = {i for r in rows for i in r}
+    seen = {}
+    for a, b in reaches(spans):
+        for f in media.frames(max(0, a - 1000), b + 1000, pick=wanted - set(seen)):
+            part = crop(f.image, box)
+            seen[f.index] = Cell(f.ms, shrink(enlarge(part) if box else part, w - 2, h).copy(), *shot_of(pack, f.ms))
+    cells = [seen.get(i) for r in rows for i in r + [-1] * (-len(r) % cols if len(rows) > 1 else 0)]
+    kind = "every" if every else f"{fps:g}fps" if fps else "some"
+    name = f"look/{clock(spans[0][0])}-{clock(spans[-1][1])}_{kind}{tail}"
+    if len(spans) > 1:
+        name += f"_{len(spans)}parts-{hashlib.sha1(repr(spans).encode()).hexdigest()[:4]}"
     lines = []
-    for n, page in enumerate(pages(cells, per)):
-        kind = "every" if every else f"{fps:g}fps" if fps else "some"
-        name = f"look/{clock(start)}-{clock(end)}_{kind}{tail}{f'_{n + 1}' if len(cells) > per else ''}.webp"
-        cost = save(sheet(page, w, h, cols), pack.folder / name, sharp=bool(box))
-        lines.append(f"{pack.folder / name} · {cost:,} tokens · {len(page)} frames, {clock(page[0].ms)} to {clock(page[-1].ms)}")
-    skipped = last - first + 1 - len(chosen)
+    for n in range(0, len(cells), per):
+        page = cells[n : n + per]
+        shown = [c for c in page if c]
+        file = pack.folder / f"{name}{f'_{n // per + 1}' if len(cells) > per else ''}.webp"
+        cost = save(sheet(page, w, h, cols), file, sharp=bool(box))
+        lines.append(f"{file} · {cost:,} tokens · {len(shown)} frames, {clock(shown[0].ms)} to {clock(shown[-1].ms)}")
     return "\n".join(lines) + (f"\n{skipped} frames between them are not shown. Add --every for all." if skipped and not fps else "")
+
+
+def layout(counts: list[int], ratio: float, rate: float) -> tuple[int, int, int, int]:
+    """Cell width and height, columns, and cells to a sheet."""
+    if sum(counts) > SHEETS * capacity(ratio):
+        most = SHEETS * capacity(ratio)
+        raise SystemExit(f"{sum(counts)} frames are too many. Ask for at most {most}: {most / rate:.1f} s with --every, or a lower --fps.")
+    if len(counts) == 1:
+        per = min(counts[0], capacity(ratio))
+        return *shape_for(per, ratio), per
+    sheets = min(max(1, round(sum(counts) / 24)), SHEETS - 1)
+    for area in (324, 256, 196, 144, 112, 84, 64, 46, 28):
+        w, h = slot(ratio, area)
+        cols = min(max(counts), grid(w, h + TILE)[0])
+        rows = next(r for r in range(40, 0, -1) if r == 1 or fits(cols * w, r * (h + TILE)))
+        if sum(-(-n // cols) for n in counts) <= rows * sheets:
+            break
+    return w, h, cols, cols * rows
+
+
+def reaches(spans: list[tuple[float, float]]) -> list[tuple[float, float]]:
+    """Stretches worth decoding in one go: those less than two seconds apart."""
+    found = []
+    for a, b in sorted(spans):
+        if found and a - found[-1][1] < 2000:
+            found[-1] = found[-1][0], max(b, found[-1][1])
+        else:
+            found.append((a, b))
+    return found
 
 
 def change(a, b, box) -> Image.Image:

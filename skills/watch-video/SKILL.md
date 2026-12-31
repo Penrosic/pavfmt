@@ -10,13 +10,13 @@ You cannot take in a video. `pavfmt` measures it and gives you text and pictures
 
 If the command is missing, install it once: `uv tool install git+https://github.com/Penrosic/pavfmt`. If the shell still does not find it, it is in the folder that `uv tool dir --bin` prints.
 
-## 1. Make the pack
+## 1. Get the brief
 
     pavfmt VIDEO
 
-This writes a folder, `VIDEO.pavfmt`, called PACK below, and prints `PACK/brief.md`. Read the whole print, uncut by `head` or `tail`. Then you have read the brief: do not open the file as well. If PACK was there before you came, open `PACK/brief.md` and skip this command.
+This prints the brief and saves everything in the folder `VIDEO.pavfmt`, called PACK below. If the folder is there already, it prints at once, so there is no need to look for it first. Read the whole print, uncut by `head` or `tail`. It is the same text as `PACK/brief.md`: do not open that as well, unless you cannot run commands.
 
-A minute of video can take several minutes, so give the command ten minutes or run it in the background. If it is cut off, run it again: it goes on where it stopped.
+A new video takes minutes. Give the command ten, or run it in the background. If it is cut off, run it again: it goes on where it stopped.
 
 If the question is about words, times, counts, cuts, beats or sounds, the brief has the answer: give it and stop.
 
@@ -45,9 +45,11 @@ Open what you need together, not one by one.
     pavfmt look PACK 6.70,6.77 --diff                two frames and what changed between them
     pavfmt listen PACK 6-9                           the sound as a picture, as text and as a .wav
 
-Times are seconds, as printed on the pictures. Boxes are x,y,width,height in pixels of the video. Try `at` first: it costs almost nothing.
+`look` and `listen` write a picture and print where it is. Open it: you have seen nothing until you do. Times are seconds, as printed on the pictures. Boxes are x,y,width,height in pixels of the video. `at`, `look` and `listen` take several times at once: `pavfmt look PACK 3.2 6.4-7.1 20.6`. Try `at` first: it costs almost nothing.
 
-## 4. Save what you saw
+## 4. Leave what you saw to others
+
+Skip this when only the user reads your answer. Do it when someone uses the pack after you: a model that can only read text, a helper on another part, or a user who asks for a breakdown to keep.
 
 Write one line per finding to a file, then run `pavfmt note PACK FILE`:
 
@@ -55,7 +57,7 @@ Write one line per finding to a file, then run `pavfmt note PACK FILE`:
     W4 | film/03.webp | The camera whips left and the cut hides in the smeared frame at 6.73
     8.10-8.60 | look/8.10-8.60_every.webp | She glances off camera
 
-The first part is a shot, an item from **To settle**, or a time. The second is the picture that shows it. The brief then carries your words, so the next reader knows it even if it can only read text. Do this when you were asked to describe or break down the video, not for one quick question.
+The first part is a shot, an item from **To settle**, or a time. The second is the picture that shows it. The brief then carries your words.
 
 ## Rules
 

@@ -1,0 +1,10 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "pavfmt",
+  "version": "0.1.0",
+  "description": "Lets your agent watch and listen to a video: every shot, move, word, beat and sound, with times.",
+  "author": { "name": "Penrosic", "url": "https://github.com/Penrosic" },
+  "homepage": "https://github.com/Penrosic/pavfmt",
+  "repository": "https://github.com/Penrosic/pavfmt",
+  "keywords": ["video", "audio", "transcript", "editing"]
+}

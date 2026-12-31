@@ -1,0 +1,12 @@
+{
+  "name": "penrosic",
+  "owner": { "name": "Penrosic", "url": "https://github.com/Penrosic" },
+  "description": "Tools from Penrosic.",
+  "plugins": [
+    {
+      "name": "pavfmt",
+      "source": "./",
+      "description": "Lets your agent watch and listen to a video: every shot, move, word, beat and sound, with times."
+    }
+  ]
+}

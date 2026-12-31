@@ -108,7 +108,8 @@ def excused(true, guess):
     """Whether an optional event accounts for a report: same kind, same name, inside its span."""
     name = NAMES.get(true["kind"])
     alike = name not in true["data"] or true["data"][name] == guess["data"].get(name)
-    return alike and true["start"] - REACH[true["kind"]] <= guess["start"] <= true["end"]
+    reach = REACH[true["kind"]]
+    return alike and true["start"] - reach <= guess["start"] <= max(true["end"], true["start"] + reach)
 
 
 def score(pairs):
@@ -379,6 +380,10 @@ def self_check(truths=None):
     assert report["events"]["text"]["recall"] == 0, report["events"]["text"]
     assert (d["ease_right"], d["word_error"], d["tempo_right"], d["tempo_right_or_octave"], d["lead_or_lag_right"]) == (0, 50, 0, 100, 0), d
     assert score({"a": (clip, empty)})["events"]["cut"]["recall"] == 0
+    maybe = {"events": [event("beat1", "music", "beat", 500, optional=True)], "links": []}
+    for at, false in ((505, 0), (495, 0), (900, 1)):  # an optional beat is no false alarm when it is heard a little late or early
+        heard = {"events": [event("beat1", "music", "beat", at)], "links": []}
+        assert score({"a": (maybe, heard)})["events"]["beat"]["said"] == false, at
     print("self-check passed")
 
 
