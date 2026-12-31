@@ -5,7 +5,7 @@ from __future__ import annotations
 import shutil
 import tempfile
 from collections import defaultdict
-from collections.abc import Iterator
+from collections.abc import Iterable, Iterator
 from itertools import chain, count, takewhile
 from pathlib import Path
 from typing import NamedTuple
@@ -35,7 +35,7 @@ def room(shape: tuple[int, ...], kind: type) -> np.ndarray:
 class Frame(NamedTuple):
     index: int
     ms: float
-    image: np.ndarray
+    image: np.ndarray | dict[int | None, np.ndarray]
 
 
 class Door(NamedTuple):
@@ -223,26 +223,43 @@ class Media:
         end: float = float("inf"),
         width: int | None = None,
         fmt: str = "rgb24",
-        pick: set[int] | None = None,
+        pick: set[int] | dict[int, set[int | None]] | None = None,
     ) -> Iterator[Frame]:
         """Every shown frame in [start, end) ms, upright, or only the indexes in `pick`.
 
-        `width` scales by area averaging and keeps the shape.
+        `width` scales by area averaging and keeps the shape. When `pick` gives the widths each frame is wanted in,
+        `image` holds one picture for each.
         """
-        first = int(np.searchsorted(self.times, start - 0.01))
-        box, found = self._reach(None, first)
-        with box:
-            for index, frame in found:
-                if index < first:
-                    continue
-                if self.times[index] >= end - 0.01:
-                    return
-                if pick is None or index in pick:
-                    yield Frame(index, float(self.times[index]), self._pixels(frame, width, fmt))
+        box = None
+        try:
+            for a, b in [(start, end)] if pick is None else self._spans(pick, start, end):
+                first = int(np.searchsorted(self.times, a - 0.01))
+                box, found = self._reach(box, first)
+                for index, frame in found:
+                    if index < first:
+                        continue
+                    if self.times[index] >= b - 0.01:
+                        break
+                    if isinstance(pick, dict) and index in pick:
+                        yield Frame(index, float(self.times[index]), {w: self._pixels(frame, w, fmt) for w in pick[index]})
+                    elif pick is None or index in pick:
+                        yield Frame(index, float(self.times[index]), self._pixels(frame, width, fmt))
+        finally:
+            if box:
+                box.close()
+
+    def _spans(self, pick: Iterable[int], start: float, end: float) -> list[tuple[float, float]]:
+        """The stretches of [start, end) that hold the frames in `pick`, without what lies between key frames and holds none."""
+        at = np.array(sorted(pick), int)
+        at = at[(self.times[at] > start - 0.01) & (self.times[at] < end - 0.01)]
+        group = np.searchsorted(self.keys, self.times[at] + 0.01)
+        near = np.split(at, np.flatnonzero(np.diff(group) > 1) + 1)
+        return [(self.times[part[0]], self.times[part[-1]] + 0.02) for part in near if len(part)]
 
     def _open(self):
         box = av.open(str(self.path))
-        box.streams[self.picture].codec_context.thread_type = "AUTO"
+        code = box.streams[self.picture].codec_context
+        code.thread_type, code.thread_count = "AUTO", 4  # each holds a few frames: 20 were no faster and took 150 MB more at 1080p
         return box
 
     def _reach(self, box, first: int) -> tuple:

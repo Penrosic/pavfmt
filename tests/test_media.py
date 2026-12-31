@@ -46,6 +46,16 @@ def test_reading_from_a_key_frame_starts_there(tmp_path):
     assert next(media.frames(start=media.keys[-1])).ms == media.keys[-1]
 
 
+def test_groups_without_a_wanted_frame_are_not_decoded(tmp_path):
+    media = film(tmp_path / "a.mkv", [40 * i for i in range(60)])
+    whole, decoded, read = [f.image for f in media.frames()], [], media._decoded
+    media._decoded = lambda *a: (decoded.append(f.pts) or f for f in read(*a))
+    first, last = media.frames(pick={1: {None}, 50: {8, None}})
+    assert (first.index, last.index) == (1, 50) and (first.image[None] == whole[1]).all() and (last.image[None] == whole[50]).all()
+    assert last.image[8].shape[1] == 8 and len(decoded) < 30
+    assert [f.index for f in media.frames(start=100, end=1000, pick={1, 5, 24, 25})] == [5, 24]
+
+
 def test_whole_millisecond_times_do_not_bend_the_frame_rate(tmp_path):
     media = film(tmp_path / "a.mkv", [round(i * 1000 / 30) for i in range(25)])
     assert media.fps == pytest.approx(30, abs=0.1) and not media.warnings

@@ -37,23 +37,25 @@ WEIGHTING = np.array(
 
 def loudness(sound: np.ndarray) -> dict:
     """Integrated loudness, true peak and range as EBU R 128 defines them."""
-    power = np.cumsum(sum(np.square(hearing.filtered(sound[:, c], hearing.biquads(WEIGHTING))) for c in range(2)))
-    power = np.concatenate([[0], power])
+    step, total = RATE // 10, 0.0
+    count = len(sound) // step
+    for c in range(2):
+        weighted = hearing.filtered(sound[:, c], hearing.biquads(WEIGHTING))[: count * step]
+        total = total + np.square(weighted, out=weighted).reshape(count, step).sum(1)
+    power = np.concatenate([[0], np.cumsum(total)])
 
-    def windows(seconds: float) -> np.ndarray:
-        size = int(seconds * RATE)
-        ends = np.arange(size, len(power), RATE // 10)
-        return (power[ends] - power[ends - size]) / size
+    def windows(steps: int) -> np.ndarray:
+        return (power[steps:] - power[:-steps]) / (steps * step)
 
     def gated(p: np.ndarray, below: float) -> np.ndarray:
         p = p[db(p) - 0.691 > -70]
         return p[db(p) > db(p.mean()) + below] if len(p) else p
 
-    peak = max(np.abs(hearing.resample(sound[:, c], 4, 1)).max() for c in range(2))
+    peak = max(hearing.true_peak(sound[:, c]) for c in range(2))
     facts = {"peak": round(20 * float(np.log10(max(peak, 1e-6))), 1)}
-    if len(kept := gated(windows(0.4), -10)):
+    if len(kept := gated(windows(4), -10)):
         facts["lufs"] = round(float(db(kept.mean())) - 0.691, 1)
-    if len(kept := gated(windows(3), -20)) > 20:
+    if len(kept := gated(windows(30), -20)) > 20:
         facts["range"] = round(float(np.ptp(np.percentile(db(kept), [10, 95]))), 1)
     return facts
 

@@ -454,25 +454,25 @@ def draw(timeline: dict, job: Job, folder: Path, samples: np.ndarray, rate: int)
             cells.append(Cell(float(times[j]), filling[n].pop(i), names[k], fresh, note))
         store("sheets", file, times[0], stop, lambda: sheet(cells, w, h, cols, track if said else None, stop), times, part)
 
-    def portraits() -> None:
-        for f in media.frames(pick=set(stills)) if stills else ():
-            for k in stills[f.index]:
-                store("stills", f"stills/S{names[k]:02d}.webp", shots[k]["start"], shots[k]["end"], lambda image=f.image: full(image), [f.ms])
-
+    widths: dict[int, set[int | None]] = defaultdict(set)
+    for i in (*needed, *strips):
+        widths[i].add(w - 2)
+    for i in stills:
+        widths[i].add(None)
     with ThreadPoolExecutor(max(3, (os.cpu_count() or 4) // 2)) as pool:
-        large = pool.submit(portraits)
-        for f in media.frames(width=w - 2, pick=set(needed) | set(strips)):
+        for f in media.frames(pick=widths):
+            for k in stills.get(f.index, ()):
+                store("stills", f"stills/S{names[k]:02d}.webp", shots[k]["start"], shots[k]["end"], lambda image=f.image[None]: full(image), [f.ms])
             for n in needed[f.index]:
-                filling[n][f.index] = f.image
+                filling[n][f.index] = f.image[w - 2]
                 if len(filling[n]) == len(pages[n][3]):
                     finish(n)
             if f.index in strips:
-                strip[strips[f.index]] = shrink(f.image, WIDE, STRIP - 2)
+                strip[strips[f.index]] = shrink(f.image[w - 2], WIDE, STRIP - 2)
         for n, got in enumerate(filling):
             if got:  # the file ends early or has a broken frame: show what there is
                 pages[n] = (*pages[n][:3], sorted(got))
                 finish(n)
-        large.result()
         for n, (a, b) in enumerate(pairwise(edges)):
             store("sound", f"sound/{n + 1:02d}.webp", a, b, lambda a=a, b=b: sound_picture(track, a, b, strip))
         for picture in work:

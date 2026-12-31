@@ -26,3 +26,11 @@ def test_only_short_breaks_between_two_stretches_are_bridged():
     mask = np.array([0, 0, 1, 0, 0, 1, 1, 0, 0, 0, 1, 0], bool)
     assert hearing.bridged(mask, 2).tolist() == [False, False, True, True, True, True, True, False, False, False, True, False]
     assert not hearing.bridged(np.zeros(9, bool), 4).any()
+
+
+def test_the_true_peak_is_the_same_in_pieces_and_as_a_whole(monkeypatch):
+    monkeypatch.setattr(hearing, "RATE", 100)  # pieces of 3000 samples
+    sound = np.random.default_rng(2).normal(size=7000).astype(np.float32)
+    sound[2996:3004] = (5, -9, 9, 9, -9, -9, 9, -5)  # highest between two samples where two pieces meet
+    whole = np.abs(hearing.resample(sound, 4, 1))
+    assert hearing.true_peak(sound) == whole.max() > 9 and abs(int(whole.argmax()) - 12000) < 20

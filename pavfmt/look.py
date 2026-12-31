@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import hashlib
 import wave
-from typing import TYPE_CHECKING
 
 import cv2
 import numpy as np
@@ -14,11 +13,6 @@ from .brief import clock, shots_of
 from .notes import at, inside, when
 from .pack import Pack
 from .sheets import INK, TILE, Cell, Track, capacity, fits, frame_at, full, grid, save, shape_for, sheet, shrink, slot, sound_picture, strip_times, tokens, write
-
-if TYPE_CHECKING:
-    from collections.abc import Iterator
-
-    from .media import Frame, Media
 
 SHEETS = 4  # the most one `look` may write
 
@@ -57,7 +51,7 @@ def look(pack: Pack, given: str, box: list[int] | None = None, every: bool = Fal
     if diff or "-" not in given:
         points = [inside(pack, *when(t))[0] for t in given.split(",")]
         picks = {frame_at(media, ms): ms for ms in points}
-        frames = {f.index: f for f in picked(media, set(picks))}
+        frames = {f.index: f for f in media.frames(pick=set(picks))}
         if diff:
             if len(frames) != 2:
                 raise SystemExit("--diff needs two times that show different frames, such as 6.70,6.77.")
@@ -98,7 +92,7 @@ def stretch(pack: Pack, spans: list[tuple[float, float]], box, every: bool, fps:
     grown = growth(*shape) if box else 1
     w, h, cols, per = layout([len(r) for r in rows], ratio, media.fps, tokens(shape[0] * grown, shape[1] * grown))
     seen = {}
-    for f in picked(media, {i for r in rows for i in r}):
+    for f in media.frames(pick={i for r in rows for i in r}):
         part = crop(f.image, box)
         seen[f.index] = Cell(f.ms, shrink(enlarge(part) if box else part, w - 2, h).copy(), *shot_of(pack, f.ms))
     if not seen:
@@ -139,20 +133,6 @@ def layout(counts: list[int], ratio: float, rate: float, largest: int) -> tuple[
     return w, h, cols, cols * rows
 
 
-def picked(media: Media, wanted: set[int], **how) -> Iterator[Frame]:
-    """The frames asked for, each group decoded from the last key frame before it and no further than needed."""
-    groups: list[list[int]] = []
-    key = lambda i: int(np.searchsorted(media.keys, media.times[i] + 0.01))  # how many key frames come up to this one
-    for i in sorted(wanted):
-        if groups and key(i) == key(groups[-1][-1]):
-            groups[-1].append(i)
-        else:
-            groups.append([i])
-    for group in groups:
-        start = media.keys[max(0, key(group[0]) - 1)]
-        yield from media.frames(max(0, start), media.times[group[-1]] + 1, pick=set(group), **how)
-
-
 def change(a, b, box) -> Image.Image:
     """Both frames and the signed change between them, eight times stronger."""
     one, two = (enlarge(crop(f.image, box)) for f in (a, b))
@@ -188,7 +168,7 @@ def listen(pack: Pack, given: str) -> str:
     ratio = media.width / media.height
     wanted = {frame_at(media, ms): ms for ms in strip_times(ratio, start, end)}
     small = max(64, round(3 * TILE * ratio))
-    frames = {wanted[f.index]: f.image for f in picked(media, set(wanted), width=small)}
+    frames = {wanted[f.index]: f.image for f in media.frames(width=small, pick=set(wanted))}
     track = Track(pack.timeline, stereo.mean(1), 48000, start - before)
     name = f"look/sound_{clock(start)}-{clock(end)}"
     cost = save(sound_picture(track, start, end, frames), pack.folder / f"{name}.webp")

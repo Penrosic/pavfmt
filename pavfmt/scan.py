@@ -9,7 +9,7 @@ from functools import cached_property
 import cv2
 import numpy as np
 
-from .media import Media
+from .media import Media, room
 
 SHORT = 270  # short side the camera is measured at
 THUMB = 54  # short side of the thumbs kept for the whole video
@@ -17,7 +17,6 @@ BLOCK = 9  # thumb pixels
 CELL = 26  # one tracked point per cell of this size, less in smaller videos, so no single caption or object can outvote the rest
 LAG_MS = 500  # chained frame steps drift by up to 13% on a slow zoom; steps this long do not
 READERS, WORKERS = 2, 4  # threads that decode, threads that fit
-KEEP = 400_000_000  # bytes of larger luma held in memory. Longer videos are decoded again where needed
 LK = {"winSize": (11, 11), "criteria": (cv2.TERM_CRITERIA_EPS | cv2.TERM_CRITERIA_COUNT, 12, 0.02)}
 
 
@@ -45,7 +44,7 @@ class Scan:
 
     ms, luma (n, h, w), chroma (n, h/2, w/2, 2) as U and V, repeat (no visible change from the frame before),
     step (n, 4) as dx, dy of the picture centre in source pixels, log scale and clockwise angle in radians,
-    small (n, h, w) luma with a short side of SHORT or the video's own if less, or None when too long to hold,
+    small (n, h, w) luma with a short side of SHORT or the video's own if less,
     trust 0..1 in that step, sharp, change (largest block change, 0..255), diff (mean change, 0..255).
     """
 
@@ -60,18 +59,13 @@ class Scan:
         self.luma = np.zeros((n, th, tw), np.uint8)
         self.chroma = np.zeros((n, th // 2, tw // 2, 2), np.uint8)
         shape = n, *next(media.frames(width=width)).image.shape[:2]
-        self.small = np.zeros(shape, np.uint8) if np.prod(shape) < KEEP else None
+        self.small = room(shape, np.uint8)
         self.step = np.zeros((n, 4))
         self.trust, self.sharp, self.change, self.diff = (np.zeros(n) for _ in range(4))
         seen = np.zeros(n, bool)
-        threads = cv2.getNumThreads()
-        cv2.setNumThreads(1)  # one frame per worker is nearly twice as fast as many threads per frame
-        try:
-            with ThreadPoolExecutor(READERS) as readers, ThreadPoolExecutor(WORKERS) as fitters:
-                parts = readers.map(lambda span: self._read(*span, width, seen, fitters), self._stretches())
-                longs = [row for part in parts for row in part]
-        finally:
-            cv2.setNumThreads(threads)
+        with ThreadPoolExecutor(READERS) as readers, ThreadPoolExecutor(WORKERS) as fitters:
+            parts = readers.map(lambda span: self._read(*span, width, seen, fitters), self._stretches())
+            longs = [row for part in parts for row in part]
         self._fill(np.flatnonzero(seen))
         self._correct(longs)
         self.step[:, :2] *= w / shape[2]
@@ -151,10 +145,10 @@ class Scan:
         source = np.full(len(self.ms), seen[0])
         source[seen] = seen
         source = np.maximum.accumulate(source)
-        for name in ("luma", "chroma", "sharp", "small"):
-            if (rows := getattr(self, name)) is not None:
-                setattr(self, name, rows[source])
         lost = np.setdiff1d(np.arange(len(self.ms)), seen)
+        for i in lost:  # in place: `small` may lie on disk
+            for rows in (self.luma, self.chroma, self.sharp, self.small):
+                rows[i] = rows[source[i]]
         ends = np.append(self.ms, self.media.duration_ms)
         spans = [f"{ends[part[0]] / 1000:.2f}-{ends[part[-1] + 1] / 1000:.2f}" for part in np.split(lost, np.flatnonzero(np.diff(lost) > 1) + 1)]
         self.media.note(

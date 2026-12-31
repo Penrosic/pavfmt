@@ -8,7 +8,6 @@ from __future__ import annotations
 
 import re
 from collections import Counter, deque
-from collections.abc import Iterator
 from dataclasses import dataclass, field, replace
 from difflib import SequenceMatcher
 from functools import cache, cached_property
@@ -19,7 +18,6 @@ import yaml
 
 from . import models
 from .core import Event, Job
-from .media import Frame, Media
 from .scan import warp
 
 DETECT = "PaddlePaddle/PP-OCRv6_tiny_det_onnx", "2ba1506c0380b8f0b03dd142459aac66d4421f6c"
@@ -146,7 +144,6 @@ class Reader:
 
 
 def run(job: Job) -> None:
-    cv2.setNumThreads(THREADS)  # more only wait for each other on pictures this small
     reader = Reader()
     places = stroke_changes(job)
     moments = reading_frames(places.sum((1, 2)), job.media.frame_ms)
@@ -164,26 +161,12 @@ def run(job: Job) -> None:
     if extra := {id(e) for e in small[room:]}:
         events = [e for e in events if id(e) not in extra]
         job.warnings.append(f"{len(extra)} small labels on crowded screens are left out: the largest and longest-lived {room} are kept.")
-    explain(job, events)
     job.events += events
     if not events:
         job.absent.append(f"No text on screen: {len(moments)} frames were read, one after every change of strokes.")
 
 
 # When to read
-
-
-def _only(media: Media, wanted: list[int], width: int | None = None, fmt: str = "rgb24") -> Iterator[Frame]:
-    """The frames asked for, in order, without decoding the stretches between key frames that hold none of them."""
-    keys = np.searchsorted(media.times, media.keys - 0.01)
-    group = np.searchsorted(keys, wanted, side="right")
-    runs = [[wanted[0]]] if wanted else []
-    for i, before, after in zip(wanted[1:], group, group[1:]):
-        if after - before > 1:
-            runs.append([])
-        runs[-1].append(i)
-    for run in runs:
-        yield from media.frames(media.times[run[0]] - 0.02, media.times[run[-1]] + 0.02, width, fmt, set(run))
 
 
 def _strokes(luma: np.ndarray) -> np.ndarray:
@@ -248,7 +231,7 @@ def look(job: Job, reader: Reader, moments: list[int], places: np.ndarray) -> di
     read: dict[int, deque[Line]] = {}
     asked, whole = -1, -(10**9)
     picture = inside_bars(job, 0, media.duration_ms)
-    for frame in _only(media, moments):
+    for frame in media.frames(pick=set(moments)):
         bgr = frame.image[..., ::-1]
         areas = _areas(places[asked + 1 : frame.index + 1].any(0), known, bgr.shape)
         share = sum(np.prod(a[2:] - a[:2]) for a in areas) / np.prod(picture[2:] - picture[:2])
@@ -741,7 +724,7 @@ def follow(job: Job, tracks: list[Track]) -> None:
     width = min(media.width, round(media.width * FOLLOW / min(media.width, media.height)))
     needed = {i for a, b, *_ in closer for i in range(a, b + 1)}
     held: dict[int, np.ndarray] = {}
-    for frame in _only(media, sorted(needed), width, "gray"):
+    for frame in media.frames(width=width, fmt="gray", pick=needed):
         held[frame.index] = frame.image
         while closer and closer[0][1] <= frame.index:
             a, b, track, how, line = closer.popleft()
@@ -1344,9 +1327,9 @@ def _takes_turns(one: Event, two: Event, short: int) -> bool:
     return apart[0] < 0.12 * short and apart[1] < 0.08 * short and 0.75 < a["height"] / max(b["height"], 1) < 1.33 and -100 < gap < 4000
 
 
-def explain(job: Job, events: list[Event]) -> None:
+def explain(job: Job) -> None:
     """Things that appeared, left, changed or moved and turn out to be a text: tell them once, by what they say."""
-    near = 3.2 * job.media.frame_ms
+    near, texts = 3.2 * job.media.frame_ms, job.of("text")
 
     def tells(text: Event, e: Event) -> bool:
         box = e.data.get("box") or e.data.get("box_to")
@@ -1365,7 +1348,7 @@ def explain(job: Job, events: list[Event]) -> None:
 
     told = []
     for e in job.of("appear", "vanish", "change", "move"):
-        text = next((t for t in events if tells(t, e)), None)
+        text = next((t for t in texts if tells(t, e)), None)
         if text and e.kind == "move":
             e.data["what"] = f"“{text.data['text']}”"
         elif text:

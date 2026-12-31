@@ -374,6 +374,7 @@ def test_a_failing_analyser_leaves_a_warning_and_the_rest_goes_on(tmp_path, monk
 
     def shots(job):
         job.events.append(Event("picture", "shot", 0, 9, data={"n": 1}))
+        job.absent.append("cuts")
 
     def broken(job):
         job.events[0].data["half"] = "done"
@@ -382,16 +383,24 @@ def test_a_failing_analyser_leaves_a_warning_and_the_rest_goes_on(tmp_path, monk
     def people(job):
         job.events[0].data["faces"] = 2
 
-    parts = {".shots": shots, ".motion": broken, ".people": people}
+    def text(job):
+        job.events.append(Event("text", "text", 1, 2))
+
+    parts = {".shots": shots, ".motion": broken, ".text": text, ".people": people}
     monkeypatch.setattr(cli, "import_module", lambda name, _: SimpleNamespace(run=parts[name]))
     side, done = SimpleNamespace(events=[], absent=[], warnings=[], scan=None), []
-    cli.run_chain(side, ("shots", "motion", "people"), tmp_path, "mark", done)
-    assert side.events[0].data == {"n": 1, "faces": 2} and done == ["shots", "people"]
+    cli.run(side, ("shots",), tmp_path, "mark", done)
+    assert [e.kind for e in side.events] == ["shot", "text"] and side.events[0].data == {"n": 1, "faces": 2}
+    assert done[0] == "shots" and set(done) == {"shots", "text", "people"} and side.absent == ["cuts"]
     assert side.warnings == ["Measuring camera and motion failed: RuntimeError: no luck"]
-    monkeypatch.setattr(cli, "import_module", lambda *_: pytest.fail("finished work was done again"))
-    again, done = SimpleNamespace(events=[], absent=[], warnings=[], scan=None), []
-    cli.run_chain(again, ("shots", "motion", "people"), tmp_path, "mark", done)
-    assert again.events[0].data == {"n": 1, "faces": 2} and done == ["shots", "people"]
+
+    def motion(job):
+        job.events.append(Event("picture", "move", 3, 4))
+
+    monkeypatch.setattr(cli, "import_module", lambda name, _: SimpleNamespace(run={".motion": motion}[name]))
+    again = SimpleNamespace(events=[], absent=[], warnings=[], scan=None)  # only what failed is tried again
+    cli.run(again, ("shots",), tmp_path, "mark", [])
+    assert [e.kind for e in again.events] == ["shot", "move", "text"] and again.events[0].data == {"n": 1, "faces": 2} and not again.warnings
 
 
 def test_unreadable_pictures_are_said_once_and_leave_a_brief(tmp_path, monkeypatch, video):
@@ -402,7 +411,7 @@ def test_unreadable_pictures_are_said_once_and_leave_a_brief(tmp_path, monkeypat
         scan = property(lambda self: 1 / 0)
 
     side = Broken(video, tmp_path)
-    cli.run_chain(side, ("shots", "motion", "text", "people"), tmp_path, "mark", done := [])
+    cli.run(side, ("shots",), tmp_path, "mark", done := [])
     assert not done and side.warnings == ["The pictures could not be read: ZeroDivisionError: division by zero"]
     made = cli.finish(timeline(SHOTS) | {"warnings": side.warnings}, side, tmp_path)
     assert made["pictures"] == [] and "The pictures could not be drawn" in brief.render(made, [])

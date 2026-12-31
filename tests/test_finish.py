@@ -140,7 +140,7 @@ def test_the_brief_says_it_once_for_all_shots_and_names_the_exceptions():
 def test_it_runs_after_the_other_stages_and_cannot_take_them_down(tmp_path, monkeypatch):
     path = tmp_path / "a.mp4"
     save(path, [view(textured(1), 1 + k / 200) for k in range(40)] + [view(textured(2))] * 40)
-    monkeypatch.setattr(cli, "CHAINS", (("shots",),))
+    monkeypatch.setattr(cli, "NEXT", {})
     timeline = cli.measure(Job(path, tmp_path), path, tmp_path)
     kinds = {e["kind"]: e["data"] for e in timeline["events"]}
     assert kinds["ending"]["still_for"] > 1200 and kinds["shot"]["made"] == "still"

@@ -77,10 +77,10 @@ def filtered(sound: np.ndarray, answer, rate: int = RATE, mirrored: bool = False
         size //= 2
     gain = answer(np.fft.rfftfreq(size, 1 / rate))
     ends = {"mode": "reflect", "reflect_type": "odd"} if mirrored and len(sound) > 1 else {}
-    padded = np.pad(sound.astype(np.float64), margin, **ends)
+    padded = np.pad(sound, margin, **ends)
     out = np.empty(len(sound))
     for at in range(0, len(sound), size - 2 * margin):
-        part = np.fft.irfft(np.fft.rfft(padded[at : at + size], size) * gain, size)
+        part = np.fft.irfft(np.fft.rfft(padded[at : at + size].astype(np.float64), size) * gain, size)
         kept = min(size - 2 * margin, len(sound) - at)
         out[at : at + kept] = part[margin : margin + kept]
     return out
@@ -128,6 +128,16 @@ def resample(sound: np.ndarray, up: int, down: int) -> np.ndarray:
         count = len(out[phase::up])
         out[phase::up] = windows[first::down][:count] @ taps
     return out
+
+
+def true_peak(sound: np.ndarray) -> float:
+    """The highest level of one channel, between its samples too. Half a minute at a time: four times the samples of half an hour fill the memory."""
+    size, more, found = 30 * RATE, 32, 0.0
+    for at in range(0, len(sound), size):
+        before = min(at, more)
+        fine = resample(sound[at - before : at + size + more], 4, 1)[4 * before :][: 4 * size]
+        found = max(found, float(np.abs(fine).max()))
+    return found
 
 
 def peaks(line: np.ndarray, least: float, apart: int) -> np.ndarray:

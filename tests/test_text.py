@@ -106,6 +106,7 @@ def test_words_that_light_up_get_their_own_times(captions, tmp_path):
 def test_captions_are_exact_to_the_frame(captions):
     captions.events.append(Event("picture", "appear", 40 * 1000 / 30, 40 * 1000 / 30, data={"box": [160, 650, 230, 70]}))
     text.run(captions)
+    text.explain(captions)
     assert [e.kind for e in captions.events] == ["text", "text"], captions.events
     first, second = captions.events
     frame = 1000 / 30

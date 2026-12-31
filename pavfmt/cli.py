@@ -9,7 +9,6 @@ import sys
 import time
 from importlib import import_module
 from pathlib import Path
-from threading import Thread
 from typing import TYPE_CHECKING
 
 from . import brief, notes
@@ -18,8 +17,8 @@ from .pack import SCHEMA, Pack, describe_source, fingerprint, folder_for, number
 if TYPE_CHECKING:  # so that `at` and `note` answer at once
     from .core import Event, Job
 
-CHAINS = (("shots", "motion", "text", "people"), ("speech", "music", "sound"))
-NEEDS = {"shots": ("scan", "pictures"), "speech": ("mono16", "sound")}  # what a whole chain reads first
+NEXT = {"shots": ("motion", "text", "people"), "speech": ("music",), "music": ("sound",)}  # analysers that build on another
+NEEDS = {"shots": ("scan", "pictures"), "speech": ("mono16", "sound")}  # what they all read first
 
 HELP = """pavfmt VIDEO [--out DIR] [--again]        make the pack and print its brief
             [--sound N]                   from the N-th sound track, where the video has several
@@ -46,50 +45,72 @@ def say(text: str) -> None:
     print(text, file=sys.stderr, flush=True)
 
 
-def run_chain(job: Job, names: tuple[str, ...], saved: Path, mark: str, done: list[str]) -> None:
-    """Run analysers in order. One that fails leaves a warning, not a hole in the rest.
+def run(job: Job, names: tuple[str, ...], saved: Path, mark: str, done: list[str]) -> None:
+    """Run analysers side by side, each followed by those that build on it, and add all they find to `job`.
 
-    Later analysers may add to events of earlier ones, so each saved state holds everything so far.
+    Each works on its own copy of the events so far, which it may add to but not take from.
     """
-    state = {"events": [], "absent": [], "warnings": [], "done": []}
+    import copy
+    from concurrent.futures import ThreadPoolExecutor
 
-    def restore() -> None:
-        from .core import Event
+    sides = []
+    for _ in names:
+        side = copy.copy(job)
+        side.events, side.absent, side.warnings = copy.deepcopy(job.events), [], []
+        sides.append(side)
 
-        job.events[:] = [Event(**e) for e in state["events"]]
-        job.absent[:], job.warnings[:] = state["absent"], state["warnings"]
+    def follow(side: Job, name: str) -> None:
+        if run_one(side, name, saved, mark, done) and name in NEXT:
+            run(side, NEXT[name], saved, mark, done)
 
-    for name in reversed(names):
-        file = saved / f"{name}.json"
-        if file.is_file() and (kept := json.loads(file.read_text("utf-8")))["mark"] == mark:
-            state = kept
-            names = names[names.index(name) + 1 :]
-            restore()
-            say(f"  kept from the last run: {', '.join(brief.STAGES[n] for n in state['done'])}")
-            break
-    if names and names[0] in NEEDS:
-        needed, what = NEEDS[names[0]]
-        try:
-            getattr(job, needed)
-        except Exception as problem:  # said once, not by every stage after another long try
-            job.warnings.append(f"The {what} could not be read: {type(problem).__name__}: {problem}"[:300])
-            say(f"  the {what} could not be read: {problem}"[:200])
-            return
-    for name in names:
-        begun = time.time()
-        try:
-            import_module(f".{name}", __package__).run(job)
-        except Exception as problem:
-            restore()
-            job.warnings.append(f"Measuring {brief.STAGES[name]} failed: {type(problem).__name__}: {problem}"[:300])
-            state["warnings"] = list(job.warnings)
-            say(f"  {brief.STAGES[name]}: failed, {problem}"[:200])
-            continue
-        now = {"events": [keep(e) for e in job.events], "absent": job.absent, "warnings": job.warnings}
-        state = json.loads(json.dumps(now | {"mark": mark, "done": [*state["done"], name]}, default=plain))
-        write(saved / f"{name}.json", json.dumps(state))
-        say(f"  {brief.STAGES[name]}: {time.time() - begun:.1f} s")
-    done += state["done"]
+    with ThreadPoolExecutor(len(names)) as pool:
+        list(pool.map(follow, sides, names))
+    known = len(job.events)
+    for side in sides:
+        for e, seen in zip(job.events[:known], side.events):
+            e.data |= seen.data
+        job.events += side.events[known:]
+        job.absent += side.absent
+        job.warnings += side.warnings
+        # what one has read is not read again by the next
+        vars(job).update({k: v for k, v in vars(side).items() if k in ("scan", "audio", "mono16")})
+
+
+def run_one(job: Job, name: str, saved: Path, mark: str, done: list[str]) -> bool:
+    """Run one analyser, or take what it found in a run that was cut off. One that fails leaves a warning, not a hole in the rest.
+
+    False when what it reads cannot be read, so that those that build on it do not try for long again.
+    """
+    import copy
+
+    from .core import Event
+
+    file = saved / f"{name}.json"
+    if file.is_file() and (kept := json.loads(file.read_text("utf-8")))["mark"] == mark:
+        job.events, job.absent, job.warnings = [Event(**e) for e in kept["events"]], kept["absent"], kept["warnings"]
+        done.append(name)
+        say(f"  {brief.STAGES[name]}: kept from the last run")
+        return True
+    needed, what = NEEDS.get(name, (None, None))
+    try:
+        needed and getattr(job, needed)
+    except Exception as problem:
+        job.warnings.append(f"The {what} could not be read: {type(problem).__name__}: {problem}"[:300])
+        say(f"  the {what} could not be read: {problem}"[:200])
+        return False
+    begun, before = time.time(), copy.deepcopy(job.events)
+    try:
+        import_module(f".{name}", __package__).run(job)
+    except Exception as problem:
+        job.events, job.absent = before, []
+        job.warnings = [f"Measuring {brief.STAGES[name]} failed: {type(problem).__name__}: {problem}"[:300]]
+        say(f"  {brief.STAGES[name]}: failed, {problem}"[:200])
+        return True
+    found = {"mark": mark, "events": [keep(e) for e in job.events], "absent": job.absent, "warnings": job.warnings}
+    write(file, json.dumps(found, default=plain))
+    done.append(name)
+    say(f"  {brief.STAGES[name]}: {time.time() - begun:.1f} s")
+    return True
 
 
 def keep(e: Event) -> dict:
@@ -103,27 +124,18 @@ def plain(value):
 
 def measure(job: Job, video: Path, folder: Path) -> dict:
     """Run every analyser and join the results into one timeline."""
-    import copy
+    import cv2
 
     from .links import join
     from .things import tint
 
+    cv2.setNumThreads(1)  # analysers work on several pictures at once, which is faster than several threads on one
     say(f"{video.name}: {job.media.duration_ms / 1000:.1f} s, {len(job.media.times)} frames")
     mark, saved, done = f"{tool()} {fingerprint(video)} {job.media.track}", folder / ".work", []
-    chains = CHAINS if job.media.has_audio else CHAINS[:1]
-    sides = []
-    for _ in chains:
-        side = copy.copy(job)
-        side.events, side.absent, side.warnings = [], [], []
-        sides.append(side)
-    threads = [Thread(target=run_chain, args=(side, names, saved, mark, done)) for side, names in zip(sides, chains)]
-    for t in threads:
-        t.start()
-    for t in threads:
-        t.join()
-    for side in sides:  # what one chain has read once is not read again for the pictures
-        vars(job).update({k: v for k, v in vars(side).items() if k in ("scan", "audio", "mono16")})
-    job.events = [e for side in sides for e in side.events]
+    run(job, ("shots", "speech") if job.media.has_audio else ("shots",), saved, mark, done)
+    from .text import explain  # not before the pictures are being read: it loads a lot
+
+    explain(job)
     if job.of("shot"):
         try:
             import_module(".finish", __package__).run(job)
@@ -139,8 +151,8 @@ def measure(job: Job, video: Path, folder: Path) -> dict:
         "events": [e.to_json() for e in events],
         "links": links,
         "sync": sync,
-        "absent": [line for side in sides for line in side.absent],
-        "warnings": job.warnings + [line for side in sides for line in side.warnings],
+        "absent": job.absent,
+        "warnings": job.warnings,
     }
     if not job.media.has_audio:
         timeline["absent"].append("a sound track")
