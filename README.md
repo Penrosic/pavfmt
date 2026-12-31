@@ -32,6 +32,8 @@ pavfmt at reel.mp4 "some words"      when they are said or shown
 pavfmt look reel.mp4 6.4-7.1 --every every frame of a stretch
 pavfmt listen reel.mp4 6-9           the sound as a picture and a .wav
 pavfmt note reel.mp4 notes.txt       add what a reader saw to the brief
+pavfmt export reel.mp4               the edit as files for Premiere Pro, DaVinci Resolve and Final Cut Pro
+pavfmt style a.mp4 b.mp4 c.mp4       what several videos have in common
 ```
 
 ## What comes out
@@ -60,6 +62,7 @@ S04 7.50-10.00 (2.50 s) · joined by push left 7.50-7.96
 
 ## Limits
 
+- The files for editing programs follow the published formats, but nobody has opened them in the programs yet.
 - It measures. It does not say what a picture shows or why it works: that is for the reader, who can write it into the brief.
 - Labels for sounds are a model's guess and carry its confidence. Speech recognition makes mistakes, most of all with names.
 - A long video takes a while: every frame is looked at.

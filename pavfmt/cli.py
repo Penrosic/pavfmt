@@ -33,6 +33,9 @@ pavfmt look PACK 6.75                     a full-size frame; 6.4-7.1 for a sheet
 pavfmt listen PACK 6-9                    the sound as a picture, as text and as a .wav
             at, look and listen take several times at once: look PACK 3.2 6.4-7.1
 pavfmt note PACK FILE                     add what you saw to the brief: lines of  target | picture | text
+pavfmt export PACK                        the edit as files for Premiere Pro, DaVinci Resolve and Final Cut Pro
+pavfmt style PACK PACK ...                what several videos have in common: habits, numbers, ranges
+            [--check PACK]                where one more video leaves that style, and by how much
 
 PACK is the .pavfmt folder or the video it was made from. Times are seconds."""
 
@@ -229,6 +232,22 @@ def closer(args: list[str]) -> str:
     return "\n".join(look.look(pack, w, box or None, a.every, a.fps, a.diff) for w in asked)
 
 
+def whole(args: list[str]) -> str:
+    """The commands that take packs as they are."""
+    p = argparse.ArgumentParser(prog="pavfmt", usage=HELP, add_help=False)
+    p.add_argument("command")
+    p.add_argument("packs", nargs="+")
+    p.add_argument("--check")
+    a = p.parse_args(args)
+    if a.command == "style":
+        from .style import style
+
+        return style(a.packs, a.check)
+    from .export import export
+
+    return "\n\n".join(map(export, a.packs))
+
+
 def main(args: list[str] | None = None) -> None:
     for stream in (sys.stdout, sys.stderr):
         stream.reconfigure(encoding="utf-8", errors="replace")
@@ -237,8 +256,9 @@ def main(args: list[str] | None = None) -> None:
         return print(HELP)
     if args[0] == "--version":
         return print(tool())
+    does = dict.fromkeys(("at", "listen", "look", "note"), closer) | dict.fromkeys(("export", "style"), whole)
     try:
-        print(closer(args) if args[0] in ("at", "listen", "look", "note") else analyse(args))
+        print(does.get(args[0], analyse)(args))
     except PermissionError as problem:
         raise SystemExit(f"Cannot write {problem.filename}. Use a folder that can be written: --out DIR for a new pack, or a copy of this one.") from None
 

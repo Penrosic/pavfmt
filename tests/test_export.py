@@ -1,0 +1,227 @@
+import re
+import xml.etree.ElementTree as ET
+from fractions import Fraction
+from urllib.parse import unquote, urlsplit
+
+import av
+import numpy as np
+import pytest
+from av.filter import Graph
+from test_pack import event, timeline
+
+from pavfmt import export
+from pavfmt.cli import main
+from pavfmt.media import Media
+from pavfmt.pack import Pack
+
+FILM = 24, 25, 30, 50, 60, *(Fraction(n * 1000, 1001) for n in (24, 30, 60))
+CUTS = 7, 31, 32, 60
+
+
+def film(path, rate, times=None, sound=None, code=None):
+    """70 frames of 32x32, each shot in its own grey. `times` moves the frames off the steady rate, in thousandths of a frame."""
+    rate = Fraction(rate)
+    with av.open(str(path), "w") as box:
+        if code:
+            box.metadata["timecode"] = code
+        v = box.add_stream("mpeg4", rate=rate, width=32, height=32, pix_fmt="yuv420p")
+        v.codec_context.time_base = 1 / rate / 1000 if times else 1 / rate
+        a = box.add_stream("aac", rate=48000, layout=sound) if sound else None
+        for i, at in enumerate(times or range(70)):
+            shade = 50 + 60 * (sum(i >= c for c in CUTS) % 3)
+            picture = av.VideoFrame.from_ndarray(np.full((32, 32, 3), shade, np.uint8), "rgb24")
+            picture.pts, picture.time_base = at, v.codec_context.time_base
+            box.mux(v.encode(picture))
+        box.mux(v.encode(None))
+        if a:
+            quiet = av.AudioFrame.from_ndarray(np.zeros((a.codec_context.channels, 48000), np.float32), "fltp", sound)
+            quiet.rate, quiet.pts = 48000, 0
+            box.mux([*a.encode(quiet), *a.encode(None)])
+    return Media(path)
+
+
+def pack_of(media, events, folder="pack") -> Pack:
+    made = timeline(events)
+    made["source"] |= {"file": media.path.name, "path": f"../{media.path.name}", "duration": media.duration_ms}
+    pack = Pack(media.path.parent / folder, made)
+    pack.save()
+    return pack
+
+
+def shots(media, cuts=CUTS) -> list[dict]:
+    starts = [0, *(round(float(media.times[c]), 1) for c in cuts), media.duration_ms]
+    return [event("shot", a, b, id=f"S{n:02}", n=n) for n, (a, b) in enumerate(zip(starts, starts[1:]), 1)]
+
+
+def read(pack) -> tuple[dict, dict]:
+    """What an editing program finds in the two files, read by nothing of ours."""
+    export.export(str(pack.folder))
+    old, new = (ET.parse(next(pack.folder.glob(f"export/*{ending}"))).getroot() for ending in (".xml", ".fcpxml"))
+    number = lambda where, tag: int(where.find(tag).text)
+    speed = lambda where: Fraction(number(where, "rate/timebase") * 1000, 1001 if where.find("rate/ntsc").text == "TRUE" else 1000)
+    seconds = lambda value: Fraction(value.removesuffix("s"))
+    sequence = old.find("sequence")
+    premiere = {
+        "rate": speed(sequence),
+        "clips": [(number(c, "start"), number(c, "end"), number(c, "in") / speed(c), number(c, "out") / speed(c)) for c in old.findall(".//video/track/clipitem")],
+        "markers": [(number(m, "in"), number(m, "out"), m.find("name").text, m.find("comment").text) for m in sequence.findall("marker")],
+        "path": old.find(".//pathurl").text,
+        "root": old,
+    }
+    step, asset = seconds(new.find(".//format").get("frameDuration")), new.find(".//asset")
+    place = lambda c, key: seconds(c.get(key))
+    clips = [(place(c, "offset") / step, (place(c, "offset") + place(c, "duration")) / step, place(c, "start"), place(c, "start") + place(c, "duration")) for c in new.iter("asset-clip")]
+    markers = [((place(m, "start") - place(asset, "start")) / step, m.get("value"), m.get("note")) for m in new.iter("marker")]
+    return premiere, {"rate": 1 / step, "clips": clips, "markers": markers, "path": new.find(".//media-rep").get("src"), "start": place(asset, "start"), "root": new}
+
+
+@pytest.mark.parametrize("rate", FILM, ids=lambda r: f"{float(r):.5g}")
+def test_every_cut_is_on_its_frame_and_no_frame_is_lost(tmp_path, rate):
+    media = film(tmp_path / "a.mp4", rate)
+    for program in read(pack_of(media, shots(media))):
+        assert program["rate"] == rate
+        assert [c[:2] for c in program["clips"]] == list(zip((0, *CUTS), (*CUTS, 70)))
+        assert all((start, end) == (into * rate, out * rate) for start, end, into, out in program["clips"])
+
+
+def test_a_slow_file_gets_a_timeline_the_programs_know(tmp_path):
+    media = film(tmp_path / "a.mp4", 15)
+    for program in read(pack_of(media, shots(media))):
+        assert program["rate"] == 30 and [c[1] for c in program["clips"]] == [2 * c for c in (*CUTS, 70)]
+        assert all((start, end) == (into * 30, out * 30) for start, end, into, out in program["clips"])
+
+
+@pytest.mark.parametrize("rate", FILM, ids=lambda r: f"{float(r):.5g}")
+def test_two_hours_in_the_frame_is_still_the_right_one(rate):
+    for i in range(0, round(7200 * rate), 997):
+        assert export.frame(round(float(i * 1000 / Fraction(rate)), 1), Fraction(rate)) == i
+
+
+def test_uneven_frames_cut_where_a_steady_copy_would(tmp_path):
+    waits = np.random.default_rng(3).integers(400, 2600, 70)
+    media = film(tmp_path / "a.mp4", 30, times=[int(t) for t in np.cumsum(waits) - waits[0]])
+    pack = pack_of(media, shots(media, CUTS[:1]))
+    old, new = read(pack)
+    with av.open(str(media.path)) as box:
+        graph, v = Graph(), box.streams.video[0]
+        source, steady, sink = graph.add_buffer(template=v), graph.add("fps", f"fps={old['rate']}"), graph.add("buffersink")
+        source.link_to(steady), steady.link_to(sink), graph.configure()
+        for picture in [*box.decode(v), None]:
+            source.push(picture)
+        greys = []
+        while True:
+            try:
+                greys.append(sink.pull().to_ndarray(format="gray").mean())
+            except (av.EOFError, av.BlockingIOError):
+                break
+    assert old["clips"][1][0] == new["clips"][1][0] == np.flatnonzero(np.diff(greys) > 20)[0] + 1
+    assert "steady frame rate" in export.export(str(pack.folder))
+
+
+def test_a_missing_frame_does_not_make_a_file_uneven():
+    assert export.rates(24, np.delete(np.arange(100), 40) * 1000 / 24) == (24, 1, True)
+
+
+@pytest.mark.parametrize(
+    "code, rate, number",
+    [("01:00:00:00", 25, 90000), ("00:01:00;02", FILM[6], 1800), ("00:10:00;00", FILM[6], 17982), ("01:00:00;00", FILM[6], 107892), ("00:01:00;04", FILM[7], 3600)],
+)
+def test_timecodes_count_as_the_standard_says(code, rate, number):
+    assert export.first_frame(code, Fraction(rate)) == number
+
+
+def test_a_file_with_its_own_timecode_keeps_it(tmp_path):
+    media = film(tmp_path / "a.mov", 25, code="01:00:00:00")
+    old, new = read(pack_of(media, [*shots(media), event("effect", 400, 500, "sound", shape="click")]))
+    assert [old["root"].find(f".//file/timecode/{tag}").text for tag in ("string", "frame", "displayformat")] == ["01:00:00:00", "90000", "NDF"]
+    assert new["start"] == 3600 and new["clips"][1][2] == 3600 + Fraction(7, 25)
+    assert new["markers"][0][0] == 10 and old["clips"][1][2] == Fraction(7, 25)
+
+
+def test_a_join_that_takes_time_is_one_cut_and_a_marker(tmp_path):
+    media = film(tmp_path / "a.mp4", 25)
+    whole = [event("shot", 0, 1000, id="S01", n=1), event("shot", 1000, 2800, id="S02", n=2), event("transition", 1000, 1480, type="dissolve")]
+    old, new = read(pack_of(media, [*whole, event("speed", 2000, 2200, **{"from": 1, "to": 2})]))
+    assert old["clips"][0][1] == new["clips"][0][1] == 31
+    assert old["markers"] == [(25, 37, "join: dissolve", "1.00-1.48 join: dissolve"), (50, 55, "speed: playback speed goes from x1 to x2", "2.00-2.20 speed: playback speed goes from x1 to x2")]
+    assert not {e.tag for tree in (old, new) for e in tree["root"].iter()} & {"transitionitem", "transition", "filter", "timeMap"}
+
+
+def test_things_on_one_frame_share_a_marker(tmp_path):
+    media = film(tmp_path / "a.mp4", 25)
+    events = [
+        event("beat", 1003, track="music", down=True, bar=2),
+        event("text", 1000, 1500, "text", text="50% <OFF> & more", role="title"),
+        event("text", 1400, 1500, "text", text="EXIT", role="scene"),
+        event("speech", 990, 2000, "voice", text="Half price.", speaker="V1"),
+        event("effect", 2799, 2800, "sound", shape="click"),
+    ]
+    old, new = read(pack_of(media, [*shots(media), *events]))
+    assert old["markers"][0][:3] == (25, 38, "text: “50% <OFF> & more”, title +2")
+    assert old["markers"][0][3].count(" · ") == 2 and "first of bar 2" in old["markers"][0][3]
+    assert [m[0] for m in old["markers"]] == [25, 69] == [m[0] for m in new["markers"]]
+    assert new["markers"][0][1:] == old["markers"][0][2:]
+
+
+def test_too_many_beats_leave_the_first_of_each_bar(tmp_path):
+    media = film(tmp_path / "a.mp4", 25)
+    pack = pack_of(media, [*shots(media), *(event("beat", i * 5, track="music", down=i % 4 == 0) for i in range(504))])
+    told = export.export(str(pack.folder))
+    assert "only the first of each bar" in told and "for 126 beats" in told
+
+
+def test_awkward_names_lead_to_the_file(tmp_path):
+    media = film(tmp_path / "50% más & #1 [a+b].mp4", 25)
+    for program in read(pack_of(media, shots(media))):
+        url = urlsplit(program["path"])
+        assert url.netloc in ("", "localhost") and not url.fragment and unquote(url.path).lstrip("/") == media.path.resolve().as_posix().lstrip("/")
+
+
+@pytest.mark.parametrize("sound, channels", [(None, 0), ("mono", 1), ("stereo", 2)])
+def test_each_channel_has_its_track_and_moves_with_the_picture(tmp_path, sound, channels):
+    media = film(tmp_path / "a.mp4", 25, sound=sound)
+    old, new = read(pack_of(media, shots(media)))
+    tracks = old["root"].findall("sequence/media/audio/track")
+    assert [t.find("clipitem/sourcetrack/trackindex").text for t in tracks] == [str(n + 1) for n in range(channels)]
+    names = {c.get("id") for c in old["root"].iter("clipitem")}
+    assert len(names) == 5 * (1 + channels) and {l.text for l in old["root"].iter("linkclipref")} == (names if channels else set())
+    assert new["root"].find(".//asset").get("audioChannels") == (str(channels) if channels else None)
+
+
+def said(text, start, step=300, **data) -> list[dict]:
+    parts, who = data.pop("parts", text.split()), data.pop("speaker", "V1")
+    words = [event("word", start + i * step, start + i * step + step - 50, "voice", text=w, speaker=who) for i, w in enumerate(parts)]
+    return [event("speech", start, words[-1]["end"], "voice", text=text, speaker=who), *words]
+
+
+def cues(text: str) -> list[tuple]:
+    return [(a, b, words) for a, b, words in re.findall(r"\d+\n(\S+) --> (\S+)\n(.+?)\n(?=\n|$)", text, re.S)]
+
+
+def test_subtitles_start_and_end_with_their_words_and_stop_at_commas():
+    events = said("We went up the hill in the morning, and nobody was there to open the gate for us.", 1000)
+    assert cues(export.subtitles(events, 42, 60)) == [
+        ("00:00:01,000", "00:00:03,350", "We went up the hill in the morning,"),
+        ("00:00:03,400", "00:00:06,350", "and nobody was there to open the gate for\nus."),
+    ]
+    assert cues(export.subtitles(events, 42, 0))[1] == ("00:00:01,300", "00:00:01,550", "went")
+
+
+def test_subtitles_leave_out_doubtful_words_and_never_overlap():
+    events = said("Yes I am sure", 3_600_000)
+    events[2]["data"]["doubt"] = True
+    events += said("No", 3_600_900, speaker="V2")
+    assert cues(export.subtitles(events, 42, 84)) == [("01:00:00,000", "01:00:00,900", "Yes am sure"), ("01:00:00,900", "01:00:01,150", "No")]
+
+
+def test_languages_without_spaces_get_none():
+    assert cues(export.subtitles(said("你好吗", 0, parts=["你", "好", "吗"]), 42, 84))[0][2] == "你好吗"
+
+
+def test_the_command_writes_the_files_and_says_what_is_in_them(tmp_path, capsys):
+    media = film(tmp_path / "reel.mp4", 30, sound="stereo")
+    pack_of(media, [*shots(media), *said("Hello there.", 200)], "reel.mp4.pavfmt")
+    main(["export", str(media.path)])
+    out = capsys.readouterr().out
+    assert "5 clips at 30 frames a second. 1 marker for 1 sentence." in out and len(out) < 1500
+    assert {p.name for p in tmp_path.glob("reel.mp4.pavfmt/export/*")} == {"reel.xml", "reel.fcpxml", "reel.srt", "reel.words.srt"}
