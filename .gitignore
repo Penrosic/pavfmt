@@ -1,0 +1,15 @@
+# local working files, never published
+CLAUDE.md
+handover.md
+.claude/
+plan/
+result/
+
+# build and run output
+.venv/
+__pycache__/
+*.egg-info/
+dist/
+.pytest_cache/
+.ruff_cache/
+*.pavfmt/

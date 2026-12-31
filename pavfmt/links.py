@@ -1,0 +1,191 @@
+"""How sound and picture line up. Works on finished events only, so it can be rerun after a correction.
+
+Offsets are sound time minus picture time: negative means the sound comes first.
+"""
+
+from __future__ import annotations
+
+import re
+from bisect import bisect_left
+from collections import defaultdict
+from math import comb
+from statistics import median
+
+import numpy as np
+
+from .core import Event
+
+REACH = 300.0  # ms, the furthest a sound may sit from the picture event it belongs to
+
+# The part of each sound that an editor lines up with the picture.
+POINT = {"whoosh": "peak", "riser": "end"}
+
+# How natural it is for a sound to belong to a picture event. 0 is most natural, in units of REACH.
+UNLIKELY = {
+    "whoosh": {"transition": 0, "cut": 0, "peak": 0, "zoom": 0, "appear": 0.15, "stop": 0.3, "change": 0.3},
+    "riser": {"cut": 0, "transition": 0, "flash": 0, "appear": 0.15, "stop": 0.3},
+    "impact": {"stop": 0, "cut": 0, "flash": 0, "appear": 0.05, "zoom": 0.05, "transition": 0.1},
+    "click": {"change": 0, "appear": 0, "stop": 0.05, "cut": 0.15},
+    "pop": {"appear": 0, "change": 0.05, "cut": 0.15, "stop": 0.1},
+}
+
+
+def anchors(events: list[Event]) -> list[tuple[float, str, Event]]:
+    """Every picture moment a sound could belong to: (ms, what happens there, event)."""
+    found = []
+    for e in events:
+        if e.kind in ("cut", "flash", "appear", "change"):
+            found.append((e.start, e.kind, e))
+        elif e.kind == "text":
+            found.append((e.start, "appear", e))
+        elif e.kind == "transition":
+            found.append(((e.start + e.end) / 2, "transition", e))
+        elif e.kind == "camera" and e.end - e.start < 1000 and e.data.get("move", "").startswith("zoom"):
+            found.append((e.start, "zoom", e))
+        elif e.kind == "move":
+            if "peak" in e.data:
+                found.append((e.data["peak"], "peak", e))
+            found.append((e.end, "stop", e))
+    return sorted(found, key=lambda a: a[0])
+
+
+def pair_effects(events: list[Event], length: float) -> list[dict]:
+    """Give each sound effect the picture event it most likely belongs to, with the runners-up."""
+    moments = anchors(events)
+    times = [m[0] for m in moments]
+    crowd = len(set(np.round(times, -1))) / max(length, 1)
+    links = []
+    for sound in (e for e in events if e.kind == "effect"):
+        shape = sound.data.get("shape", "other")
+        point = POINT.get(shape, "onset")
+        at = sound.data.get(point, sound.end if point == "end" else sound.start)
+        taste = UNLIKELY.get(shape, {})
+        rated = []
+        for i in range(bisect_left(times, at - REACH), len(moments)):
+            when, what, event = moments[i]
+            if when > at + REACH:
+                break
+            rated.append((abs(at - when) / REACH + taste.get(what, 0.2), at - when, what, event))
+        if not rated:
+            continue
+        rated.sort(key=lambda r: r[0])
+        cost, offset, what, event = rated[0]
+        others = [r for r in rated[1:] if r[0] < cost + 0.2 and abs(r[1] - offset) > 1]
+        luck = 1 - np.exp(-crowd * 2 * abs(offset))
+        links.append(
+            {
+                "sound": sound.id,
+                "picture": event.id,
+                "moment": what,
+                "point": point,
+                "offset": round(offset),
+                "conf": round(float((1 - luck) * (0.6 if others else 1)), 2),
+                "also": [{"picture": r[3].id, "moment": r[2], "offset": round(r[1])} for r in others[:3]],
+            }
+        )
+    return links
+
+
+def beat_sync(events: list[Event], frame_ms: float) -> dict | None:
+    """How cuts sit against the beat, and how likely that is to be luck."""
+    beats = np.array([e.start for e in events if e.kind == "beat"])
+    cuts = np.array([e.start for e in events if e.kind == "cut"])
+    if len(beats) < 4 or not len(cuts):
+        return None
+    cuts = cuts[(cuts > beats[0] - 200) & (cuts < beats[-1] + 200)]
+    if not len(cuts):
+        return None
+    gaps = -(cuts - beats[np.abs(cuts[:, None] - beats).argmin(1)])
+    near = max(1.5 * frame_ms, 45)
+    hits = int((np.abs(gaps) <= near).sum())
+    chance = min(1.0, 2 * near / float(np.median(np.diff(beats))))
+    luck = sum(comb(len(cuts), k) * chance**k * (1 - chance) ** (len(cuts) - k) for k in range(hits, len(cuts) + 1))
+    return {
+        "cuts": len(cuts),
+        "on_beat": hits,
+        "within_ms": round(near),
+        "median_offset": round(float(np.median(gaps))),
+        "luck": round(luck, 4),
+        "on_purpose": hits >= 3 and luck < 0.01,
+    }
+
+
+def _plain(word: str) -> str:
+    return re.sub(r"\W+", "", word.lower())
+
+
+def caption_sync(events: list[Event]) -> dict | None:
+    """How far the spoken word sits from its caption, over all words that can be matched."""
+    spoken = sorted((e for e in events if e.kind == "word"), key=lambda e: e.start)
+    starts = [e.start for e in spoken]
+    gaps = []
+    for text in (e for e in events if e.kind == "text"):
+        written = text.data.get("words") or [{"text": w, "start": text.start} for w in text.data["text"].split()[:1]]
+        for word in written:
+            i = bisect_left(starts, word["start"] - 1000)
+            while i < len(spoken) and starts[i] < word["start"] + 1000:
+                if _plain(spoken[i].data["text"]) == _plain(word["text"]) != "":
+                    gaps.append(starts[i] - word["start"])
+                    break
+                i += 1
+    if len(gaps) < 3:
+        return None
+    return {"words": len(gaps), "median_offset": round(median(gaps)), "spread": round(float(np.percentile(np.abs(gaps), 90)))}
+
+
+def cuts_and_voice(events: list[Event]) -> list[dict]:
+    """What the voice does at each cut: silent, crossing it, or a new speaker arriving early or late."""
+    talk = sorted((e for e in events if e.kind == "speech"), key=lambda e: e.start)
+    words = sorted((e for e in events if e.kind == "word"), key=lambda e: e.start)
+    rows = []
+    for cut in (e for e in events if e.kind == "cut"):
+        row = {"cut": cut.id}
+        for before, after in zip(talk, talk[1:]):
+            gap = after.start - cut.start
+            if before.data.get("speaker") != after.data.get("speaker") and 80 < abs(gap) < 2000 and before.start < cut.start < after.end:
+                row |= {"voice": "early" if gap < 0 else "late", "offset": round(gap), "speech": after.id}
+        said = next((w for w in words if w.start + 20 < cut.start < w.end - 20), None)
+        if said:
+            row["inside_word"] = said.data["text"]
+        elif any(s.start < cut.start < s.end for s in talk):
+            row["between_words"] = True
+        if len(row) > 1:
+            rows.append(row)
+    return rows
+
+
+def pair_voices(rows: list[dict]) -> list[dict]:
+    """A new speaker who starts before or after the cut to them, as links: early is a J-cut, late an L-cut."""
+    return [
+        {"sound": r["speech"], "picture": r["cut"], "moment": "cut", "point": "onset", "offset": r["offset"], "conf": 0.8, "also": []}
+        for r in rows
+        if "voice" in r
+    ]
+
+
+def habits(links: list[dict], events: list[Event]) -> list[dict]:
+    """Pairings that repeat with a steady offset. One hit is an event, three alike are a choice."""
+    shape = {e.id: e.data.get("shape", "other") for e in events if e.kind == "effect"}
+    groups = defaultdict(list)
+    for link in links:
+        groups[shape[link["sound"]], link["moment"]].append(link["offset"])
+    rows = []
+    for (sound, moment), offsets in groups.items():
+        middle = median(offsets)
+        steady = [o for o in offsets if abs(o - middle) <= 50]
+        if len(steady) >= 3 and len(steady) >= 0.6 * len(offsets):
+            rows.append({"shape": sound, "moment": moment, "times": len(steady), "of": len(offsets), "offset": round(middle)})
+    return sorted(rows, key=lambda r: -r["times"])
+
+
+def join(events: list[Event], length: float, frame_ms: float) -> tuple[list[dict], dict]:
+    links = pair_effects(events, length)
+    voices = cuts_and_voice(events)
+    sync = {
+        "beats": beat_sync(events, frame_ms),
+        "captions": caption_sync(events),
+        "voice_at_cuts": voices,
+        "habits": habits(links, events),
+        "unpaired_sounds": [e.id for e in events if e.kind == "effect" and e.id not in {l["sound"] for l in links}],
+    }
+    return links + pair_voices(voices), sync

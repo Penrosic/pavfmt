@@ -1,0 +1,39 @@
+from pavfmt.core import Event
+from pavfmt.links import beat_sync, join
+
+
+def cut(ms, id):
+    return Event("picture", "cut", ms, ms, id=id)
+
+
+def effect(ms, shape, id, **data):
+    return Event("sound", "effect", ms, ms + 100, data={"shape": shape, "onset": ms, **data}, id=id)
+
+
+def test_hit_before_landing_keeps_its_sign_and_beats_a_nearer_unnatural_partner():
+    landing = Event("picture", "move", 200, 1200, data={"peak": 700}, id="m1")
+    links, sync = join([landing, effect(1080, "impact", "s1"), cut(4800, "c1"), effect(4900, "impact", "s2")], 9000, 33.3)
+    assert [(l["picture"], l["moment"], l["offset"]) for l in links] == [("m1", "stop", -120), ("c1", "cut", 100)]
+    assert sync["unpaired_sounds"] == []
+
+
+def test_whoosh_is_measured_at_its_peak_and_a_lone_sound_stays_alone():
+    links, sync = join([cut(3000, "c1"), effect(2700, "whoosh", "s1", peak=3010), effect(8000, "impact", "s2")], 9000, 33.3)
+    assert links[0]["offset"] == 10 and links[0]["point"] == "peak"
+    assert sync["unpaired_sounds"] == ["s2"]
+
+
+def test_on_beat_needs_more_than_luck():
+    beats = [Event("music", "beat", t, t) for t in range(0, 10000, 500)]
+    on = beat_sync(beats + [cut(t + 10, "") for t in (1000, 2500, 4000, 6000, 7500)], 33.3)
+    off = beat_sync(beats + [cut(t, "") for t in (1000, 2730, 4210, 6190, 7760)], 33.3)
+    assert on["on_purpose"] and on["median_offset"] == -10
+    assert not off["on_purpose"]
+
+
+def test_new_voice_before_the_cut_is_early_and_linked():
+    a = Event("voice", "speech", 0, 5000, data={"speaker": "A"}, id="v1")
+    b = Event("voice", "speech", 5900, 9000, data={"speaker": "B"}, id="v2")
+    links, sync = join([a, b, cut(6400, "c1")], 9000, 33.3)
+    assert sync["voice_at_cuts"] == [{"cut": "c1", "voice": "early", "offset": -500, "speech": "v2", "between_words": True}]
+    assert [(l["sound"], l["picture"], l["offset"]) for l in links] == [("v2", "c1", -500)]

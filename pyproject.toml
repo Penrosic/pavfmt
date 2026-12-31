@@ -1,0 +1,28 @@
+[project]
+name = "pavfmt"
+version = "0.1.0"
+description = "Turns a video and its sound into a pack an AI can read, see and check."
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = [
+    "av",
+    "huggingface-hub",
+    "numpy",
+    "onnxruntime",
+    "opencv-python-headless",
+    "pillow",
+    "scipy",
+]
+
+[project.scripts]
+pavfmt = "pavfmt.cli:main"
+
+[dependency-groups]
+dev = ["pytest"]
+
+[build-system]
+requires = ["uv_build"]
+build-backend = "uv_build"
+
+[tool.uv.build-backend]
+module-root = ""
