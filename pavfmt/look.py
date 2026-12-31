@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import wave
+from typing import TYPE_CHECKING
 
 import cv2
 import numpy as np
@@ -12,7 +13,12 @@ from PIL import Image, ImageDraw
 from .brief import clock, shots_of
 from .notes import at, inside, when
 from .pack import Pack
-from .sheets import INK, TILE, Cell, Track, capacity, fits, frame_at, full, grid, save, shape_for, sheet, shrink, slot, sound_picture, strip_times, write
+from .sheets import INK, TILE, Cell, Track, capacity, fits, frame_at, full, grid, save, shape_for, sheet, shrink, slot, sound_picture, strip_times, tokens, write
+
+if TYPE_CHECKING:
+    from collections.abc import Iterator
+
+    from .media import Frame, Media
 
 SHEETS = 4  # the most one `look` may write
 
@@ -28,12 +34,14 @@ def crop(image: np.ndarray, box: list[int] | None) -> np.ndarray:
 
 
 def enlarge(image: np.ndarray) -> np.ndarray:
-    """Small crops grow by a whole number, smoothly, until they are easy to read."""
+    """Small crops grow by a whole number, smoothly, until they are easy to read. More would only cost tokens."""
     h, w = image.shape[:2]
-    times = 1
-    while times < 8 and w * (times + 1) <= 1400 and h * (times + 1) <= 1400:
-        times += 1
+    times = growth(w, h)
     return cv2.resize(image, None, fx=times, fy=times, interpolation=cv2.INTER_CUBIC) if times > 1 else image
+
+
+def growth(w: int, h: int) -> int:
+    return max(1, min(4, 840 // max(w, h)))
 
 
 def shot_of(pack: Pack, ms: float) -> tuple[int, bool]:
@@ -49,7 +57,7 @@ def look(pack: Pack, given: str, box: list[int] | None = None, every: bool = Fal
     if diff or "-" not in given:
         points = [inside(pack, *when(t))[0] for t in given.split(",")]
         picks = {frame_at(media, ms): ms for ms in points}
-        frames = {f.index: f for f in media.frames(max(0, min(points) - 1000), max(points) + 1000, pick=set(picks))}
+        frames = {f.index: f for f in picked(media, set(picks))}
         if diff:
             if len(frames) != 2:
                 raise SystemExit("--diff needs two times that show different frames, such as 6.70,6.77.")
@@ -62,7 +70,7 @@ def look(pack: Pack, given: str, box: list[int] | None = None, every: bool = Fal
             f = frames[i]
             image = enlarge(crop(f.image, box)) if box else f.image
             name = f"look/{clock(f.ms)}{tail}.webp"
-            cost = save(full(image), pack.folder / name, sharp=bool(box))
+            cost = save(full(image), pack.folder / name)
             moved = "" if abs(f.ms - asked) < 6 else f" (asked {clock(asked)})"
             lines.append(f"{pack.folder / name} · {cost:,} tokens · frame {f.index} at {clock(f.ms)}{moved}")
         return "\n".join(lines)
@@ -85,13 +93,12 @@ def stretch(pack: Pack, spans: list[tuple[float, float]], box, every: bool, fps:
             chosen = [chosen[round(i)] for i in np.linspace(0, len(chosen) - 1, some)]
         rows.append(chosen)
         skipped += last - first + 1 - len(chosen)
-    w, h, cols, per = layout([len(r) for r in rows], ratio, media.fps)
-    wanted = {i for r in rows for i in r}
+    grown = growth(*shape) if box else 1
+    w, h, cols, per = layout([len(r) for r in rows], ratio, media.fps, tokens(shape[0] * grown, shape[1] * grown))
     seen = {}
-    for a, b in reaches(spans):
-        for f in media.frames(max(0, a - 1000), b + 1000, pick=wanted - set(seen)):
-            part = crop(f.image, box)
-            seen[f.index] = Cell(f.ms, shrink(enlarge(part) if box else part, w - 2, h).copy(), *shot_of(pack, f.ms))
+    for f in picked(media, {i for r in rows for i in r}):
+        part = crop(f.image, box)
+        seen[f.index] = Cell(f.ms, shrink(enlarge(part) if box else part, w - 2, h).copy(), *shot_of(pack, f.ms))
     cells = [seen.get(i) for r in rows for i in r + [-1] * (-len(r) % cols if len(rows) > 1 else 0)]
     kind = "every" if every else f"{fps:g}fps" if fps else "some"
     name = f"look/{clock(spans[0][0])}-{clock(spans[-1][1])}_{kind}{tail}"
@@ -102,21 +109,23 @@ def stretch(pack: Pack, spans: list[tuple[float, float]], box, every: bool, fps:
         page = cells[n : n + per]
         shown = [c for c in page if c]
         file = pack.folder / f"{name}{f'_{n // per + 1}' if len(cells) > per else ''}.webp"
-        cost = save(sheet(page, w, h, cols), file, sharp=bool(box))
+        cost = save(sheet(page, w, h, cols), file)
         lines.append(f"{file} · {cost:,} tokens · {len(shown)} frames, {clock(shown[0].ms)} to {clock(shown[-1].ms)}")
     return "\n".join(lines) + (f"\n{skipped} frames between them are not shown. Add --every for all." if skipped and not fps else "")
 
 
-def layout(counts: list[int], ratio: float, rate: float) -> tuple[int, int, int, int]:
-    """Cell width and height, columns, and cells to a sheet."""
+def layout(counts: list[int], ratio: float, rate: float, largest: int) -> tuple[int, int, int, int]:
+    """Cell width and height, columns, and cells to a sheet. No cell needs more than `largest` tiles."""
     if sum(counts) > SHEETS * capacity(ratio):
         most = SHEETS * capacity(ratio)
         raise SystemExit(f"{sum(counts)} frames are too many. Ask for at most {most}: {most / rate:.1f} s with --every, or a lower --fps.")
     if len(counts) == 1:
         per = min(counts[0], capacity(ratio))
-        return *shape_for(per, ratio), per
+        return *shape_for(per, ratio, largest), per
     sheets = min(max(1, round(sum(counts) / 24)), SHEETS - 1)
     for area in (324, 256, 196, 144, 112, 84, 64, 46, 28):
+        if area > max(largest, 28):
+            continue
         w, h = slot(ratio, area)
         cols = min(max(counts), grid(w, h + TILE)[0])
         rows = next(r for r in range(40, 0, -1) if r == 1 or fits(cols * w, r * (h + TILE)))
@@ -125,15 +134,18 @@ def layout(counts: list[int], ratio: float, rate: float) -> tuple[int, int, int,
     return w, h, cols, cols * rows
 
 
-def reaches(spans: list[tuple[float, float]]) -> list[tuple[float, float]]:
-    """Stretches worth decoding in one go: those less than two seconds apart."""
-    found = []
-    for a, b in sorted(spans):
-        if found and a - found[-1][1] < 2000:
-            found[-1] = found[-1][0], max(b, found[-1][1])
+def picked(media: Media, wanted: set[int], **how) -> Iterator[Frame]:
+    """The frames asked for, each group decoded from the last key frame before it and no further than needed."""
+    groups: list[list[int]] = []
+    key = lambda i: int(np.searchsorted(media.keys, media.times[i] + 0.01))  # how many key frames come up to this one
+    for i in sorted(wanted):
+        if groups and key(i) == key(groups[-1][-1]):
+            groups[-1].append(i)
         else:
-            found.append((a, b))
-    return found
+            groups.append([i])
+    for group in groups:
+        start = media.keys[max(0, key(group[0]) - 1)]
+        yield from media.frames(max(0, start), media.times[group[-1]] + 1, pick=set(group), **how)
 
 
 def change(a, b, box) -> Image.Image:
@@ -171,7 +183,7 @@ def listen(pack: Pack, given: str) -> str:
     ratio = media.width / media.height
     wanted = {frame_at(media, ms): ms for ms in strip_times(ratio, start, end)}
     small = max(64, round(3 * TILE * ratio))
-    frames = {wanted[f.index]: f.image for f in media.frames(max(0, start - 1000), end + 1000, width=small, pick=set(wanted))}
+    frames = {wanted[f.index]: f.image for f in picked(media, set(wanted), width=small)}
     track = Track(pack.timeline, stereo.mean(1), 48000, start - before)
     name = f"look/sound_{clock(start)}-{clock(end)}"
     cost = save(sound_picture(track, start, end, frames), pack.folder / f"{name}.webp")

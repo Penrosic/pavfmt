@@ -2,7 +2,7 @@
 
 Work from numbers, then check with your eyes. A copy that looks right usually moves wrong.
 
-1. **Take it all in.** Open every file in `sheets/` and `film/`, and the still of every shot. Settle the whole list in the brief.
+1. **Take it all in.** Open every file in `sheets/` and the still of every shot. Run `pavfmt at PACK A-B` for each stretch you copy: it gives every box, frame number, colour and curve that the brief leaves out. See every frame of it with `pavfmt look PACK A-B --every`.
 2. **Write the plan before any code.** One line per shot: start, length, how it joins the last one, what is in frame, what moves, from where to where, how long, with which easing. One line per text: words, box, letter height, colour, how it enters and leaves. One line per sound: what, when, and the picture it belongs to.
 3. **Keep the gaps, not only the times.** "The hit comes 40 ms before the card stops" survives a change of length. "The hit is at 6.71" does not. The brief gives every gap.
 4. **Take curves as measured.** An easing in the brief was fitted to the frames. Do not replace it with a favourite one. If a move has no easing, look at every frame of it: `pavfmt look PACK 6.4-7.1 --every`.

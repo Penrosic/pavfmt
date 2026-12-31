@@ -194,7 +194,8 @@ class Video:
         look, title = self.styles.get("caption", {}), self.styles.get("title", {})
         n["words"], n["titles"] = look.get("words"), self.a_minute(len(titles))
         n["caption"], n["title"] = (s["height"] / side if "height" in s else None for s in (look, title))
-        n["place"] = 100 * look["middle"] / self.source["height"] if "middle" in look else None
+        middles = [d["box"][1] + d["box"][3] / 2 for d in captions if "box" in d]
+        n["place"] = 100 * median(middles) / self.source["height"] if look and middles else None
         n["sync"] = -self.sync["captions"]["median_offset"] if look and self.sync.get("captions") else None
         self.kinds |= {"captions": "yes" if look else "none", "colour": look.get("colour"), "newest": look.get("highlight")}
         self.kinds["case"] = ("capitals" if sum(d["text"].isupper() for d in captions) > len(captions) / 2 else "capitals and small") if look else None

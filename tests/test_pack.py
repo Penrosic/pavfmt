@@ -1,7 +1,9 @@
+import re
 import wave
 from pathlib import Path
 
 import av
+import cv2
 import numpy as np
 import pytest
 from PIL import Image
@@ -69,14 +71,14 @@ def test_brief_says_when_a_sound_comes_against_the_cut_and_leaves_empty_lanes_ou
     links = [{"sound": "effect1", "picture": "cut1", "moment": "cut", "point": "onset", "offset": -60, "conf": 0.9, "also": []}]
     text = brief.render(timeline([*SHOTS, hit], links=links), [])
     assert "0.94-1.20 impact, 60 ms before the cut to S02" in text
-    assert "S02 1.00-3.00 (2.00 s) f25 · hard cut" in text
+    assert "S02 1.00-3.00 · cut" in text
     assert "said:" not in text and "text:" not in text
 
 
 def test_a_very_short_shot_is_called_an_insert():
     shots = [event("shot", 0, 1000, id="S01", n=1), event("shot", 1000, 1120, id="S02", n=2, insert=True), event("shot", 1120, 3000, id="S03", n=3)]
     text = brief.render(timeline([*shots, event("cut", 1000, frame=25)]), [])
-    assert "S02 1.00-1.12 (0.12 s) 3-frame insert f25 · hard cut" in text and text.count("insert") == 1
+    assert "S02 1.00-1.12 3-frame insert · cut" in text and text.count("insert") == 1
 
 
 def test_brief_never_claims_what_was_not_measured():
@@ -108,7 +110,7 @@ def test_a_dense_screen_keeps_what_a_viewer_reads_and_stays_one_brief():
     made = timeline([event("shot", 0, 60_000, id="S01", n=1), *small, *page, *count], 60_000)
     assert brief.split(made) == []
     text = brief.render(made, [])
-    assert "4.00-9.00 “Jacques worked as a hatter when he married Marie. In 1681 the census called him a carpenter.”" in text
+    assert "4.00-9.00 off the right: “Jacques worked as a hatter when he married Marie. In 1681 the census called him a carpenter.”" in text
     assert "“19% → 79%”" in text and "more, small or brief" in text
     assert len(text) < 16_000 and "Times are seconds" in text
 
@@ -133,7 +135,7 @@ def test_print_on_things_is_told_apart_from_added_text():
     texts += [event("text", 1200, 1900, "text", id="text2", text="Step 2", role="title")]
     text = brief.render(timeline(SHOTS + texts), [])
     assert "2 texts on screen, 1 of them in the scene" in text
-    assert "text: 1.20-1.90 “Step 2”, title · in the scene: “ALMOND” 1.10-2.00" in text
+    assert "text: 1.20-1.90 “Step 2”, title · in the scene: 1.10-2.00 “ALMOND”" in text
 
 
 def test_a_moment_lists_what_is_there_and_how_far_the_neighbours_are():
@@ -148,7 +150,7 @@ def test_a_phrase_is_found_over_several_captions_and_in_speech():
     words = [event("word", t, t + 90, "voice", id=f"word{t}", text=w, speaker="V1") for t, w in ((1200, "forward"), (1300, "deployed"), (1400, "engineer,"))]
     found = brief.find(timeline(SHOTS + texts + words), [], "forward-deployed engineer")
     assert found.splitlines() == ["0.10-0.50 shown in S01: “a forward-deployed”", "1.20-1.49 said in S02: “forward deployed engineer,”"]
-    assert "not said or shown" in brief.find(timeline(SHOTS), [], "banana")
+    assert brief.find(timeline(SHOTS), [], "banana") == ""
 
 
 @pytest.mark.parametrize(
@@ -178,7 +180,7 @@ def test_sheets_fit_every_reader(ratio, area):
 
 def test_pack_pictures_are_small_enough_and_show_the_cut(pack):
     kinds = {p["kind"] for p in pack.timeline["pictures"]}
-    assert kinds == {"sheets", "film", "sound", "stills"}
+    assert kinds == {"sheets", "sound", "stills"}
     for p in pack.timeline["pictures"]:
         file = pack.folder / p["file"]
         assert file.stat().st_size <= sheets.BYTES
@@ -203,6 +205,12 @@ def test_more_shots_than_cells_are_taken_from_the_whole_video():
     every = sheets.choose(timeline(shots, 100_000), times, looks, np.ones(len(times)), 0, 100_000, 120)
     assert len(few) == 20 and times[few][-1] >= 99_000
     assert {int(t // 1000) for t in times[every]} == set(range(100))
+
+
+def test_many_titles_get_more_pages():
+    texts = [event("text", t, t + 900, "text", id=f"text{t}", text=f"title {t}", role="title") for t in range(0, 30_000, 1000)]
+    assert sheets.moments(timeline([*SHOTS, *texts], 30_000), 0, 30_000) == 30
+    assert sheets.moments(timeline(SHOTS), 0, 3000) == 2
 
 
 def test_a_caption_is_shown_when_its_line_is_complete():
@@ -242,16 +250,16 @@ def test_only_what_a_viewer_notices_is_told_and_the_rest_is_counted():
     small = [event("move", 1100 + 10 * i, 1400, id=f"move{i}", box_from=[10, 10, 4, 4], box_to=[14, 10, 4, 4]) for i in range(7)]
     large = event("move", 1200, 1700, id="move9", box_from=[0, 0, 90, 90], box_to=[90, 200, 90, 90], ease="out")
     text = brief.render(timeline([*SHOTS, *small, large]), [])
-    assert "1.20-1.70 something moves 0,0,90,90 → 90,200,90,90, slowing down · 7 smaller movements" in text
+    assert "1.20-1.70 something moves top left → bottom right, slowing down · 7 smaller movements" in text
 
 
 def test_a_shared_look_is_told_once():
-    usual = {"role": "label", "box": [60, 400, 200, 30], "height": 27, "colour": "#fefefe", "highlight": "#ffd400"}
-    names = [event("text", 100 * i, 100 * i + 90, "text", id=f"text{i}", text=f"name {i}", **usual) for i in range(4)]
-    odd = event("text", 2000, 2900, "text", id="text9", text="other", role="label", box=[60, 900, 200, 60], height=60, colour="#d01010")
+    usual = {"role": "label", "box": [60, 20, 60, 30], "height": 27, "colour": "#fefefe", "highlight": "#ffd400"}
+    names = [event("text", 100 * i, 100 * i + 100, "text", id=f"text{i}", text=f"name {i}", **usual) for i in range(4)]
+    odd = event("text", 2000, 2900, "text", id="text9", text="other", role="label", box=[60, 250, 60, 60], height=60, colour="#d01010")
     text = brief.render(timeline([*SHOTS, *names, odd]), [])
-    assert "0.10-0.19 “name 1”, label ·" in text and "“other”, label, at 60,900,200,60, red, letters 60 px high" in text
-    assert "Labels: 5, usually letters 27 px high, white, the newest word is yellow" in text
+    assert "0.10 “name 1”, label ·" in text and "“other”, label, bottom, red, letters 60 px high" in text
+    assert "Labels: 5, usually letters 27 px high, white, the newest word is yellow, top" in text
 
 
 def test_diff_and_listen_write_their_files(pack):
@@ -262,7 +270,7 @@ def test_diff_and_listen_write_their_files(pack):
 
 def test_notes_reach_the_brief_and_unsupported_ones_do_not(pack, tmp_path):
     lines = tmp_path / "notes.txt"
-    lines.write_text("S01 | sheets/01.webp | A plain grey wall\nS02 | stills/S01.webp | wrong picture\n1.4-2.0 | film/01.webp | The bar slides down\n", "utf-8")
+    lines.write_text("S01 | sheets/01.webp | A plain grey wall\nS02 | stills/S01.webp | wrong picture\n1.4-2.0 | sheets/01.webp | The bar slides down\n", "utf-8")
     answer = notes.note(pack, lines)
     text = (pack.folder / "brief.md").read_text("utf-8")
     assert answer.startswith("2 saved") and "stills/S01.webp does not show 1.00-3.00" in answer
@@ -375,5 +383,106 @@ def test_brief_knows_a_face_again_and_quotes_only_sure_words():
     words = (1100, "buy", {}), (1400, "it", {"doubt": True}), (1700, "now", {})
     said += [event("word", a, a + 200, "voice", id=f"w{a}", text=w, speaker="V1", **more) for a, w, more in words]
     text = brief.render(timeline(shots + said), [])
-    assert "person 1 on the left, the same as in S01" in text
-    assert "“buy now”" in text and "it 1.40 (unsure)" in text and "2 spoken words" in text
+    assert text.count("person 1 on the left") == 2 and "2 spoken words" in text
+    assert "1.10-1.90 “buy 1.40 it? 1.70 now”" in text
+
+
+def test_a_sentence_is_told_once_where_its_words_are_heard():
+    said = [event("speech", 500, 2000, "voice", text="so we go home", speaker="V1")]
+    said += [event("word", a, a + 200, "voice", id=f"w{a}", text=w, speaker="V1", **more) for a, w, more in ((500, "so", {}), (560, "we", {}), (1200, "go", {"stressed": True}), (1500, "home", {}))]
+    text = brief.render(timeline(SHOTS + said), [])
+    first, second = text.split("S02 1.00")
+    assert "said: 0.50-2.00 “so we…”" in first and "said: goes on to 2.00 “1.20 *go* 1.50 home”" in second
+
+
+def test_scripts_without_spaces_keep_none_and_get_fewer_times():
+    assert brief.timed([(160.0 * i, c) for i, c in enumerate("前提是你得自己")], 0) == "前提是 0.48 你得自 0.96 己"
+
+
+def test_a_long_text_is_read_once():
+    line = "the census called him a carpenter in 1681"
+    texts = [event("text", t, t + 400, "text", id=f"text{t}", text=line if t else line.replace("him", "hirn"), role="title") for t in (0, 1200)]
+    text = brief.render(timeline(SHOTS + texts), [])
+    assert "“the census called hirn a carpenter in 1681”" in text and "“the census called him a…”" in text
+
+
+def test_a_nameless_thing_is_known_by_the_line_beside_it():
+    todo = event("text", 1000, 3000, "text", text="wash / dry / iron", role="ui", box=[60, 90, 80, 60], height=15)
+    ticks = [event("appear", t, t + 60, id=f"appear{t}", box=[40, y, 14, 14], style="fade") for t, y in ((1400, 92), (1800, 113))]
+    text = brief.render(timeline([*SHOTS, todo, *ticks]), [])
+    assert "1.40-1.46 something beside “wash” appears (fade)" in text and "1.80-1.86 something beside “dry” appears (fade)" in text
+
+
+def test_what_most_shots_share_is_told_once():
+    shots = [event("shot", t, t + 1000, id=f"S{t // 1000 + 1:02d}", n=t // 1000 + 1, camera="still", movement="much" if t == 1000 else "some") for t in range(0, 4000, 1000)]
+    text = brief.render(timeline(shots, 4000), [])
+    assert "Unless told otherwise: some movement, camera still.\n" in text
+    assert text.count("camera still") == 1 and "S02 1.00-2.00\n  picture: much movement\n" in text
+
+
+def test_moving_things_are_told_apart_by_colour():
+    from types import SimpleNamespace
+
+    from pavfmt.core import Event
+    from pavfmt.things import tint
+
+    grey, red = (cv2.cvtColor(np.full((60, 100, 3), c, np.uint8), cv2.COLOR_RGB2YUV) for c in ((30, 30, 30), (220, 30, 30)))
+    frame = grey.copy()
+    frame[20:40, 40:80] = red[0, 0]
+    noise = np.random.default_rng(0).integers(0, 255, (60, 100), np.uint8)
+    noisy = np.dstack([np.where(np.arange(100) < 40, noise, frame[..., 0]), frame[..., 1:]]).astype(np.uint8)
+    half = noisy[::2, ::2, 1:]
+    scan = SimpleNamespace(ms=np.array([0.0, 40.0]), luma=np.stack([noisy[..., 0]] * 2), chroma=np.stack([half] * 2))
+    card = Event("picture", "move", 0, 40, data={"box_from": [-400, 200, 400, 200], "box_to": [400, 200, 400, 200]})
+    photo = Event("picture", "appear", 0, 40, data={"box": [0, 0, 380, 600]})
+    gone = Event("picture", "vanish", 40, 40, data={"box": [-400, 200, 400, 200]})
+    tint([card, photo, gone], scan, (1000, 600))
+    assert gone.data["colour"] == card.data["colour"]
+    assert brief.colour(card.data["colour"]) == "red" and "colour" not in photo.data
+    assert brief.tell({"kind": "move", "data": card.data}).startswith("something red moves")
+
+
+def test_a_small_crop_costs_little(pack):
+    found = look.look(pack, "1.4-1.8", box=[40, 20, 100, 40], every=True) + look.look(pack, "1.2", box=[40, 20, 100, 40])
+    costs = [int(n.replace(",", "")) for n in re.findall(r"([\d,]+) tokens", found)]
+    assert len(costs) == 2 and costs[0] < 1400 and costs[1] < 120
+
+
+def test_a_part_leaves_out_what_ended_where_it_begins():
+    texts = [event("text", 200, 1000, "text", id="text1", text="old", role="title"), event("text", 1000, 1500, "text", id="text2", text="new", role="title")]
+    text = brief.render(timeline(SHOTS + texts, parts=[[0, 1000], [1000, 3000]]), [], 1)
+    assert "“new”" in text and "“old”" not in text
+
+
+def test_lines_that_come_up_together_are_told_from_top_to_bottom():
+    low, high = (event("text", a, 2500, "text", id=f"text{a}", text=t, role="title", box=[40, y, 90, 20]) for a, t, y in ((1200, "small print", 250), (1230, "headline", 40)))
+    text = brief.render(timeline([*SHOTS, low, high]), [])
+    assert text.index("“headline”") < text.index("“small print”")
+
+
+def test_times_and_phrases_may_be_asked_together(tmp_path):
+    words = [event("word", t, t + 90, "voice", id=f"word{t}", text=w, speaker="V1") for t, w in ((100, "lock"), (1200, "blue"), (1300, "door"))]
+    pack = Pack(tmp_path, timeline(SHOTS + words))
+    assert notes.asked(pack, ["1.2,2", "0.5-1", "blue", "door"]) == ["1.2", "2", "0.5-1", "blue door"]
+    assert notes.asked(pack, ["door", "lock", "3"]) == ["door", "lock", "3"]
+    assert "not said or shown" in notes.at(pack, "banana") and notes.at(pack, "99.0").startswith("3.00 · S02")
+
+
+@pytest.mark.parametrize("arrives", [True, False])
+def test_a_card_that_fades_while_it_moves_has_its_own_colour(arrives):
+    from types import SimpleNamespace
+
+    from pavfmt.core import Event
+    from pavfmt.things import tint
+
+    frames = []
+    for there in np.linspace(0, 1, 11) if arrives else np.linspace(1, 0, 11):  # orange on navy, 60 px higher when it is there
+        page = np.full((96, 54, 3), (16, 24, 64), float)
+        top = round(50 - 6 * there)
+        page[top : top + 20, 12:42] = page[0, 0] * (1 - there) + np.array((240, 120, 20)) * there
+        frames.append(cv2.cvtColor(page.astype(np.uint8), cv2.COLOR_RGB2YUV))
+    scan = SimpleNamespace(ms=np.arange(11) * 40.0, luma=np.stack([f[..., 0] for f in frames]), chroma=np.stack([f[::2, ::2, 1:] for f in frames]))
+    low, high = [120, 500, 300, 200], [120, 440, 300, 200]
+    card = Event("picture", "move", 0, 400, data={"box_from": low, "box_to": high} if arrives else {"box_from": high, "box_to": low})
+    tint([card], scan, (540, 960))
+    assert brief.colour(card.data["colour"]) == "orange"

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+from itertools import groupby
 from pathlib import Path
 
 from .brief import LIMIT, all_items, around, clock, find, shots_of
@@ -26,17 +27,29 @@ def is_time(text: str) -> bool:
 
 
 def inside(pack: Pack, start: float, end: float) -> tuple[float, float]:
+    """A stretch as far as the video has it. What lies behind its end becomes its last moment."""
     length = pack.timeline["source"]["duration"]
-    if start >= length:
-        raise SystemExit(f"The video ends at {clock(length)}.")
-    return start, min(end, length)
+    return min(start, length - 1), min(end, length if end > start else length - 1)
+
+
+def asked(pack: Pack, what: list[str]) -> list[str]:
+    """Times and phrases as they were meant: words in a row are one phrase, or several when nobody says them together."""
+    found: list[str] = []
+    for timed, run in groupby(what, key=lambda w: all(map(is_time, filter(None, w.split(","))))):
+        run = list(run)
+        if timed:
+            found += [t for w in run for t in w.split(",") if t]
+        else:
+            whole = " ".join(run)
+            found += [whole] if len(run) == 1 or find(pack.timeline, pack.findings, whole) else run
+    return found
 
 
 def at(pack: Pack, given: str) -> str:
     """What was measured at a time, or where a phrase is said or shown."""
     late = given.isdigit() and int(given) * 1000 >= pack.timeline["source"]["duration"]  # "2026" is a word here
     if late or not is_time(given):
-        return find(pack.timeline, pack.findings, given)
+        return find(pack.timeline, pack.findings, given) or f"“{given}” is not said or shown as measured. Try one word of it: names are often misheard."
     text = around(pack.timeline, *inside(pack, *when(given)))
     if len(text) > LIMIT:
         text = text[:LIMIT].rsplit("\n", 1)[0] + "\nMore than fits. Ask for a shorter stretch."

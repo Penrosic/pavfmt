@@ -17,7 +17,7 @@ from typing import TYPE_CHECKING, NamedTuple
 
 import cv2
 import numpy as np
-from PIL import Image, ImageDraw, ImageFilter, ImageFont
+from PIL import Image, ImageDraw, ImageFilter, ImageFont, WebPImagePlugin  # noqa: F401  (named here, or the first save loads every format)
 
 from .brief import clock, shots_of
 from .media import Media
@@ -28,11 +28,10 @@ if TYPE_CHECKING:
 
 TILE = 28  # px. Cells are whole tiles, so no visual token mixes two frames
 SIDE, PATCHES, TOKENS, BYTES = 2048, 2500, 4784, 480_000
-SHORT = 60_000  # ms. Up to here every distinct frame is drawn
-LANE = 2 * TILE
+SHORT = 60_000  # ms. Up to here one page of frames and the whole sound are drawn
 BANDS = ((22, 58, 110), (104, 50, 14))  # label strip, switching at every shot
 INK, DARK, CUT = (255, 255, 255), (14, 14, 14), (255, 226, 0)
-VOICE, MUSIC, EFFECT = (240, 240, 240), (96, 190, 120), (255, 140, 40)
+VOICE, EFFECT = (240, 240, 240), (255, 140, 40)
 
 
 class Cell(NamedTuple):
@@ -51,11 +50,14 @@ def fits(w: int, h: int) -> bool:
     return max(w, h) <= SIDE and ceil(w / 32) * ceil(h / 32) <= PATCHES and tokens(w, h) <= TOKENS
 
 
+SIDES = np.log(np.arange(2, 72))
+
+
 def slot(ratio: float, area: int) -> tuple[int, int]:
     """Cell size in px, in whole tiles, near `area` tiles and the shape width / height."""
-    options = [(w, h) for w in range(2, 72) for h in range(2, 72)]
-    w, h = min(options, key=lambda o: abs(log(o[0] / o[1] / ratio)) * 3 + abs(log(o[0] * o[1] / area)))
-    return w * TILE, h * TILE
+    wide, high = SIDES[:, None], SIDES[None]
+    w, h = np.unravel_index((np.abs(wide - high - log(ratio)) * 3 + np.abs(wide + high - log(area))).round(9).argmin(), (70, 70))
+    return int(w + 2) * TILE, int(h + 2) * TILE
 
 
 def grid(w: int, h: int) -> tuple[int, int]:
@@ -111,26 +113,24 @@ def write(draw: ImageDraw.ImageDraw, at: tuple[float, float], text: str, size: i
 _quality: dict[str, int] = {}
 
 
-def save(image: Image.Image, path: Path, kind: str = "", sharp: bool = False) -> int:
-    """Write WebP under the size limit, lossless for text crops when that fits. Returns its tokens."""
+def save(image: Image.Image, path: Path, kind: str = "") -> int:
+    """Write WebP under the size limit. Returns its tokens."""
     path.parent.mkdir(parents=True, exist_ok=True)
 
-    def pack(**how) -> bytes:
+    def pack(quality: int) -> bytes:
         out = io.BytesIO()
-        image.save(out, "webp", method=2, **how)
+        image.save(out, "webp", method=2, quality=quality)
         return out.getvalue()
 
-    data = pack(lossless=True, quality=50) if sharp else b""
-    if not sharp or len(data) > BYTES:
-        quality = _quality.get(kind, 90)
-        data = pack(quality=quality)
-        while len(data) > BYTES:
-            if quality > 30:
-                quality = max(30, quality - max(3, round(30 * log(len(data) / BYTES))))
-            else:  # heavy grain: a smoother picture beats a blocky one
-                image = image.filter(ImageFilter.GaussianBlur(1.5))
-            data = pack(quality=quality)
-        _quality[kind] = min(92, quality + 3)
+    quality = _quality.get(kind, 90)
+    data = pack(quality)
+    while len(data) > BYTES:
+        if quality > 30:
+            quality = max(30, quality - max(3, round(30 * log(len(data) / BYTES))))
+        else:  # heavy grain: a smoother picture beats a blocky one
+            image = image.filter(ImageFilter.GaussianBlur(1.5))
+        data = pack(quality)
+    _quality[kind] = min(92, quality + 3)
     path.write_bytes(data)
     return tokens(*image.size)
 
@@ -140,35 +140,14 @@ class Track:
 
     def __init__(self, timeline: dict, samples: np.ndarray, rate: int, begin: float = 0):
         self.samples, self.rate, self.begin = samples, rate, begin  # `begin`: ms at which the first sample is heard
-        n = len(samples) // (rate // 100)
-        blocks = samples[: n * (rate // 100)].reshape(n, -1)
-        level = 20 * np.log10(np.sqrt((blocks**2).mean(1)) + 1e-6) if n else np.zeros(1)
-        self.level = np.clip((level - max(level.max(), -50)) / 48 + 1, 0, 1)
         events = timeline["events"]
         self.words = [(e["start"], e["end"], e["data"]["text"]) for e in events if e["kind"] == "word"]
-        self.talk = [(e["start"], e["end"]) for e in events if e["kind"] == "speech"]
         self.beats = [(e["start"], bool(e["data"].get("down"))) for e in events if e["kind"] == "beat"]
         self.hits = [(e["start"], e["end"], e["data"].get("shape", "sound")) for e in events if e["kind"] == "effect"]
         self.cuts = [e["start"] for e in events if e["kind"] == "cut"]
 
     def lane(self, draw: ImageDraw.ImageDraw, x: int, y: int, w: int, start: float, end: float) -> None:
-        """What is heard from one cell to the next: loudness, beats, effects, words."""
-        scale = w / max(end - start, 1)
-        for column in range(0, w - 2, 3):
-            a = start + column / scale
-            i, j = int(a / 10), max(int(a / 10) + 1, int((a + 3 / scale) / 10))
-            part = self.level[i:j]
-            if len(part) and (tall := round(float(part.max()) * (TILE - 5))) > 0:
-                colour = VOICE if any(s <= a < e for s, e in self.talk) else MUSIC
-                draw.rectangle((x + column, y + TILE - tall, x + column + 1, y + TILE - 1), colour)
-        for at, down in self.beats:
-            if start <= at < end:
-                c = x + (at - start) * scale
-                draw.rectangle((c, y, c + 1, y + (6 if down else 3)), CUT)
-        for at, stop, _ in self.hits:
-            if at < end and stop > start:
-                a, b = x + max(0, (at - start) * scale), x + min(w - 3, (stop - start) * scale)
-                draw.rectangle((a, y + TILE, max(b, a + 3), y + TILE + 3), EFFECT)
+        """The words said from one cell to the next."""
         said = " ".join(text for at, _, text in self.words if start <= at < end)
         size = 17
         while said and size > 12 and (face := font(size, said)) and face.getlength(said) > w - 8:
@@ -176,12 +155,12 @@ class Track:
         while said and (face := font(size, said)) and face.getlength(said) > w - 8:
             said = said.rsplit(" ", 1)[0] + "…" if " " in said else said[: len(said) // 2] + "…"
         if said:
-            write(draw, (x + 4, y + TILE + 5), said, size, VOICE, bold=False)
+            write(draw, (x + 4, y + 5), said, size, VOICE, bold=False)
 
 
 def sheet(cells: list[Cell | None], w: int, h: int, cols: int, track: Track | None = None, end: float = 0) -> Image.Image:
-    """Frames in reading order. Above each: its time. Below, if there is a track: the sound until the next one."""
-    tall = h + TILE + (LANE if track else 0)
+    """Frames in reading order. Above each: its time. Below, if there is a track: what is said until the next one."""
+    tall = h + TILE * (2 if track else 1)
     page = Image.new("RGB", (cols * w, ceil(len(cells) / cols) * tall), DARK)
     draw = ImageDraw.Draw(page)
     for i, cell in enumerate(cells):
@@ -343,6 +322,15 @@ def visit(timeline: dict, start: float, end: float) -> list[tuple[int, float, fl
     return sorted((rank, a, b) for rank, a, b in found if start <= a < end - 1)
 
 
+def moments(timeline: dict, start: float, end: float) -> int:
+    """How many different moments the shots, joins and titles make. Those within 400 ms share a cell."""
+    found, last = 0, -np.inf
+    for ms in sorted(a for rank, a, _ in visit(timeline, start, end) if rank <= 2):
+        if ms - last >= 400:
+            found, last = found + 1, ms
+    return found
+
+
 def choose(timeline: dict, times: np.ndarray, looks: np.ndarray, sharp: np.ndarray, start: float, end: float, most: int) -> list[int]:
     """Frames that together show every visible change between start and end, sharp ones before smeared ones."""
     shots = np.array([s["start"] for s in shots_of(timeline)])
@@ -361,17 +349,22 @@ def choose(timeline: dict, times: np.ndarray, looks: np.ndarray, sharp: np.ndarr
     def show(i: int) -> None:
         chosen.append(i)
         mine = shot == shot[i]
-        # a fast move needs a frame every few tenths of a second here; film has all of them
+        # a fast move needs a frame every few tenths of a second here; `look --every` has all of them
         apart = np.clip(np.abs(t[mine] - t[i]) / 400, 0.25, 1)
         far[mine] = np.minimum(far[mine], distance(x[mine], x[i]) * apart)
 
     def room(ms: float) -> float:
         return np.abs(t[chosen] - ms).min(initial=np.inf)
 
-    visits = visit(timeline, start, end)
-    firsts = [v for v in visits if v[0] == 0]
-    if len(firsts) > most:  # an overview of more shots than cells takes them evenly
-        visits = [firsts[i] for i in np.linspace(0, len(firsts) - 1, most).astype(int)]
+    evenly = lambda row, n: row if len(row) <= n else [row[i] for i in np.linspace(0, len(row) - 1, n).astype(int)]
+    ranks = defaultdict(list)
+    for v in visit(timeline, start, end):
+        ranks[v[0]].append(v)
+    visits = evenly(ranks.pop(0, []), most)
+    left = (most - len(visits)) // 2  # the other half is for what looks new, whether or not an event says so
+    for rank in sorted(ranks):
+        more = evenly(ranks[rank], left)
+        visits, left = visits + more, left - len(more)
     for rank, a, b in visits:
         if len(chosen) == most or any(a - 1 <= t[c] <= b for c in chosen):
             continue
@@ -397,13 +390,12 @@ def choose(timeline: dict, times: np.ndarray, looks: np.ndarray, sharp: np.ndarr
 
 
 def draw(timeline: dict, job: Job, folder: Path, samples: np.ndarray, rate: int) -> list[dict]:
-    """Write sheets, film, stills and sound pictures. Returns the index of what each file shows."""
+    """Write sheets, stills and sound pictures. Returns the index of what each file shows."""
     media, length = job.media, job.media.duration_ms
     ratio, short, heard = media.width / media.height, length <= SHORT, media.has_audio
     shots, parts = shots_of(timeline), timeline.get("parts") or []
     starts = np.array([s["start"] for s in shots])
     names = [s["data"].get("n", i + 1) for i, s in enumerate(shots)]
-    track = Track(timeline, samples, rate)
     index: list[dict] = []
     work = []
 
@@ -418,53 +410,49 @@ def draw(timeline: dict, job: Job, folder: Path, samples: np.ndarray, rate: int)
         index.append(row)
         work.append(pool.submit(lambda: row.update(tokens=save(image(), folder / file, kind))))
 
-    # What goes where: (kind, file, end, part, frame indexes) for every page
+    # What goes where: (file, end, part, frame indexes) for every page
     w, h = slot(ratio, 144)
-    cols, rows = grid(w, h + TILE + (LANE if heard else 0))
-    fw, fh = slot(ratio, 28)
-    fcols, frows = grid(fw, fh + TILE)
+    track = Track(timeline, samples, rate) if heard else None
+    said = bool(track and track.words)
+    cols, rows = grid(w, h + TILE * (2 if said else 1))
     looks = features(job.scan)
     pages, stills = [], {}
     per = cols * rows
     for start, end, part in [(0.0, length, None)] + [(a, b, n) for n, (a, b) in enumerate(parts)]:
-        most = 6 if short or parts else 8
-        if part is not None or not parts:  # outside an overview every shot is shown
-            most = max(most, ceil(int(((starts >= start - 1) & (starts < end - 1)).sum()) / per))
+        most = 3
+        if part is not None or not parts:  # outside an overview: a page a minute, or as many as all shots and titles need
+            shown = int(((starts >= start - 1) & (starts < end - 1)).sum())
+            most = max(ceil(shown / per), min(8, max(ceil((end - start) / SHORT), ceil(moments(timeline, start, end) / per))))
         picked = choose(timeline, media.times, looks, job.scan.sharp, start, end, most * per)
         head = "sheets/" if part is None else f"parts/{part + 1:02d}-"
-        pages += [("sheets", f"{head}{n + 1:02d}.webp", stop, part, page) for n, (page, stop) in enumerate(split_pages(picked, per, media, end))]
+        pages += [(f"{head}{n + 1:02d}.webp", stop, part, page) for n, (page, stop) in enumerate(split_pages(picked, per, media, end))]
         if part is None and len(shots) <= 60:
             for k, s in enumerate(shots):
                 own = [i for i in picked if shot_at(media.times[i]) == k] or [frame_at(media, s["start"])]
                 stills.setdefault(min(own, key=lambda i: abs(media.times[i] - (s["start"] + s["end"]) / 2)), []).append(k)
-    if short:
-        distinct = np.flatnonzero(~job.scan.repeat).tolist()
-        pages += [("film", f"film/{n + 1:02d}.webp", stop, None, page) for n, (page, stop) in enumerate(split_pages(distinct, fcols * frows, media, length))]
     edges = np.linspace(0, length, ceil(length / 33_000) + 1).tolist() if short and heard else []
     strips = {frame_at(media, ms): ms for a, b in pairwise(edges) for ms in strip_times(ratio, a, b)}
 
     needed: dict[int, list[int]] = defaultdict(list)
     for n, page in enumerate(pages):
-        for i in page[4]:
+        for i in page[3]:
             needed[i].append(n)
     filling: list[dict[int, np.ndarray]] = [{} for _ in pages]
     strip: dict[float, np.ndarray] = {}
 
     def finish(n: int) -> None:
-        kind, file, stop, part, frames = pages[n]
+        file, stop, part, frames = pages[n]
         times = media.times[frames]
         cells = []
         for j, i in enumerate(frames):
             after = times[j + 1] if j + 1 < len(times) else stop
             k = shot_at(times[j])
             fresh = k > 0 and (shot_at(times[j - 1]) != k if j else i == frame_at(media, starts[k]))
-            held = after - times[j]
-            note = f"x{round(held / media.frame_ms)}" if kind == "film" and held > 1.5 * media.frame_ms else ""
-            if kind == "sheets" and held >= 5000 and distance(looks[i : frame_at(media, times[j] + held - 1)], looks[i]).max(initial=0) < 2:
+            held, note = after - times[j], ""
+            if held >= 5000 and distance(looks[i : frame_at(media, times[j] + held - 1)], looks[i]).max(initial=0) < 2:
                 note = f"held {held / 1000:.0f} s"
             cells.append(Cell(float(times[j]), filling[n].pop(i), names[k], fresh, note))
-        size = (w, h, cols, track if heard else None, stop) if kind == "sheets" else (fw, fh, fcols)
-        store(kind, file, times[0], stop, lambda: sheet(cells, *size), times, part)
+        store("sheets", file, times[0], stop, lambda: sheet(cells, w, h, cols, track if said else None, stop), times, part)
 
     def portraits() -> None:
         for f in media.frames(pick=set(stills)) if stills else ():
@@ -475,22 +463,21 @@ def draw(timeline: dict, job: Job, folder: Path, samples: np.ndarray, rate: int)
         large = pool.submit(portraits)
         for f in media.frames(width=w - 2, pick=set(needed) | set(strips)):
             for n in needed[f.index]:
-                film = pages[n][0] == "film"
-                filling[n][f.index] = shrink(f.image, fw - 2, fh) if film else f.image
-                if len(filling[n]) == len(pages[n][4]):
+                filling[n][f.index] = f.image
+                if len(filling[n]) == len(pages[n][3]):
                     finish(n)
             if f.index in strips:
                 strip[strips[f.index]] = shrink(f.image, WIDE, STRIP - 2)
         for n, got in enumerate(filling):
             if got:  # the file ends early or has a broken frame: show what there is
-                pages[n] = (*pages[n][:4], sorted(got))
+                pages[n] = (*pages[n][:3], sorted(got))
                 finish(n)
         large.result()
         for n, (a, b) in enumerate(pairwise(edges)):
             store("sound", f"sound/{n + 1:02d}.webp", a, b, lambda a=a, b=b: sound_picture(track, a, b, strip))
         for picture in work:
             picture.result()
-    order = {"sheets": 0, "film": 1, "sound": 2, "stills": 3}
+    order = {"sheets": 0, "stills": 1, "sound": 2}
     return sorted(index, key=lambda p: (order[p["kind"]], p.get("part", -1), p["start"]))
 
 
@@ -514,13 +501,15 @@ def full(image: np.ndarray) -> Image.Image:
     return Image.fromarray(image if scale == 1 else shrink(image, round(w * scale), round(h * scale)))
 
 
-def shape_for(count: int, ratio: float) -> tuple[int, int, int]:
-    """The largest cells that still put `count` of them on one sheet: width, height, columns."""
-    for area in range(1600, 27, -4):
+def shape_for(count: int, ratio: float, largest: int = 1600) -> tuple[int, int, int]:
+    """The largest cells, up to `largest` tiles, that still put `count` of them on one sheet: width, height, columns."""
+    area = min(largest, 1600)
+    while area > 28:
         w, h = slot(ratio, area)
         cols, rows = grid(w, h + TILE)
         if cols * rows >= count and fits(cols * w, rows * (h + TILE)):
             return w, h, min(cols, count)
+        area = area * 24 // 25
     w, h = slot(ratio, 28)
     return w, h, grid(w, h + TILE)[0]
 

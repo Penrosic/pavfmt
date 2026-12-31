@@ -3,12 +3,9 @@
 from __future__ import annotations
 
 import argparse
-import copy
 import json
-import shutil
 import sys
 import time
-from dataclasses import fields
 from importlib import import_module
 from pathlib import Path
 from threading import Thread
@@ -31,7 +28,7 @@ pavfmt look PACK 6.75                     a full-size frame; 6.4-7.1 for a sheet
             [--box x,y,w,h]               that part only, from the original pixels
             [--diff]                      with two times, 6.70,6.77: what changed
 pavfmt listen PACK 6-9                    the sound as a picture, as text and as a .wav
-            at, look and listen take several times at once: look PACK 3.2 6.4-7.1
+            at, look and listen take several at once: at PACK 3.2 6.4-7.1 "some words"
 pavfmt note PACK FILE                     add what you saw to the brief: lines of  target | picture | text
 pavfmt export PACK                        the edit as files for Premiere Pro, DaVinci Resolve and Final Cut Pro
 pavfmt style PACK PACK ...                what several videos have in common: habits, numbers, ranges
@@ -91,7 +88,7 @@ def run_chain(job: Job, names: tuple[str, ...], saved: Path, mark: str, done: li
 
 
 def keep(e: Event) -> dict:
-    return {f.name: getattr(e, f.name) for f in fields(e)}
+    return dict(vars(e))
 
 
 def plain(value):
@@ -101,7 +98,10 @@ def plain(value):
 
 def measure(job: Job, video: Path, folder: Path) -> dict:
     """Run every analyser and join the results into one timeline."""
+    import copy
+
     from .links import join
+    from .things import tint
 
     say(f"{video.name}: {job.media.duration_ms / 1000:.1f} s, {len(job.media.times)} frames")
     mark, saved, done = f"{tool()} {fingerprint(video)}", folder / ".work", []
@@ -119,6 +119,8 @@ def measure(job: Job, video: Path, folder: Path) -> dict:
     for side in sides:  # what one chain has read once is not read again for the pictures
         vars(job).update({k: v for k, v in vars(side).items() if k in ("scan", "audio", "mono16")})
     events = number([e for side in sides for e in side.events])
+    if "scan" in vars(job):
+        tint(events, job.scan, (job.media.width, job.media.height))
     links, sync = join(events, job.media.duration_ms, job.media.frame_ms)
     timeline = {
         "version": SCHEMA,
@@ -137,6 +139,8 @@ def measure(job: Job, video: Path, folder: Path) -> dict:
 
 def finish(timeline: dict, job: Job, folder: Path) -> dict:
     """Split a long video and draw the pictures."""
+    import shutil
+
     import numpy as np
 
     from . import sheets
@@ -172,6 +176,8 @@ def show(pack: Pack) -> str:
 def make(video: Path, out: Path | None, again: bool) -> str:
     if (video / "timeline.json").is_file():
         return show(Pack(video))
+    import shutil
+
     if not video.is_file():
         raise SystemExit(f"There is no file {video}.")
     folder = folder_for(video, out)
@@ -214,8 +220,7 @@ def closer(args: list[str]) -> str:
         return notes.note(Pack.open(a.pack), Path(what[0]))
     pack = Pack.open(a.pack)
     if a.command == "at":
-        times = [t for w in what for t in w.split(",") if t]
-        return "\n\n".join(notes.at(pack, w) for w in (times if all(map(notes.is_time, times)) else [" ".join(what)]))
+        return "\n\n".join(notes.at(pack, w) for w in notes.asked(pack, what))
     from . import look
 
     if a.command == "listen":

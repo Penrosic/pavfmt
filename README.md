@@ -43,8 +43,7 @@ A folder `reel.mp4.pavfmt` beside the video:
 | | |
 |---|---|
 | `brief.md` | everything that was measured, shot by shot, short enough to read in one go |
-| `sheets/` | frames that show every visible change, with their times and the sound under them |
-| `film/` | every distinct frame, small (videos up to a minute) |
+| `sheets/` | the frames that tell the video, about a page a minute, with their times and the words said meanwhile |
 | `sound/` | the sound as a picture, with frames and words (videos up to a minute) |
 | `stills/` | one full-size frame per shot |
 | `parts/` | a brief for each stretch of a video over ten minutes |
@@ -53,10 +52,10 @@ A folder `reel.mp4.pavfmt` beside the video:
 A few lines of a brief:
 
 ```
-S04 7.50-10.00 (2.50 s) · joined by push left 7.50-7.96
-  picture: camera still · 8.10-8.40 card moves 120,300,400,220 → 760,300,400,220, slowing down
+S04 7.50-10.00 · joined by push left 7.50-7.96
+  picture: camera still · 8.10-8.40 something orange moves left → right, slowing down
   text: 8.42-9.90 “ONE step finer”
-  said: 8.45-9.80 “Grind one step finer”, stress on “one”
+  said: 8.45-9.80 “Grind 8.71 *one* 8.96 step 9.22 finer”
   sound: 7.54-7.85 whoosh, +14 dB over the rest, loudest exactly in the middle of the push left to S04
 ```
 
