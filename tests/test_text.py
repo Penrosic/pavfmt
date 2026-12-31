@@ -40,6 +40,11 @@ def test_reads_now_and_then_when_nothing_holds_still():
     assert 15 <= len(reads) <= 21
 
 
+def test_slides_that_stand_for_seconds_are_read_once_each():
+    assert reading_frames(changing(6, {3: 0}), 1000) == [2, 5]
+    assert reading_frames(changing(3, {1: 0, 2: 0}), 5000) == [0, 1, 2]
+
+
 def test_one_changed_digit_in_a_long_line_is_seen():
     def picture(words):
         image = np.full((32, 520), 240, np.uint8)

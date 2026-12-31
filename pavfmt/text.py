@@ -225,7 +225,7 @@ def stroke_changes(job: Job) -> np.ndarray:
 
 def reading_frames(places: np.ndarray, frame_ms: float) -> list[int]:
     """One frame for each stretch without a change, and one now and then where nothing ever holds still."""
-    longest, least, wait = round(500 / frame_ms), max(2, round(65 / frame_ms)), max(2, round(50 / frame_ms))
+    longest, least, wait = max(1, round(500 / frame_ms)), max(2, round(65 / frame_ms)), max(2, round(50 / frame_ms))
     changes = places.sum((1, 2))
     moved = np.flatnonzero(changes[1:] >= 2) + 1
     busy = longest * (1 if len(moved) > 0.5 * len(changes) else 3)  # in a screen recording what moves is read once it stops
