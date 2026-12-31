@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
+from types import SimpleNamespace
 from typing import NamedTuple
 
 import cv2
@@ -14,6 +16,7 @@ from .media import room
 
 STEP = 5  # ms between rows of the spectrum effects are found in
 LEFT = 0.03  # share of the voice's power that may stay behind when it is taken out
+CLEAR = 1.4  # dB a fade may be off its ramp and still leave no doubt
 SURE = 0.7  # effects are reported from here on: on mixes with known effects this kept 94 % of the real ones and 92 % of what it kept was real
 GROUPS = ((0, 160), (160, 700), (700, 3000), (3000, 20000))  # Hz: a sound may fill only one of these
 OCTAVES = 160 * 2 ** (np.arange(11) / 2)  # Hz: from where to twice as high
@@ -71,23 +74,41 @@ def silences(level: np.ndarray) -> list[tuple[float, float]]:
 
 
 def fades(level: np.ndarray, job: Job, power: np.ndarray) -> list[tuple[str, float, float]]:
-    """A steady climb out of silence at the start, a steady fall into it at the end, 0.4 to 6 s long.
+    """A steady climb out of silence at the start, a steady fall into it at the end or where music stops, 0.4 to 6 s long.
 
-    Music is judged bar against bar, which drums do not disturb. Where that finds nothing, the plain level is.
+    Read three ways: from the level, from the level of the music alone, and from the music bar against bar, which drums do not disturb. The last
+    is the most exact and goes first, unless a level that fits very well holds until another moment.
     """
-    found, beats, music = [], np.array([e.start for e in job.of("beat")]), job.of("music")
-    heard = np.flatnonzero(level > -60) * 10.0
-    if len(beats) >= 8:
-        _, edges, cells = beat_cells(power, beats, music[0].start, min(music[-1].end, len(power) * STEP))
-        if music[-1].end > heard[-1] - 300 and (last := song_end(edges, cells, bar_of(music[-1]))):
-            found.append(("fade_out", *last))
-        if music[0].start < heard[0] + 300 and (first := song_end(-edges[::-1], cells[::-1], bar_of(music[0]))):
-            found.append(("fade_in", -first[1], -first[0]))
-    return found + [f for f in level_fades(level) if f[0] not in {k for k, *_ in found}]
+    beats, music = np.array([e.start for e in job.of("beat")]), job.of("music")
+    if len(beats) < 8:
+        return [f[:3] for f in level_fades(level)]
+    alone = db(power[: len(power) // 2 * 2].reshape(-1, 2 * power.shape[1]).sum(1))[: len(level)]
+    alone += np.percentile(level, 95) - np.percentile(alone, 95)
+    start, end = music[0].start, min(music[-1].end, len(power) * STEP)
+    _, edges, cells = beat_cells(power, beats, start, end)
+    still = lambda a, b: level[max(int(a / 10), 0) : max(int(b / 10), 0)].max(initial=-120) < -60
+
+    def best(kind: str, fits: list[tuple], bar: tuple[float, float] | None) -> list[tuple[str, float, float]]:
+        off, *fit = min(((off, a, b) for k, a, b, off in fits if k == kind), default=(np.inf,))
+        held = 0 if kind == "fade_out" else 1  # which end of it meets the full level
+        if bar and (off > CLEAR or abs(fit[held] - bar[held]) <= 300):
+            fit = bar
+        return [(kind, *fit)] if fit else []
+
+    fits = level_fades(level) + level_fades(alone)
+    first = song_end(-edges[::-1], cells[::-1], bar_of(music[0])) if still(start - 600, start - 300) else None
+    found = best("fade_in", fits, first and (-first[1], -first[0]))
+    for a, b in silences(level):  # the song may be over before the sound is
+        if b - a >= 300 and start + 3000 < a < end - 1000:
+            until, count = int(a / 10), int(np.searchsorted(edges, a))
+            clear = [f for f in level_fades(level[:until]) + level_fades(alone[:until]) if f[3] < CLEAR]
+            found += best("fade_out", clear, song_end(edges[: count + 1], cells[:count], bar_of(music[-1])) if count > 40 else None)
+    last = song_end(edges, cells, bar_of(music[-1])) if still(end + 300, end + 600) else None
+    return found + best("fade_out", fits, last)
 
 
-def level_fades(level: np.ndarray) -> list[tuple[str, float, float]]:
-    """A fade is a held level times a straight or curved ramp. The ramp that fits best wins, if it fits well."""
+def level_fades(level: np.ndarray) -> list[tuple[str, float, float, float]]:
+    """A fade is a held level times a straight or curved ramp. The ramp that fits best wins, if it fits well. The last number is how far it is off."""
 
     def miss(gap: np.ndarray) -> float:  # an effect on top is no reason to refuse
         return float(np.sqrt(np.mean(np.clip(gap, -6, 6) ** 2)))
@@ -103,16 +124,17 @@ def level_fades(level: np.ndarray) -> list[tuple[str, float, float]]:
         for start in range(max(20, len(tops) - 120), len(tops) - 8):
             before = tops[max(0, start - 20) : start]
             ramp = tops[start:] - np.median(before)
-            if np.median(ramp[-4:]) > -14:
+            deep = np.median(ramp[-4:])
+            if deep > -10:
                 continue
             t = np.maximum(np.arange(len(ramp)) - 2, 0) / len(ramp)  # the tops of a falling level lag by about 120 ms
             for shape in (20 * np.log10(1 - t), np.polyval([(t @ ramp) / (t @ t), 0], t)):
                 off = miss(ramp - np.maximum(shape, -45)) + 0.5 * miss(before - np.median(before))
-                if off < best[0]:
+                if off < best[0] and (deep <= -14 or off < CLEAR):
                     best = (off, start, kind)
         if best[2]:
             a, b, size = best[1] * 50, end * 10, len(level) * 10
-            found.append((kind, a, b) if kind == "fade_out" else (kind, size - b, size - a))
+            found.append((kind, a, b, best[0]) if kind == "fade_out" else (kind, size - b, size - a, best[0]))
     return found
 
 
@@ -137,16 +159,29 @@ def bar_of(music: Event) -> int:
     return 8 * (4 if size == 2 else size)
 
 
-def played_down(number: np.ndarray, level: np.ndarray, alone: np.ndarray, bar: int) -> np.ndarray:
-    """dB by which each cell is above or below the same place in the bar where the music is `alone`, close by. Empty when it never is."""
+def usual_level(number: np.ndarray, level: np.ndarray, alone: np.ndarray, bar: int) -> np.ndarray:
+    """What each cell mostly holds: the same place in the four nearest bars where the music is `alone`. Not a number where there are none.
+
+    Music without a beat (`bar` 0) has no places: there it is what the nearest second of it holds.
+    """
     usual = np.full_like(level, np.nan)
-    for period in (bar, 8):  # or the same place in the beat, where no such bar is free
+    count = 4 if bar else 16
+    for period in (bar, 8) if bar else (1,):  # or the same place in the beat, where no such bar is free
         for place in range(period):
             here = np.flatnonzero(number % period == place)
+            free = here[alone[here]]
             for c in here[np.isnan(usual[here, 0])]:
-                near = here[alone[here] & (here != c)]
+                at = np.searchsorted(free, c)
+                near = free[max(0, at - count) : at + count + 1]
+                near = near[near != c]
                 if len(near) > 1:
-                    usual[c] = np.median(level[near[np.argsort(np.abs(near - c), kind="stable")[:4]]], 0)
+                    usual[c] = np.median(level[near[np.argsort(np.abs(near - c), kind="stable")[:count]]], 0)
+    return usual
+
+
+def played_down(number: np.ndarray, level: np.ndarray, alone: np.ndarray, bar: int) -> np.ndarray:
+    """dB by which each cell is above or below what it mostly holds. Empty when the music is never alone."""
+    usual = usual_level(number, level, alone, bar)
     here = np.flatnonzero(~np.isnan(usual[:, 0]))
     if not len(here):
         return np.zeros(0)
@@ -187,29 +222,64 @@ def ramp(line: np.ndarray, before: float, after: float) -> tuple[int, int]:
     return best[1:]
 
 
+def pulled_down(number: np.ndarray, edges: np.ndarray, level: np.ndarray, bar: int) -> list[tuple[float, float]]:
+    """(start, end) in ms where the music is lower than in the bars around, for 0.3 s to two bars.
+
+    All its bands go down alike: when only some do, players rest, and that is how the song goes. Longer is another part of the song.
+    """
+    alone = np.ones(len(level), bool)
+    for _ in range(2):  # the second time without the low cells, or they pull down what their neighbours are held against
+        usual = usual_level(number, level, alone, bar)
+        change, heard = np.nan_to_num(level - usual), usual > np.nanmax(usual, initial=-120) - 40
+        line = most_bands(change, heard)
+        low = np.convolve(np.pad(np.where(np.isfinite(line), line, 0), 1, "edge"), np.ones(3) / 3, "valid") < -4
+        alone = ~low
+    found = []
+    for a, b in runs(low):
+        bands = heard[a:b].mean(0) > 0.5
+        inner = bar // 2 <= a and b <= len(level) - bar // 2  # a start or an end that is softer is a fade or an intro
+        if inner and edges[b] - edges[a] >= 300 and b - a <= 2 * bar and bands.any():
+            before, down, after = (-np.median(change[i:j][:, bands], 0) for i, j in ((a - bar // 2, a), (a, b), (b, b + bar // 2)))
+            depth = float(np.median(down))
+            bass = bands[:3].sum()  # up to 160 Hz
+            whole = all(np.percentile(x, 80) < 4.5 and (not bass or np.median(x[:bass]) < 4) for x in (before, after))  # everybody plays on both sides
+            if whole and depth >= 5 and np.ptp(np.percentile(down, [20, 80])) < min(6, 0.75 * depth):
+                found.append((float(edges[a]), float(edges[b])))
+    return found
+
+
 def ducks(job: Job, power: np.ndarray) -> list[tuple[float, float, float]]:
-    """(start, end, depth) where the music goes down for the voice and comes back. `power` is the spectrum without the voice.
+    """(start, end, depth) where the music goes down, mostly for a voice, and comes back. `power` is the spectrum without the voice.
 
     The music must be louder on both sides, or on one side when the other is its own start or end.
     """
     beats = np.array([e.start for e in job.of("beat")])
-    words = [w for w in job.of("word") if not w.data.get("sung")]  # a softer verse is how the song goes
-    if len(beats) < 8 or not words:
-        return []
-    talk = np.zeros(len(power) * STEP // 10 + 1, bool)
+    has_beat = len(beats) >= 8
+    if not has_beat:
+        beats = np.arange(0.0, len(power) * STEP + 500, 500)
+    talk, sung = np.zeros((2, len(power) * STEP // 10 + 1), bool)
+    words = job.of("word")
+    song = sum(bool(w.data.get("sung")) for w in words) > len(words) / 2  # then a line that is not marked is sung as well
     for w in words:
-        talk[int(w.start / 10) : int(w.end / 10) + 1] = True
+        (sung if song or w.data.get("sung") else talk)[int(w.start / 10) : int(w.end / 10) + 1] = True  # a softer verse is how the song goes
     talk = bridged(talk, 150)
-    clear = highest_near(talk.astype(np.uint8), 81, before=50) == 0  # a fader moves up to 0.3 s before the first word and 0.5 s after the last
+    dips = talk.copy()
     playing, music = np.zeros(len(talk), bool), job.of("music")
     for m in music:
         playing[int(m.start / 10) : int(m.end / 10) + 1] = True  # a change of tempo is no end
+        number, edges, level = beat_cells(power, beats, m.start, min(m.end, len(power) * STEP))
+        for a, b in pulled_down(number, edges, level, bar_of(m)) if has_beat and len(level) > 3 * bar_of(m) else []:
+            part = slice(int(a / 10), int(b / 10))
+            if talk[part].mean() < 0.2 and sung[part].mean() < 0.5:
+                dips[part] = True
+    talk = dips
+    clear = highest_near(talk.astype(np.uint8), 81, before=50) == 0  # a fader moves up to 0.3 s before the first word and 0.5 s after the last
     found = []
     for start, end in runs(playing):
         number, edges, level = beat_cells(power, beats, start * 10, min(end * 10, len(power) * STEP))
         alone = clear[(edges[:-1] / 10).astype(int)] & clear[np.minimum(edges[1:] / 10, len(clear) - 1).astype(int)]
         low, high = int(edges[0] / 10), int(edges[-1] / 10)
-        bar = bar_of(max((m for m in music if m.start < end * 10), key=lambda m: m.start))
+        bar = bar_of(max((m for m in music if m.start < end * 10), key=lambda m: m.start)) if has_beat else 0
         moved = played_down(number, level, alone, bar)
         if not len(moved):
             continue
@@ -272,14 +342,15 @@ def beat_bed(power: np.ndarray, beats: np.ndarray, lags: tuple[int, ...]) -> np.
     return np.nan_to_num(bed)
 
 
-def quiet_bed(power: np.ndarray, busy: np.ndarray) -> np.ndarray:
-    """The steady background: what each band falls back to within 4 s either side, words left out."""
+def quiet_bed(power: np.ndarray, busy: np.ndarray, share: np.ndarray | int) -> np.ndarray:
+    """The steady background: what each band stays below for a `share` of the time within 4 s either side, in percent, words left out."""
+    share = np.broadcast_to(share, len(power))
     pick = np.arange(0, len(power), 20)
     out = np.empty((len(pick), power.shape[1]), np.float32)
     for row, i in enumerate(pick):
         a, b = max(0, i - 800), i + 800
         part = power[a:b:4][~busy[a:b:4]]
-        out[row] = np.percentile(part if len(part) > 40 else power[a:b:4], 35, axis=0)
+        out[row] = np.percentile(part if len(part) > 40 else power[a:b:4], share[i], axis=0)
     at = np.arange(len(power))
     return np.stack([np.interp(at, pick, out[:, c]) for c in range(power.shape[1])], 1)
 
@@ -299,11 +370,32 @@ class Heard(NamedTuple):
     centres: np.ndarray
 
 
-def without_voice(sound: np.ndarray, words: list[Event]) -> Heard:
-    spoken = hearing.voice_alone(sound.mean(1), words)
-    rest = np.subtract(sound, spoken[:, None], out=room(sound.shape, np.float32))
+def without_voice(sound: np.ndarray, spoken: np.ndarray) -> Heard:
+    """`spoken` is the voice in the sound, as `voice_alone` estimates it."""
+    rest = sound - spoken[:, None]
     left, centres = hearing.mel(rest[:, 0])
     return Heard(rest, left, hearing.mel(rest[:, 1])[0], hearing.mel(spoken)[0], centres)
+
+
+class Stretch(NamedTuple):
+    """Part of a long sound with some of what is around it. All in ms: where it is cut out, and from where to where it is answered for."""
+
+    low: int
+    high: int
+    first: int
+    last: int
+
+    def of(self, job: Job) -> SimpleNamespace:
+        """The job as if this were the whole of it."""
+        shift = lambda e: replace(e, start=max(e.start - self.low, 0), end=min(e.end, self.high) - self.low)
+        return SimpleNamespace(of=lambda *kinds: [shift(e) for e in job.of(*kinds) if e.end >= self.low and e.start < self.high])
+
+
+def stretches(length: int) -> list[Stretch]:
+    """Five minutes at a time, or two hours of spectra fill the memory. The bars and the quiet that a sound is held against are within 40 s."""
+    size, around = 300_000, 40_000
+    starts = range(0, max(length - 2 * around, 1), size)
+    return [Stretch(max(a - around, 0), length if b is None else b + around, a, length if b is None else b) for a, b in zip(starts, [*starts[1:], None])]
 
 
 def find_effects(job: Job, whole: np.ndarray, heard: Heard, down: np.ndarray | float = 1.0) -> list[dict]:
@@ -314,19 +406,21 @@ def find_effects(job: Job, whole: np.ndarray, heard: Heard, down: np.ndarray | f
     talk = np.zeros(len(power), bool)
     for w in words:
         talk[max(0, int((w.start - 60) / STEP)) : int((w.end + 80) / STEP)] = True
-    bed = np.maximum(quiet_bed(power, talk), 1e-9)
+    playing, music = np.zeros(len(power), bool), job.of("music")
+    for m in music:
+        playing[int(m.start / STEP) : int(m.end / STEP)] = True
     beats = np.array([e.start for e in job.of("beat")])
     if len(beats) >= 8:
-        bed = np.maximum(bed, beat_bed(power / down, beats, (1, 2, 4, 8)) * down)
+        bed = np.maximum(quiet_bed(power, talk, 35), beat_bed(power / down, beats, (1, 2, 4, 8)) * down)
+    else:
+        bed = quiet_bed(power / down, talk, np.where(playing, 75, 35)) * down  # of music without a beat, what it mostly reaches
+    bed = np.maximum(bed, 1e-9)
     bed = np.maximum(bed, leftover(voice))
     quiet = max(float(power.sum(1).max()) * 1e-6, 1e-9)
     over = db((power + quiet) / (bed + quiet))
     members = [(centres >= a) & (centres < b) for a, b in GROUPS]
     group = np.stack([over[:, m].mean(1) for m in members])
     lines = np.partition(over, -3, axis=1)[:, -3:].mean(1)  # a chime is a few thin lines and fills no group
-    playing = np.zeros(len(over), bool)
-    for m in job.of("music"):
-        playing[int(m.start / STEP) : int(m.end / STEP)] = True
     octave = np.max([over[:, (centres >= a) & (centres < 2 * a)].mean(1) for a in OCTAVES], 0)  # a pop fills no more, and beside it the music may rest
     top = np.maximum(np.maximum(group.max(0), octave), lines - np.where(playing, 15, 9))  # so they must stand out further, most of all among notes
     spans: list[list[int]] = []
@@ -345,8 +439,8 @@ def find_effects(job: Job, whole: np.ndarray, heard: Heard, down: np.ndarray | f
             i, j = reach_out(power - bed, a, b)
             one = measure(mono, left, right, voice, power, bed, over, centres, i if first else a, j if last else b, talk)
             one["over"] = float(top[a:b].max())
-            one["music"] = any(m.start <= one["peak"] <= m.end for m in job.of("music"))
-            if (lines - group.max(0))[a + int(top[a:b].argmax())] > 22 and one["end"] - one["start"] > 150:
+            one["music"] = any(m.start <= one["peak"] <= m.end for m in music)
+            if one["shape"] != "riser" and (lines - group.max(0))[a + int(top[a:b].argmax())] > 22 and one["end"] - one["start"] > 150:
                 one["shape"] = "tone"  # a few thin lines and nothing between them: a chime, however slowly it starts
             one["loud"] = float(db(np.maximum(power[a:b] - bed[a:b], 0).sum(1).max())) - loud
             opening = one["start"] < 50 and one["music"]  # music that is there from the first frame
@@ -354,7 +448,24 @@ def find_effects(job: Job, whole: np.ndarray, heard: Heard, down: np.ndarray | f
                 found.append(one)
     for f in found:
         f["sure"] = trust(f)
-    return one_each(found)
+    found = one_each(found)
+    settle(found, len(power) * STEP)
+    return found
+
+
+def settle(found: list[dict], length: int) -> None:
+    """Takes the trust from faint sounds among other faint sounds: a street, a kitchen, drums nobody recognised. An effect is mixed to be heard.
+
+    Quick ones in a row, as of typing, are one of them.
+    """
+    faint = np.array([f["start"] for f in found if f["over"] < 20])
+    first = faint[np.diff(faint, prepend=-np.inf) > 300]
+    for f in found:
+        own = first[first <= f["start"]][-1:] if f["over"] < 20 else []
+        low = max(0, min(f["start"] - 4000, length - 8000))
+        others = int(((first >= low) & (first < low + 8000)).sum()) - len(own)
+        if f["over"] < 20 and others >= 8 or f["over"] < 22 and f["loud"] < -9 and others >= 3:
+            f["sure"] = min(f["sure"], 0.5)
 
 
 def is_edge(sound: np.ndarray, s: dict) -> bool:
@@ -434,7 +545,8 @@ def trust(s: dict) -> float:
     Inside words it may be what the voice left behind: that is weak against its bed as a whole, and sits in the bands the voice is in.
     """
     if s["talk"] > 0.3:
-        score = 8 + 0.4 * s["over"] + 0.6 * s["level"] - 12 * s["like"]
+        own = s["like"] > (0.6 if s["loud"] < 0 else 0.8)  # just the voice's bands: somebody else speaks as well, or the room answers
+        score = 0 if own else 8 + 0.4 * s["over"] + 0.6 * s["level"] - 12 * s["like"]
     else:
         score = s["over"] - 1 + 4 * (s["steep"] > 9) - 4 * s["music"] + 0.3 * min(0, s["loud"] + 12)
     return float(np.clip(1 / (1 + np.exp((9.5 - score) / 1.8)), 0.02, 0.97))
@@ -634,18 +746,31 @@ def run(job: Job) -> None:
     if level.max(initial=-120) < -60:
         job.absent.append("sound: the track is there but silent")
         return
-    heard = without_voice(sound, job.of("word"))
-    rest = (heard.left + heard.right) / 2
-    dips = ducks(job, rest)
-    down = np.ones((len(heard.left), 1), np.float32)
+    spoken, parts = hearing.voice_alone(sound, job.of("word")), stretches(len(sound) // 48)
+    power, voice, lifted = (room((len(sound) // (48 * STEP) + 1, 64), np.float32) for _ in range(3))
+    for part in parts:
+        cut = slice(part.low * 48, part.high * 48 if part is not parts[-1] else None)
+        heard = without_voice(sound[cut], spoken[cut])
+        rows = slice((part.first - part.low) // STEP, (part.last - part.low) // STEP + (part is parts[-1]))
+        whole = slice(part.first // STEP, part.first // STEP + rows.stop - rows.start)
+        power[whole], voice[whole] = (heard.left[rows] + heard.right[rows]) / 2, heard.voice[rows]
+    dips = ducks(job, power)
+    down = np.ones((len(power), 1), np.float32)
     for a, b, depth in dips:
         add("duck", a, b, 0.8, 300, "level of the music, bar against bar", depth=round(depth, 1))
         down[int(a / STEP) : int(b / STEP)] = 10 ** (-depth / 10)
-    faded = fades(level, job, rest / down)
+    np.divide(power, down, out=lifted)
+    faded = fades(level, job, lifted)
     for kind, a, b in faded:
         add(kind, a, b, 0.8, 500, "level")
-    music.add_sections(job, rest / down, heard.voice, heard.centres, faded)
-    found = find_effects(job, sound, heard, down)
+    music.add_sections(job, lifted, voice, heard.centres, faded)
+    found = []
+    for part in parts:
+        cut = slice(part.low * 48, part.high * 48 if part is not parts[-1] else None)
+        if len(parts) > 1:
+            heard = without_voice(sound[cut], spoken[cut])
+        here = find_effects(part.of(job), sound[cut], heard, down[part.low // STEP :][: len(heard.left)])
+        found += [f | {k: f[k] + part.low for k in ("start", "peak", "end")} for f in here if part.first <= f["start"] + part.low < part.last]
     name_effects(found, job.mono16, job.of("word"))
     for a, b, data in ambience(job, level, found):
         add("ambience", a, b, 0.7, 100, "level, sound names", **data)

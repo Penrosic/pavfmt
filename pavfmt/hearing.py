@@ -11,6 +11,7 @@ import cv2
 import numpy as np
 
 from . import models
+from .media import room
 
 RATE = 48000
 ENHANCER = ("Ceva-IP/DPDFNet", "onnx/dpdfnet2_48khz_hr.onnx", "dd6818d00f50c836fed43a6243ebe49116de5964")
@@ -191,12 +192,12 @@ def name_sounds(clips: list[np.ndarray]) -> np.ndarray:
 SIZE, HOP, LATE = 960, 480, 4  # the enhancer reads 20 ms windows every 10 ms and answers four windows later
 
 
-def voice_alone(mono: np.ndarray, words: list) -> np.ndarray:
-    """An estimate of the voice, sample for sample with the mix, zero away from the words."""
-    out = np.zeros(len(mono), np.float32)
+def voice_alone(sound: np.ndarray, words: list) -> np.ndarray:
+    """An estimate of the voice in all channels added, sample for sample, zero away from the words."""
+    out = room((len(sound),), np.float32)
     parts: list[list[int]] = []
     for w in sorted(words, key=lambda w: w.start):  # half a second to settle, and no more than 12 s in one go
-        a, b = max(0, int(w.start * 48) - RATE // 2), min(len(mono), int(w.end * 48) + RATE // 4)
+        a, b = max(0, int(w.start * 48) - RATE // 2), min(len(sound), int(w.end * 48) + RATE // 4)
         if parts and a < parts[-1][1] and b - parts[-1][0] < 12 * RATE:
             parts[-1][1] = max(b, parts[-1][1])
         else:
@@ -205,7 +206,7 @@ def voice_alone(mono: np.ndarray, words: list) -> np.ndarray:
         return out
     run = models.session(models.fetch(*ENHANCER), 1)
     with ThreadPoolExecutor(4) as pool:
-        for (a, b), voice in zip(parts, pool.map(lambda p: _enhance(run, mono[p[0] : p[1]]), parts)):
+        for (a, b), voice in zip(parts, pool.map(lambda p: _enhance(run, sound[p[0] : p[1]].reshape(p[1] - p[0], -1).mean(1)), parts)):
             fade = np.minimum(1, np.arange(b - a) / (RATE // 4))  # over the start-up of this part, and out of the one before
             out[a:b] = out[a:b] * (1 - fade) + voice * fade
     return out

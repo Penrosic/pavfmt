@@ -3,6 +3,7 @@ from types import SimpleNamespace
 import numpy as np
 
 from pavfmt import hearing, sound
+from pavfmt.core import Event
 
 RATE = 48000
 
@@ -18,7 +19,7 @@ def job(x, words=()):
 
 def effects(x, words=()):
     asked = job(x, words)
-    return sound.find_effects(asked, both(x), sound.without_voice(both(x), asked.of("word")))
+    return sound.find_effects(asked, both(x), sound.without_voice(both(x), hearing.voice_alone(both(x), asked.of("word"))))
 
 
 def whoosh(rng, seconds=0.5):
@@ -55,6 +56,23 @@ def test_silence_and_fades():
     assert abs(a - 9000) < 30 and b == 10000
     found = {kind: (a, b) for kind, a, b in sound.fades(level, job(x), None)}
     assert abs(found["fade_in"][1] - 2000) < 500 and abs(found["fade_out"][0] - 7000) < 500
+
+
+def test_a_song_that_fades_before_a_last_sound_is_told():
+    x = np.zeros(20 * RATE)
+    x[: 16 * RATE] = song()
+    x[13 * RATE : 16 * RATE] *= np.linspace(1, 0, 3 * RATE)
+    ring = np.arange(RATE) / RATE
+    x[18 * RATE : 19 * RATE] = 0.3 * np.sin(2 * np.pi * 900 * ring) * np.exp(-3 * ring)
+    ((kind, start, end),) = [f for f in sound.fades(sound.levels(both(x)), playing(19), hearing.mel(x)[0]) if f[2] < 17000]
+    assert kind == "fade_out" and abs(start - 13000) < 300 and abs(end - 16000) < 300
+
+
+def test_a_sweep_that_climbs_to_its_end_is_a_riser_not_a_chime():
+    p = np.linspace(0, 1, 2 * RATE)
+    x = 0.0005 * np.random.default_rng(14).standard_normal(6 * RATE)
+    x[2 * RATE : 4 * RATE] += 0.4 * np.sin(2 * np.pi * np.cumsum(180 * 8**p) / RATE) * p**2.2
+    assert [f["shape"] for f in effects(x)] == ["riser"]
 
 
 def test_the_same_whoosh_used_often_is_heard_every_time():
@@ -114,6 +132,19 @@ def test_a_softer_verse_that_is_sung_is_no_duck():
     for word in asked.of("word"):
         word.data["sung"] = True
     assert sound.ducks(asked, hearing.mel(turned_down(song(), 5, 9, by=5))[0]) == []
+
+
+def test_a_dip_is_told_when_nobody_speaks():
+    ((start, end, depth),) = sound.ducks(playing(), hearing.mel(turned_down(song(), 6, 7.5))[0])
+    assert abs(start - 6000) < 100 and abs(end - 7500) < 100 and abs(depth - 12) < 2
+
+
+def test_players_who_rest_for_a_bar_are_no_dip():
+    t = np.arange(16 * RATE) / RATE
+    full, resting = song(), 0.2 * np.exp(-(t % 0.5) * 6) * np.sin(2 * np.pi * 5940 * t)
+    part = slice(6 * RATE, 8 * RATE)
+    full[part] = resting[part]
+    assert sound.ducks(playing(), hearing.mel(full)[0]) == []
 
 
 def test_music_that_is_hardly_ever_free_of_talk_has_no_ducks():
@@ -189,7 +220,7 @@ def over_music(monkeypatch, x, words=(), voice=None):
     events = playing(len(x) // RATE)
     said = [SimpleNamespace(start=a, end=b, data={}) for a, b in words]
     asked = SimpleNamespace(of=lambda kind: said if kind == "word" else events.of(kind))
-    return [f for f in sound.find_effects(asked, both(x), sound.without_voice(both(x), said)) if f["sure"] >= sound.SURE]
+    return [f for f in sound.find_effects(asked, both(x), sound.without_voice(both(x), hearing.voice_alone(both(x), said))) if f["sure"] >= sound.SURE]
 
 
 def pop(seconds=0.11):
@@ -225,6 +256,61 @@ def test_tones_that_change_every_moment_are_a_glitch_though_no_gap_parts_them():
     assert [f["shape"] for f in effects(x)] == ["glitch"]
 
 
+def test_faint_sounds_that_never_stop_are_the_place_and_a_clear_one_is_an_effect():
+    rng = np.random.default_rng(15)
+    x = 0.01 * rng.standard_normal(14 * RATE)
+    for at in np.arange(0.5, 13.5, 0.8) + rng.uniform(0, 0.3, 17):  # somebody works in a kitchen
+        part = slice(int(at * RATE), int(at * RATE) + RATE // 8)
+        low = rng.uniform(300, 3000)
+        x[part] += 0.04 * hearing.filtered(rng.standard_normal(RATE // 8), hearing.butterworth(low, 2 * low, 2)) * np.hanning(RATE // 8)
+    assert [f for f in effects(x) if f["sure"] >= sound.SURE] == []
+    x[7 * RATE : 7 * RATE + len(pop())] += 0.5 * pop()
+    assert [round(f["start"], -2) for f in effects(x) if f["sure"] >= sound.SURE] == [7000]
+
+
+def test_typing_is_no_restless_place():
+    x = 0.0005 * np.random.default_rng(16).standard_normal(6 * RATE)
+    n = np.arange(int(0.02 * RATE))
+    for at in (2, 2.12, 2.21, 2.33, 2.46, 2.55, 2.7):
+        x[int(at * RATE) : int(at * RATE) + len(n)] += 0.006 * np.random.default_rng(17).standard_normal(len(n)) * np.exp(-n / 200)
+    assert len([f for f in effects(x) if f["sure"] >= sound.SURE]) == 7
+
+
+def pads():
+    """Chords that swell, without a beat."""
+    t = np.arange(16 * RATE) / RATE
+    parts = ((110, 0.3), (220, 0.7), (331, 1.1), (662, 0.5), (1320, 0.9), (2650, 0.4))
+    return 0.1 * sum(np.sin(2 * np.pi * pitch * t + 2 * np.sin(2 * np.pi * swell * t)) for pitch, swell in parts)
+
+
+def without_beats(talk=(0, 0)):
+    events = playing(talk=talk)
+    return SimpleNamespace(of=lambda kind: [] if kind == "beat" else events.of(kind))
+
+
+def test_music_without_a_beat_has_ducks():
+    ((start, end, depth),) = sound.ducks(without_beats((5100, 8800)), hearing.mel(turned_down(pads(), 5, 9))[0])
+    assert abs(start - 5000) < 200 and abs(end - 9000) < 200 and abs(depth - 12) < 2
+
+
+def test_a_drummer_who_keeps_no_time_makes_no_effects():
+    rng, x = np.random.default_rng(18), pads()
+    for at in np.arange(0.3, 15.4, 0.42) + rng.uniform(0, 0.25, 36):
+        x[int(at * RATE) : int(at * RATE) + RATE // 4] += 0.1 * rng.standard_normal(RATE // 4) * np.exp(-np.arange(RATE // 4) / 4000)
+    heard = sound.without_voice(both(x), np.zeros(len(x), np.float32))
+    assert [f for f in sound.find_effects(without_beats(), both(x), heard) if f["sure"] >= sound.SURE] == []
+
+
+def test_a_second_voice_over_the_first_is_no_effect(monkeypatch):
+    t = np.arange(10 * RATE) / RATE
+    first, second = (0.2 * sum(np.sin(2 * np.pi * pitch * k * t) / k for k in range(1, 25)) * np.clip(np.sin(2 * np.pi * beat * t), 0, 1) for pitch, beat in ((120, 2.5), (132, 3.1)))
+    second *= 4 * (t > 5) * (t < 5.6)
+    words = [(400 * i, 400 * i + 300) for i in range(25)]
+    monkeypatch.setattr(sound.hearing, "voice_alone", lambda *_: first.astype(np.float32))  # which is all the enhancer gives back
+    x = first + second + 0.0005 * np.random.default_rng(13).standard_normal(len(t))
+    assert [f for f in effects(x, words) if f["sure"] >= sound.SURE] == []
+
+
 def test_a_soft_sound_the_music_makes_all_along_is_no_effect(monkeypatch):
     names = ["Music", "Scary music", "Cymbal", "Speech", "Singing", "Rapping", "Laughter", "Whoosh"]
     monkeypatch.setattr(sound, "plain_names", lambda _: np.array([True] * 7 + [False]))
@@ -239,6 +325,29 @@ def test_a_soft_sound_the_music_makes_all_along_is_no_effect(monkeypatch):
         return one["sure"] >= sound.SURE
 
     assert not heard(0) and heard(0.8) and heard(0, hit=True) and heard(0, sure=0.95)
+
+
+def test_a_long_sound_is_worked_through_in_stretches_that_meet(monkeypatch):
+    parts = sound.stretches(7_200_123)
+    assert [p.first for p in parts[1:]] == [p.last for p in parts[:-1]] and (parts[0].first, parts[-1].last) == (0, 7_200_123)
+    rng = np.random.default_rng(12)
+    x = 0.001 * rng.standard_normal(24 * RATE) + np.concatenate([turned_down(song(16), 9.8, 11.6), np.zeros(8 * RATE)])
+    for at in (4.2, 9.9, 13.1, 18):
+        x[int(at * RATE) : int(at * RATE) + len(pop())] += 0.5 * pop()
+    monkeypatch.setattr(sound, "name_effects", lambda *_: None)
+
+    def told(cuts):
+        monkeypatch.setattr(sound, "stretches", lambda _: [sound.Stretch(*c) for c in cuts])
+        made = SimpleNamespace(audio=both(x), mono16=np.zeros(24 * 16000), media=SimpleNamespace(duration_ms=24000), events=[], absent=[], once=lambda f: {})
+        events = [Event("music", "beat", 500.0 * i, 500.0 * i, data={"down": i % 4 == 0}) for i in range(32)] + [Event("music", "music", 0, 16000)]
+        made.of = lambda *kinds: [e for e in events if e.kind in kinds]
+        monkeypatch.setattr(sound, "ambience", lambda *_: [])
+        sound.run(made)
+        return [(e.kind, round(e.start, -1)) for e in sorted(made.events, key=lambda e: e.start) if e.kind in ("effect", "duck")]
+
+    whole = told([(0, 24000, 0, 24000)])
+    assert [kind for kind, _ in whole] == ["effect", "duck", "effect", "effect", "effect"]
+    assert told([(0, 16000, 0, 10000), (4000, 24000, 10000, 24000)]) == whole
 
 
 def test_a_sound_used_again_has_one_number(monkeypatch):
