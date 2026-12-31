@@ -175,16 +175,16 @@ def test_a_number_in_a_stretch_that_cannot_be_decoded_is_given_up():
 
 
 def test_a_line_read_while_it_is_wiped_in_or_out_leaves_no_fragments():
-    whole = Track([line("SARA PAYNTON", (357, 270, 591, 293), 252)], before=228, after=348, first=238, last=349, enter="wipe", exit="wipe")
-    start = Track([line("SAF", (357, 268, 417, 295), 240)], before=228, after=246, first=240, last=246)
-    end = Track([line("SARA F", (357, 267, 461, 297), 348)], before=343, after=360, first=343, last=353, exit="type")
+    whole = Track([line("TOVA QUELLER", (357, 270, 591, 293), 252)], before=228, after=348, first=238, last=349, enter="wipe", exit="wipe")
+    start = Track([line("TOF", (357, 268, 417, 295), 240)], before=228, after=246, first=240, last=246)
+    end = Track([line("TOVA F", (357, 267, 461, 297), 348)], before=343, after=360, first=343, last=353, exit="type")
     text.settle(None, [start, whole])
     (only,) = text._whole([start, whole, end], 24, 11)
     assert (only.first, only.last, only.enter, only.exit) == (238, 353, "wipe", "wipe")
 
 
 def test_a_line_lost_for_two_quick_readings_goes_on():
-    seen = {k: [line("TRAINING CENTRE", (100, 100, 500, 140), k)] for k in (0, 10, 13, 40)} | {16: [], 19: [], 60: [], 80: [], 90: []}
+    seen = {k: [line("READING CENTRE", (100, 100, 500, 140), k)] for k in (0, 10, 13, 40)} | {16: [], 19: [], 60: [], 80: [], 90: []}
     job = type("J", (), {"media": type("M", (), {"times": np.arange(100) * 1000 / 30})})
     (only,) = text.link(job, seen, sorted(seen))
     assert only.after == 60

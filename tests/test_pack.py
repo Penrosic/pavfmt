@@ -188,10 +188,10 @@ def test_a_moment_lists_what_is_there_and_how_far_the_neighbours_are():
 
 
 def test_a_phrase_is_found_over_several_captions_and_in_speech():
-    texts = [event("text", 100, 500, "text", id="text1", text="a forward-deployed"), event("text", 120, 500, "text", id="text2", text="Engineer")]
-    words = [event("word", t, t + 90, "voice", id=f"word{t}", text=w, speaker="V1") for t, w in ((1200, "forward"), (1300, "deployed"), (1400, "engineer,"))]
-    found = brief.find(timeline(SHOTS + texts + words), [], "forward-deployed engineer")
-    assert found.splitlines() == ["0.10-0.50 shown in S01: “a forward-deployed”", "1.20-1.49 said in S02: “forward deployed engineer,”"]
+    texts = [event("text", 100, 500, "text", id="text1", text="a weather-beaten"), event("text", 120, 500, "text", id="text2", text="Sailor")]
+    words = [event("word", t, t + 90, "voice", id=f"word{t}", text=w, speaker="V1") for t, w in ((1200, "weather"), (1300, "beaten"), (1400, "sailor,"))]
+    found = brief.find(timeline(SHOTS + texts + words), [], "weather-beaten sailor")
+    assert found.splitlines() == ["0.10-0.50 shown in S01: “a weather-beaten”", "1.20-1.49 said in S02: “weather beaten sailor,”"]
     assert brief.find(timeline(SHOTS), [], "banana") == ""
 
 
@@ -617,7 +617,7 @@ def test_pauses_stand_where_they_are_heard():
 
 
 def test_scripts_without_spaces_keep_none_and_get_fewer_times():
-    assert brief.timed([(160.0 * i, c) for i, c in enumerate("前提是你得自己")]) == "0.00 前提是 0.48 你得自 0.96 己"
+    assert brief.timed([(160.0 * i, c) for i, c in enumerate("院子里的猫睡着")]) == "0.00 院子里 0.48 的猫睡 0.96 着"
 
 
 def test_a_number_that_is_said_is_told_apart_from_its_time():
@@ -729,14 +729,14 @@ def test_people_with_a_name_are_introduced_and_a_doubtful_name_never_stands_with
     who = lambda n, where: {"person": n, "box": [0, 0, 9, 9], "where": where, "conf": 0.9}
     shots = [event("shot", 0, 1000, id="S01", n=1, faces=2, people=[who(1, "left"), who(2, "right")]), event("shot", 1000, 3000, id="S02", n=2, faces=2, people=[who(1, "centre"), who(3, "left")])]
     said = [event(kind, t, t + 800, "voice", id=f"{kind}{t}", text=text, speaker=v) for t, text, v in ((100, "hello", "V1"), (1100, "yes", "V1"), (2000, "no", "V2")) for kind in ("speech", "word")]
-    plate = {"name": "SARA PAYNTON", "sure": True, "person": 1, "speaker": "V1", "about": "SICA CLIENT", "signs": [{"sign": "plate", "at": 200}, {"sign": "talks", "at": 100}]}
+    plate = {"name": "MARTA QUELL", "sure": True, "person": 1, "speaker": "V1", "about": "BRINDLE CLIENT", "signs": [{"sign": "plate", "at": 200}, {"sign": "talks", "at": 100}]}
     maybe = {"name": "Ada Berg", "sure": False, "person": 2, "signs": [{"sign": "plate", "at": 300}]}
     made = timeline([*shots, *said, event("name", 200, 200, id="n1", **plate), event("name", 300, 300, id="n2", **maybe)])
     text = brief.render(made, [])
-    assert "## Who is who\nSara Paynton (“SICA CLIENT”) is person 1 and V1 (name plate 0.20).\nPerson 2 may be Ada Berg (name plate 0.30): nothing else says so.\nOther faces and voices have no name here.\n" in text
-    assert "person 1 (Sara Paynton) on the left · person 2 on the right" in text and "person 1 in the centre" in text and text.count("(Sara Paynton)") == 2
-    assert "said: V1 (Sara Paynton) “0.10 hello”" in text and "said: V1 “1.10 yes”" in text and "Who it is was not measured" not in text
-    assert "Sara Paynton (“SICA CLIENT”) is person 1 and V1" in brief.around(made, 100, 900)
+    assert "## Who is who\nMarta Quell (“BRINDLE CLIENT”) is person 1 and V1 (name plate 0.20).\nPerson 2 may be Ada Berg (name plate 0.30): nothing else says so.\nOther faces and voices have no name here.\n" in text
+    assert "person 1 (Marta Quell) on the left · person 2 on the right" in text and "person 1 in the centre" in text and text.count("(Marta Quell)") == 2
+    assert "said: V1 (Marta Quell) “0.10 hello”" in text and "said: V1 “1.10 yes”" in text and "Who it is was not measured" not in text
+    assert "Marta Quell (“BRINDLE CLIENT”) is person 1 and V1" in brief.around(made, 100, 900)
 
 
 def test_what_nobody_surely_says_gives_no_voice():
@@ -859,12 +859,12 @@ def test_a_sound_is_found_by_its_name_with_how_sure_that_is():
 def test_a_misquoted_phrase_is_found_and_called_near():
     said = "we brought nine green umbrellas to the ferry before the mill".split()
     words = [event("word", 200 * i, 200 * i + 150, "voice", id=f"word{i}", text=w, speaker="V1") for i, w in enumerate(said)]
-    made = timeline([*SHOTS, *words, event("text", 100, 900, "text", text="log in", role="ui"), event("text", 1200, 1900, "text", id="t2", text="前提是你得自己配", role="caption")])
+    made = timeline([*SHOTS, *words, event("text", 100, 900, "text", text="log in", role="ui"), event("text", 1200, 1900, "text", id="t2", text="院子里的猫睡着了", role="caption")])
     exact = brief.find(made, [], "green umbrellas")
     assert exact.startswith("0.60-0.95 said") and "Near" not in exact and "\n" not in exact
     near = brief.find(made, [], "nine grey umbrella")
     assert near.splitlines()[0].endswith("Near it:") and near.splitlines()[1].startswith("0.40-0.95 said") and len(near.splitlines()) == 2
-    assert brief.find(made, [], "login").startswith("0.10-0.90 shown") and brief.find(made, [], "你得自己").startswith("1.20-1.90 shown")
+    assert brief.find(made, [], "login").startswith("0.10-0.90 shown") and brief.find(made, [], "的猫睡着").startswith("1.20-1.90 shown")
     assert brief.find(made, [], "purple elephant") == "" == brief.find(made, [], "nine grey umbrella", near=False)
 
 

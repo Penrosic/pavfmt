@@ -113,9 +113,9 @@ def test_how_it_ends():
     assert tell(ring[:45]) == {}
     assert 1500 < tell(held)["still_for"] < 1800
     said = lambda text: Event("voice", "speech", 0, 1900, data={"text": text})
-    assert tell(ring, said("We dig."), said("the machines and")) == {"loops": True, "cut_off": "speech"}
+    assert tell(ring, said("We dig."), said("the garden and")) == {"loops": True, "cut_off": "speech"}
     assert tell(ring, said("We dig."), said("the machines.")) == {"loops": True}
-    assert tell(ring, said("we dig"), said("the machines and")) == {"loops": True}  # nobody wrote stops
+    assert tell(ring, said("we dig"), said("the garden and")) == {"loops": True}  # nobody wrote stops
     assert tell(ring, said("We dig."), said("یہ آخری جملہ ہے۔")) == {"loops": True}
     late = lambda text: Event("voice", "speech", 1500, 1900, data={"text": text})
     assert tell(ring, said("We dig."), late("and I will"), Event("voice", "word", 1500, 1700, data={"text": "and", "sung": True})) == {"loops": True}

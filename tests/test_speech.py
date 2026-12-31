@@ -185,7 +185,7 @@ def test_a_turn_that_begins_under_another_voice_is_told_from_its_true_start():
     for w in said[3:]:
         w.speaker = 1
     assert list(speech.entrances([(0.1, 0.5, 1), (0.7, 1.25, 1)], said)) == [(0.1, 1.25, 1, True)]
-    assert list(speech.entrances([(1.4, 1.7, 0)], said)) == [(1.4, 1.7, 0, False)]  # he only throws in a word
+    assert list(speech.entrances([(1.4, 1.7, 0)], said)) == [(1.4, 1.7, 0, False)]  # only a word thrown in
     assert list(speech.entrances([(0.1, 0.5, None)], said)) == [(0.1, 0.5, None, False)]
 
 
