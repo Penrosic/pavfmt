@@ -44,6 +44,11 @@ Open what you need together, not one by one.
     pavfmt look PACK 6.75 --box 640,1000,165,80      only that part, from the original pixels
     pavfmt look PACK 6.70,6.77 --diff                two frames and what changed between them
     pavfmt listen PACK 6-9                           the sound as a picture, as text and as a .wav
+    pavfmt listen PACK 6-9 --track 2                 the second soundtrack
+
+Check the brief for **Sound track** and **Sound only** sections. Shot lines use track 1. Inspect each distinct track separately and count duplicates once. After the last picture use `at` or `listen`. The WAV keeps the original channel polarity, so listen to one side if a mono player cancels it.
+
+Read the warnings before claiming silence or quoting speech. Voice activity alone gives no words. For a running clock use `at` to check the observed readings. Leave any values between them unknown.
 
 `look` and `listen` write a picture and print where it is. Open it: you have seen nothing until you do. Times are seconds, as printed on the pictures. Boxes are x,y,width,height in pixels of the video. `at`, `look` and `listen` take several times at once: `pavfmt look PACK 3.2 6.4-7.1 20.6`. Try `at` first: it costs almost nothing.
 

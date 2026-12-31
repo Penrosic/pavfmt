@@ -3,10 +3,13 @@
 One clock: milliseconds from the first shown frame. `end` is when the thing is gone, so `end - start` is its length.
 
 ```
-{"version": 1, "source": {...}, "events": [...], "links": [...], "sync": {...}, "absent": [...], "warnings": [...], "pictures": [...]}
+{"version": 2, "source": {...}, "events": [...], "links": [...], "sync": {...}, "absent": [...], "warnings": [...], "pictures": [...]}
 ```
 
-`source` has the file's name, size, `fps`, `frames`, `duration`, and `measured`: the analysers that ran. What is not in that list was not looked for.
+`source.duration` includes sound after the last frame. `source.picture_duration` ends at the last frame's end. The source also gives file details, `fps`, `frames` and the analysers that ran in `measured`. Check `warnings` for partial measurements.
+
+`source.audio_tracks` lists the one-based `number`, `end` in ms, `channels` and sample `rate` for each stream. Each measured track has its own `measured` list. A duplicate points to the measured track in `same_as`. A decoding failure has an `error`. Read the top-level `sync` for track 1 and the track's own `sync` for other distinct tracks. Voice, music and sound events and sound pictures use `audio` for the track number. For version 1 packs assume track 1 and use `duration` for picture length.
+
 `absent` lists what was looked for and not found. `pictures` lists every picture in the pack: `file`, `kind`, `start`, `end`, `tokens`, and `times` of the frames on it.
 `parts` is there for long videos: `[start, end]` of each file in `parts/`. What readers saw is in `findings.jsonl`, one line each: `target`, `start`, `end`, `from`, `text`.
 
@@ -26,7 +29,8 @@ Boxes are `[x, y, w, h]` in source pixels. Levels are dB. Pan runs from -1 (left
 | picture | `appear`, `vanish`, `change` | `box`, `style`, `what` |
 | picture | `freeze` | nothing at all changes |
 | picture | `speed` | `from`, `to` playback speed |
-| text | `text` | `text`, `box`, `height` (letter height in px), `colour`, `highlight` (colour of the newest or active word, when it has its own), `role`: caption, title, ui, label, mark, scene. `scene` is print that was filmed, such as a sign or a package; level print in front of a still camera can still be called title or label. `enter`, `exit`, `words`: `[{text, start, end}]` when they arrive one by one |
+| text | `text` | `text`, `box`, `height` (letter height in px), `colour`, `highlight` (colour of the newest or active word, when it has its own), `role`: caption, title, ui, label, mark, scene. `scene` is print that was filmed, such as a sign or a package; level print in front of a still camera can still be called title or label. `enter`, `exit`, `words`: `[{text, start, end}]` when they arrive one by one. For running clocks, `clock` holds observed `[time_ms, reading]` pairs and `text` is the first reading |
+| voice | `voice_activity` | A voice was detected but transcription was unavailable. No words or speaker identity are inferred |
 | voice | `speech` | one sentence: `text`, `speaker`, `wpm`, `tone`, `language` |
 | voice | `word` | `text`, `speaker`, `pitch` (semitones from that speaker's norm), `level` (dB from norm), `stretch` (times norm), `stressed`, `filler`, `sung`, `doubt` (may not have been said), `said` (a number as it was spoken) |
 | voice | `pause`, `breath` | |
