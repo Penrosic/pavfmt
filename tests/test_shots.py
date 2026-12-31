@@ -57,3 +57,12 @@ def test_a_tall_picture_between_black_bars_is_judged_on_its_own_size(tmp_path):
     a, b = (view(textured(k)) for k in (8, 9))
     events, _ = found(tmp_path / "a.mp4", [barred(a)] * 20 + [barred(b)] * 20 + [barred(view(textured(9), 1.12, dx=20))] * 20)
     assert [e[:2] for e in events if e[0] != "shot"] == [("cut", 20), ("cut", 40)]
+
+
+def test_a_wipe_has_an_edge_that_travels():
+    rows, cols = 40, 30
+    film = SimpleNamespace(scan=SimpleNamespace(luma=np.zeros((1, 2 * rows, 2 * cols))))
+    across = np.tile(np.arange(cols) / cols, rows)
+    for turn, way in ((across, "right"), (1 - across, "left"), (np.random.default_rng(1).permutation(across), None)):
+        inside = np.stack([np.where(turn < k / 12, 200.0, 50.0) for k in range(1, 12)])
+        assert shots.Film.sweep(film, inside, np.full(rows * cols, 50.0), np.full(rows * cols, 200.0)) == way

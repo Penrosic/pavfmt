@@ -14,7 +14,7 @@ from .media import Media
 SHORT = 270  # short side the camera is measured at
 THUMB = 54  # short side of the thumbs kept for the whole video
 BLOCK = 9  # thumb pixels
-CELL = 26  # one tracked point per cell, so no single caption or object can outvote the rest
+CELL = 26  # one tracked point per cell of this size, less in smaller videos, so no single caption or object can outvote the rest
 LAG_MS = 500  # chained frame steps drift by up to 13% on a slow zoom; steps this long do not
 READERS, WORKERS = 2, 4  # threads that decode, threads that fit
 KEEP = 400_000_000  # bytes of larger luma held in memory. Longer videos are decoded again where needed
@@ -30,14 +30,14 @@ class _View:
     @cached_property
     def points(self) -> np.ndarray:
         """The strongest corner of every cell that has one."""
-        rows, cols = self.image.shape[0] // CELL, self.image.shape[1] // CELL
-        half = CELL // 2
+        half = max(4, CELL * min(self.image.shape) // SHORT // 2)
+        rows, cols = (side // (2 * half) for side in self.image.shape)
         corner = cv2.cornerMinEigenVal(cv2.pyrDown(self.image), 5, ksize=3)[: rows * half, : cols * half]
         cells = corner.reshape(rows, half, cols, half).swapaxes(1, 2).reshape(rows * cols, -1)
         best, strong = cells.argmax(1), cells.max(1)
         keep = strong > (1e-4 if (strong > 1e-4).sum() >= 40 else 2e-5)
         row, col = np.divmod(np.arange(rows * cols), cols)
-        return np.stack([col * CELL + best % half * 2, row * CELL + best // half * 2], 1)[keep].astype(np.float32)
+        return 2 * np.stack([col * half + best % half, row * half + best // half], 1)[keep].astype(np.float32)
 
 
 class Scan:
@@ -183,14 +183,16 @@ def _fit(one: _View, two: _View) -> tuple[np.ndarray, float]:
     h, w = one.image.shape
     if np.array_equal(one.image, two.image):
         return np.zeros(4), 1.0
+    scale = one.thumb.shape[1] / w
     found = _track(one, two, np.array([(w - 1) / 2, (h - 1) / 2]))
-    best = (np.zeros(4), 0.0) if found is None else (found, _agree(one.thumb, two.thumb, found, one.thumb.shape[1] / w))
-    if best[1] < 0.98:
+    best = (np.zeros(4), 0.0) if found is None else (found, _agree(one.thumb, two.thumb, found, scale))
+    far = np.hypot(*best[0][:2]) * scale > 0.7
+    if far or best[1] < 0.98:
         still = _agree(one.thumb, two.thumb)
-        if still > best[1] + 0.02:
+        # Straight lines look the same wherever they slide along themselves, so a long step has to explain more than none.
+        if still > best[1] + (-0.01 if far else 0.02):
             best = np.zeros(4), still
     if best[1] < 0.6:
-        scale = one.thumb.shape[1] / w
         for dx, dy in _slides(one.thumb, two.thumb):
             slide = np.array([dx, dy, 0, 0]) / (scale, scale, 1, 1)
             trust = _agree(one.thumb, two.thumb, slide, scale)
@@ -230,7 +232,10 @@ def _track(one: _View, two: _View, centre: np.ndarray) -> np.ndarray | None:
     if m is None:
         return None
     inside = inside.ravel() == 1
-    if inside.sum() < max(12, 0.3 * len(a)) or (a[inside].std(0) < 0.12 * centre).any():
+    if inside.sum() < max(12, 0.3 * len(a)):
+        return None
+    # Points along one line belong to an object, not to the picture.
+    if np.linalg.eigvalsh(np.cov(a[inside].T))[0] < (0.12 * centre.min()) ** 2:
         return None
     dx, dy = m[:, :2] @ centre + m[:, 2] - centre
     return np.array([dx, dy, np.log(np.hypot(m[0, 0], m[1, 0])), np.arctan2(m[1, 0], m[0, 0])])

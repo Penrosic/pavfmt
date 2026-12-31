@@ -361,7 +361,8 @@ class Film:
         zoomed = np.abs(self.scan.step[a + 1 : b + 1, 2]).sum() > 0.15
         if zoomed or self.jump[a + 1 : b + 1].max() > 0.35 or self.changed(*ends)[0] < 0.65:
             return None  # the edge of a wipe crosses the whole picture and leaves most of it alone at any one moment
-        return a + 1, b, conf, {"type": "wipe", "direction": self.sweep(inside, one, two)}
+        way = self.sweep(inside, one, two)
+        return (a + 1, b, conf, {"type": "wipe", "direction": way}) if way else None
 
     def widen(self, a: int, b: int, low: int, high: int) -> tuple[int, int]:
         """A slow start or end is too faint for the straight climb: follow it while more changes than in the still picture beyond."""
@@ -374,11 +375,19 @@ class Film:
                 b += 1
         return a, b
 
-    def sweep(self, inside: np.ndarray, one: np.ndarray, two: np.ndarray) -> str:
-        """Which way the edge of a wipe travels, from when each pixel turns."""
-        turned = (np.abs(inside - two) < np.abs(inside - one)).mean(0).reshape(self.scan.luma[0, ::2, ::2].shape)
-        across, down = np.polyfit(np.linspace(0, 1, turned.shape[1]), turned.mean(0), 1)[0], np.polyfit(np.linspace(0, 1, turned.shape[0]), turned.mean(1), 1)[0]
-        return ("right" if across < 0 else "left") if abs(across) > abs(down) else ("down" if down < 0 else "up")
+    def sweep(self, inside: np.ndarray, one: np.ndarray, two: np.ndarray) -> str | None:
+        """Which way the edge of a wipe travels, from when each pixel turns. None if they turn in no such order, as in a zooming page."""
+        rows, cols = self.scan.luma[0, ::2, ::2].shape
+        gap = np.abs(two - one)
+        told = gap > gap.mean() / 2
+        turned = (np.abs(inside - two) < np.abs(inside - one)).mean(0)[told]
+        down, across = np.divmod(np.arange(rows * cols), cols)
+        place = np.stack([across / cols, down / rows, np.ones(rows * cols)], 1)[told]
+        plane = np.linalg.lstsq(place, turned, rcond=None)[0]
+        if (turned - place @ plane).var() > 0.75 * turned.var():
+            return None
+        x, y = plane[:2]
+        return ("right" if x < 0 else "left") if abs(x) > abs(y) else ("down" if y < 0 else "up")
 
     def shots(self, edges: list[int], joins: list[tuple], kept: set[int]) -> list[Event]:
         out, setups, setup = [], [], None
@@ -395,7 +404,7 @@ class Film:
                 setups.append(face)
                 setup = len(setups)
             data = {"n": n, "setup": setup, "brightness": round(float(self.mean[inside].mean() / 2.55)), "colours": self.colours(face), "movement": self.movement(inside)}
-            if b - a <= INSERT:
+            if b - a <= INSERT and edges:
                 data["insert"] = True
             out.append(self.event("shot", a, b, 1.0, **data))
         return out

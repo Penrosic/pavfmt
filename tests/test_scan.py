@@ -79,3 +79,16 @@ def test_small_videos_are_read_at_their_own_size(tmp_path, size):
     scan = Scan(save(tmp_path / "a.mp4", frames))
     assert scan.window(0, 200)[2].shape == (6, size[1], size[0]) and scan.window(0, 200)[3] == 1
     assert scan.step[:, 0].sum() == pytest.approx(6 * 19 * size[0] / W, rel=0.06)
+
+
+def test_a_zoom_is_seen_in_a_96_pixel_video(tmp_path):
+    frames = [cv2.resize(view(textured(7), 1 + 0.12 * k / 59), (96, 128), interpolation=cv2.INTER_AREA) for k in range(60)]
+    assert np.exp(Scan(save(tmp_path / "a.mp4", frames)).step[:, 2].sum()) == pytest.approx(1.12, abs=0.015)
+
+
+def test_something_sliding_along_upright_stripes_is_not_the_camera(tmp_path):
+    stripes = np.tile(np.repeat(np.array([40, 200, 90, 160, 60, 230, 120, 180], np.uint8), 60), (H, 1))
+    frames = [stripes.copy() for _ in range(30)]
+    for k, frame in enumerate(frames):
+        frame[100 + 8 * k : 160 + 8 * k, 200:280] = textured(8)[:60, :80]
+    assert np.abs(Scan(save(tmp_path / "a.mp4", frames)).step[:, :2].sum(0)).max() < 12
