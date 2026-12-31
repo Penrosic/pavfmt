@@ -80,7 +80,8 @@ def test_a_file_that_breaks_off_says_so(tmp_path):
     assert not Media(tmp_path / "a.mp4").warnings
     data = (tmp_path / "a.mp4").read_bytes()
     (tmp_path / "b.mp4").write_bytes(data[: len(data) // 3])
-    assert "breaks off: it should last 3.0 s" in Media(tmp_path / "b.mp4").warnings[0]
+    warnings = Media(tmp_path / "b.mp4").warnings
+    assert "breaks off: it should last 3.0 s" in warnings[0] and not any("goes on" in w for w in warnings)
 
 
 def test_sound_after_the_last_picture_is_mentioned(tmp_path):
