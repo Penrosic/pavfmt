@@ -1,0 +1,248 @@
+from pathlib import Path
+
+import av
+import numpy as np
+import pytest
+from PIL import Image
+
+from pavfmt import brief, look, notes, sheets
+from pavfmt.cli import main
+from pavfmt.pack import Pack, folder_for
+
+FPS, SIZE = 25, (180, 320)
+
+
+@pytest.fixture(scope="session")
+def video(tmp_path_factory) -> Path:
+    """Three seconds: grey, then blue from 1.00 s with a white bar that slides from 1.4 to 2.0 s. A tone starts at 1.00 s."""
+    path = tmp_path_factory.mktemp("clip") / "two shots.mp4"
+    with av.open(str(path), "w") as box:
+        pictures = box.add_stream("libx264", FPS, width=SIZE[0], height=SIZE[1], pix_fmt="yuv420p")
+        sound = box.add_stream("aac", 48000)
+        for i in range(3 * FPS):
+            image = np.full((SIZE[1], SIZE[0], 3), (90, 90, 90) if i < FPS else (20, 40, 160), np.uint8)
+            if i >= FPS:
+                y = round(20 + 220 * np.clip((i - 35) / 15, 0, 1))
+                image[y : y + 40, 40:140] = 255
+            box.mux(pictures.encode(av.VideoFrame.from_ndarray(image, "rgb24")))
+        wave = np.sin(np.arange(3 * 48000) * 2 * np.pi * 440 / 48000) * 0.3
+        wave[:48000] = 0
+        block = av.AudioFrame.from_ndarray(wave.astype(np.float32)[None], "fltp", "mono")
+        block.rate = 48000
+        box.mux(sound.encode(block))
+        box.mux([*pictures.encode(None), *sound.encode(None)])
+    return path
+
+
+def event(kind, start, end=None, track="picture", id="", **data) -> dict:
+    return {"id": id or f"{kind}1", "track": track, "kind": kind, "start": start, "end": start if end is None else end, "data": data}
+
+
+def timeline(events, length=3000, **more) -> dict:
+    source = {"file": "a.mp4", "path": "../a.mp4", "width": 180, "height": 320, "fps": 25, "frames": length // 40, "duration": length, "sound": True}
+    return {"version": 1, "source": source | {"measured": list(brief.STAGES)}, "events": events, "links": [], "sync": {}, "absent": []} | more
+
+
+SHOTS = [event("shot", 0, 1000, id="S01", n=1), event("shot", 1000, 3000, id="S02", n=2), event("cut", 1000, frame=25)]
+
+
+@pytest.fixture(scope="session")
+def pack(video) -> Pack:
+    from pavfmt.cli import finish
+    from pavfmt.core import Job
+    from pavfmt.pack import describe_source
+
+    folder = folder_for(video)
+    folder.mkdir()
+    job = Job(video, folder)
+    made = timeline(SHOTS) | {"source": describe_source(job, folder, ["shots"])}
+    Pack(folder, finish(made, job, folder)).save()
+    return Pack(folder)
+
+
+# Brief
+
+
+def test_brief_says_when_a_sound_comes_against_the_cut_and_leaves_empty_lanes_out():
+    hit = event("effect", 940, 1200, "sound", shape="impact", onset=940, peak=950)
+    links = [{"sound": "effect1", "picture": "cut1", "moment": "cut", "point": "onset", "offset": -60, "conf": 0.9, "also": []}]
+    text = brief.render(timeline([*SHOTS, hit], links=links), [])
+    assert "0.94-1.20 impact, 60 ms before the cut to S02" in text
+    assert "S02 1.00-3.00 (2.00 s) f25 · hard cut" in text
+    assert "said:" not in text and "text:" not in text
+
+
+def test_brief_never_claims_what_was_not_measured():
+    made = timeline(SHOTS)
+    made["source"]["measured"] = ["shots"]
+    text = brief.render(made, [])
+    assert "no speech" not in text and "sound effect" not in text.split("## Limits")[0]
+    assert "Not measured: camera and motion, words on screen, people and faces, speech, music, sound effects" in text
+
+
+def test_a_long_busy_video_is_split_and_every_brief_fits():
+    shots = [event("shot", t, t + 2000, id=f"S{t // 2000 + 1:02d}", n=t // 2000 + 1) for t in range(0, 1_800_000, 2000)]
+    talk = [event("speech", t, t + 1900, "voice", id=f"speech{t}", text="words that go on for a while " * 4, speaker="A") for t in range(0, 1_800_000, 2000)]
+    made = timeline(shots + talk, 1_800_000)
+    made["parts"] = brief.split(made)
+    assert made["parts"][0][0] == 0 and made["parts"][-1][1] == 1_800_000
+    assert all(a[1] == b[0] for a, b in zip(made["parts"], made["parts"][1:]))
+    texts = [brief.render(made, []), *(brief.render(made, [], n) for n in range(len(made["parts"])))]
+    assert max(map(len, texts)) <= brief.LIMIT
+    assert all(s["id"] + " " in "".join(texts) for s in shots)
+
+
+def test_a_moment_lists_what_is_there_and_how_far_the_neighbours_are():
+    said = event("word", 1200, 1500, "voice", text="hello", speaker="A")
+    text = brief.around(timeline([*SHOTS, said]), 1300, 1300)
+    assert "1.20-1.50 voice: “hello”" in text
+    assert "cut: 300 ms before: 1.00" in text
+
+
+def test_a_phrase_is_found_over_several_captions_and_in_speech():
+    texts = [event("text", 100, 500, "text", id="text1", text="a forward-deployed"), event("text", 120, 500, "text", id="text2", text="Engineer")]
+    words = [event("word", t, t + 90, "voice", id=f"word{t}", text=w, speaker="V1") for t, w in ((1200, "forward"), (1300, "deployed"), (1400, "engineer,"))]
+    found = brief.find(timeline(SHOTS + texts + words), [], "forward-deployed engineer")
+    assert found.splitlines() == ["0.10-0.50 shown in S01: “a forward-deployed”", "1.20-1.49 said in S02: “forward deployed engineer,”"]
+    assert "not said or shown" in brief.find(timeline(SHOTS), [], "banana")
+
+
+@pytest.mark.parametrize(
+    ("offset", "old_voice_ends", "says"),
+    [(-300, 600, "J-cut: the next voice starts 300 ms before the picture"), (500, 1400, "L-cut: the voice goes on for 400 ms over the new picture"), (500, 900, None)],
+)
+def test_split_edits_have_their_names(offset, old_voice_ends, says):
+    talk = [event("speech", 0, old_voice_ends, "voice", id="speech1", text="a", speaker="A")]
+    talk += [event("speech", 1000 + offset, 2500, "voice", id="speech2", text="b", speaker="B")]
+    sync = {"voice_at_cuts": [{"cut": "cut1", "voice": "early" if offset < 0 else "late", "offset": offset}]}
+    text = brief.render(timeline(SHOTS + talk, sync=sync), [])
+    assert says in text if says else "J-cut" not in text and "L-cut" not in text
+
+
+# Pictures
+
+
+@pytest.mark.parametrize("ratio", [9 / 16, 16 / 9, 1, 4 / 5, 21 / 9])
+@pytest.mark.parametrize("area", [28, 144, 600])
+def test_sheets_fit_every_reader(ratio, area):
+    w, h = sheets.slot(ratio, area)
+    cols, rows = sheets.grid(w, h + sheets.TILE)
+    assert w % 28 == h % 28 == 0
+    assert sheets.fits(cols * w, rows * (h + sheets.TILE))
+    assert abs(w / h / ratio - 1) < 0.25
+
+
+def test_pack_pictures_are_small_enough_and_show_the_cut(pack):
+    kinds = {p["kind"] for p in pack.timeline["pictures"]}
+    assert kinds == {"sheets", "film", "sound", "stills"}
+    for p in pack.timeline["pictures"]:
+        file = pack.folder / p["file"]
+        assert file.stat().st_size <= sheets.BYTES
+        assert sheets.tokens(*Image.open(file).size) == p["tokens"]
+        assert sheets.fits(*Image.open(file).size)
+    first = next(p for p in pack.timeline["pictures"] if p["kind"] == "sheets")
+    assert 0 in first["times"] and 1000 in first["times"]
+    assert sum(1400 <= t <= 2040 for t in first["times"]) >= 2, "the sliding bar needs more than one frame"
+
+
+def test_noise_stays_under_the_size_limit(tmp_path):
+    noise = np.random.default_rng(0).integers(0, 255, (1568, 1568, 3), np.uint8)
+    sheets.save(Image.fromarray(noise), tmp_path / "a.webp")
+    assert (tmp_path / "a.webp").stat().st_size <= sheets.BYTES
+
+
+def test_more_shots_than_cells_are_taken_from_the_whole_video():
+    times = np.arange(0, 100_000, 100.0)
+    shots = [event("shot", t, t + 1000, id=f"S{t // 1000}", n=t // 1000 + 1) for t in range(0, 100_000, 1000)]
+    looks = np.random.default_rng(0).uniform(0, 255, (len(times), 40)).astype(np.float32)
+    few = sheets.choose(timeline(shots, 100_000), times, looks, np.ones(len(times)), 0, 100_000, 20)
+    every = sheets.choose(timeline(shots, 100_000), times, looks, np.ones(len(times)), 0, 100_000, 120)
+    assert len(few) == 20 and times[few][-1] >= 99_000
+    assert {int(t // 1000) for t in times[every]} == set(range(100))
+
+
+def test_a_caption_is_shown_when_its_line_is_complete():
+    words = [{"text": w, "start": s, "end": 1500} for w, s in (("one", 500), ("two", 700), ("three", 900))]
+    line = event("text", 500, 1500, "text", text="one two three", role="caption", words=words)
+    times = np.arange(0, 3000, 40.0)
+    picked = sheets.choose(timeline([*SHOTS[:1], line]), times, np.zeros((len(times), 40), np.float32), np.ones(len(times)), 0, 3000, 18)
+    assert any(900 < t < 1500 for t in times[picked])
+
+
+# Commands
+
+
+def test_look_gives_the_frame_that_was_on_screen(pack):
+    found = look.look(pack, "1.05")
+    assert "frame 26 at 1.04 (asked 1.05)" in found
+    pixel = np.array(Image.open(pack.folder / "look/1.04.webp"))[300, 20]
+    assert abs(pixel.astype(int) - (20, 40, 160)).max() < 25
+
+
+def test_look_crops_from_the_original_and_shows_every_frame(pack):
+    look.look(pack, "1.2", box=[40, 20, 100, 40])
+    crop = Image.open(pack.folder / "look/1.20_40-20-100-40.webp")
+    assert crop.width % 100 == crop.height % 40 == 0
+    assert np.array(crop)[crop.height // 2, crop.width // 2].min() > 230
+    assert "10 frames, 1.40 to 1.76" in look.look(pack, "1.4-1.8", every=True)
+
+
+def test_diff_and_listen_write_their_files(pack):
+    look.look(pack, "1.40,1.60", diff=True)
+    look.listen(pack, "0.5-2")
+    assert {f.name for f in (pack.folder / "look").iterdir()} >= {"1.40_1.60_diff.webp", "sound_0.50-2.00.webp", "sound_0.50-2.00.wav"}
+
+
+def test_notes_reach_the_brief_and_unsupported_ones_do_not(pack, tmp_path):
+    lines = tmp_path / "notes.txt"
+    lines.write_text("S01 | sheets/01.webp | A plain grey wall\nS02 | stills/S01.webp | wrong picture\n1.4-2.0 | film/01.webp | The bar slides down\n", "utf-8")
+    answer = notes.note(pack, lines)
+    text = (pack.folder / "brief.md").read_text("utf-8")
+    assert answer.startswith("2 saved") and "stills/S01.webp does not show 1.00-3.00" in answer
+    assert "  saw: A plain grey wall" in text and "  saw 1.40-2.00: The bar slides down" in text
+    assert "wrong picture" not in text
+    assert "1 of 2 shots" in text
+
+
+def test_a_second_run_reuses_the_pack(pack, video, capsys):
+    main([str(video)])
+    assert capsys.readouterr().out.startswith("# two shots.mp4")
+
+
+def test_a_failing_analyser_leaves_a_warning_and_the_rest_goes_on(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    from pavfmt import cli
+    from pavfmt.core import Event
+
+    def shots(job):
+        job.events.append(Event("picture", "shot", 0, 9, data={"n": 1}))
+
+    def broken(job):
+        job.events[0].data["half"] = "done"
+        raise RuntimeError("no luck")
+
+    def people(job):
+        job.events[0].data["faces"] = 2
+
+    parts = {".shots": shots, ".motion": broken, ".people": people}
+    monkeypatch.setattr(cli, "import_module", lambda name, _: SimpleNamespace(run=parts[name]))
+    side, done = SimpleNamespace(events=[], absent=[], warnings=[]), []
+    cli.run_chain(side, ("shots", "motion", "people"), tmp_path, "mark", done)
+    assert side.events[0].data == {"n": 1, "faces": 2} and done == ["shots", "people"]
+    assert side.warnings == ["Measuring camera and motion failed: RuntimeError: no luck"]
+    monkeypatch.setattr(cli, "import_module", lambda *_: pytest.fail("finished work was done again"))
+    again, done = SimpleNamespace(events=[], absent=[], warnings=[]), []
+    cli.run_chain(again, ("shots", "motion", "people"), tmp_path, "mark", done)
+    assert again.events[0].data == {"n": 1, "faces": 2} and done == ["shots", "people"]
+
+
+def test_brief_knows_a_face_again_and_quotes_only_sure_words():
+    one, two = ({"person": 1, "box": [0, 0, 9, 9], "where": "left", "conf": 0.9} for _ in range(2))
+    shots = [event("shot", 0, 1000, id="S01", n=1, people=[one]), event("shot", 1000, 3000, id="S02", n=2, people=[two])]
+    said = [event("speech", 1100, 1900, "voice", text="buy it now", speaker="V1")]
+    words = (1100, "buy", {}), (1400, "it", {"doubt": True}), (1700, "now", {})
+    said += [event("word", a, a + 200, "voice", id=f"w{a}", text=w, speaker="V1", **more) for a, w, more in words]
+    text = brief.render(timeline(shots + said), [])
+    assert "person 1 on the left, the same as in S01" in text
+    assert "“buy now”" in text and "it 1.40 (unsure)" in text and "2 spoken words" in text

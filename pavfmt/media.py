@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Iterator
+from itertools import chain
 from pathlib import Path
 from typing import NamedTuple
 
@@ -77,7 +78,7 @@ class Media:
             tick = float(stream.time_base) * 1000
             if start > 0:
                 box.seek(int((start + self.origin) / tick), stream=stream, backward=True)
-            for frame in box.decode(stream):
+            for frame in self._decoded(box, stream):
                 if frame.pts is None:
                     continue
                 ms = frame.pts * tick - self.origin
@@ -88,6 +89,16 @@ class Media:
                 index = int(np.searchsorted(self.times, ms - 0.01))
                 if pick is None or index in pick:
                     yield Frame(index, ms, self._pixels(frame, width, fmt))
+
+    def _decoded(self, box, stream) -> Iterator:
+        """Decoded frames in order. A damaged spot is skipped and mentioned once."""
+        for packet in box.demux(stream):
+            try:
+                yield from packet.decode()
+            except av.InvalidDataError:
+                note = f"Part of the {stream.type} data is damaged and was skipped."
+                if note not in self.warnings:
+                    self.warnings.append(note)
 
     def _pixels(self, frame, width: int | None, fmt: str) -> np.ndarray:
         turned = frame.rotation % 180 != 0
@@ -106,20 +117,26 @@ class Media:
                 image = av.VideoFrame.from_ndarray(image, "rgb24").reformat(format=fmt).to_ndarray()
         return np.ascontiguousarray(np.rot90(image, frame.rotation // 90)) if frame.rotation else image
 
-    def audio(self, rate: int, channels: int) -> np.ndarray:
-        """The whole soundtrack as float32 (n, channels), trimmed or padded so sample 0 is the first shown frame."""
-        total = round(self.duration_ms * rate / 1000)
+    def audio(self, rate: int, channels: int, start: float = 0, end: float | None = None) -> np.ndarray:
+        """Sound in [start, end) ms as float32 (n, channels). Sample 0 is heard at `start` on the picture's clock."""
+        end = self.duration_ms if end is None else min(end, self.duration_ms)
+        total = round((end - start) * rate / 1000)
         out = np.zeros((total, channels), np.float32)
         if not self.has_audio:
             return out
         with av.open(str(self.path)) as box:
             stream = box.streams.audio[0]
-            layout = "stereo" if channels == 2 else "mono"
-            resampler = av.AudioResampler(format="flt", layout=layout, rate=rate)
+            if start > 1000:
+                box.seek(int((start + self.origin - 500) / 1000 / stream.time_base), stream=stream, backward=True)
+            resampler = av.AudioResampler(format="flt", layout="stereo" if channels == 2 else "mono", rate=rate)
             at = None
-            for frame in (*box.decode(stream), None):
-                if frame is not None and at is None:
-                    at = round((float(frame.pts * frame.time_base) * 1000 - self.origin) * rate / 1000)
+            for frame in chain(self._decoded(box, stream), [None]):
+                if at is None:
+                    if frame is None:
+                        break
+                    at = round((float(frame.pts * frame.time_base) * 1000 - self.origin - start) * rate / 1000)
+                if at >= total:
+                    break
                 for part in resampler.resample(frame):
                     block = part.to_ndarray().reshape(-1, channels)
                     low, high = max(at, 0), min(at + len(block), total)

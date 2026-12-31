@@ -17,7 +17,7 @@ def film(path, times_ms, sound_from=None, size=(64, 48), stretch=1, codec="ffv1"
         code.sample_aspect_ratio = Fraction(stretch)
         a = box.add_stream("pcm_s16le", rate=8000, layout="mono") if sound_from is not None else None
         for i, ms in enumerate(times_ms):
-            frame = av.VideoFrame.from_ndarray(np.full((size[1], size[0], 3), 10 * i, np.uint8), "rgb24")
+            frame = av.VideoFrame.from_ndarray(np.full((size[1], size[0], 3), min(10 * i, 250), np.uint8), "rgb24")
             frame.pts, frame.time_base = ms, Fraction(1, 1000)
             box.mux(v.encode(frame))
         box.mux(v.encode(None))
@@ -47,6 +47,21 @@ def test_late_sound_stays_late(tmp_path):
     media = film(tmp_path / "a.mkv", [100 + 40 * i for i in range(20)], sound_from=400)
     heard = np.flatnonzero(np.abs(media.audio(16000, 1)[:, 0]) > 0.05)
     assert heard[0] / 16 == pytest.approx(300, abs=2)
+
+
+def test_a_stretch_of_sound_is_the_same_as_that_part_of_the_whole(tmp_path):
+    media = film(tmp_path / "a.mkv", [40 * i for i in range(30)], sound_from=100)
+    whole, part = media.audio(8000, 1), media.audio(8000, 1, start=400, end=700)
+    assert len(part) == 2400 and np.allclose(part, whole[3200:5600], atol=1e-3)
+
+
+def test_a_damaged_spot_is_skipped_and_mentioned(tmp_path):
+    film(tmp_path / "a.mkv", [40 * i for i in range(20)], codec="libx264", size=(320, 240))
+    data = bytearray((tmp_path / "a.mkv").read_bytes())
+    middle = len(data) // 2
+    data[middle : middle + 200] = b"\xff" * 200
+    (tmp_path / "b.mkv").write_bytes(data)
+    assert next(Media(tmp_path / "b.mkv").frames()).index == 0
 
 
 def test_wide_pixels_are_shown_wide(tmp_path):

@@ -1,0 +1,203 @@
+"""The pavfmt command."""
+
+from __future__ import annotations
+
+import argparse
+import copy
+import json
+import shutil
+import sys
+import time
+from dataclasses import fields
+from importlib import import_module
+from pathlib import Path
+from threading import Thread
+from typing import TYPE_CHECKING
+
+from . import brief, notes
+from .pack import SCHEMA, Pack, describe_source, fingerprint, folder_for, number, tool, write
+
+if TYPE_CHECKING:  # so that `at` and `note` answer at once
+    from .core import Event, Job
+
+CHAINS = (("shots", "motion", "text", "people"), ("speech", "music", "sound"))
+
+HELP = """pavfmt VIDEO [--out DIR] [--again]        make the pack and print its brief
+pavfmt at PACK 6.75                       every event at a moment, or in a range such as 6-9
+pavfmt at PACK "some words"               every time they are said or shown
+pavfmt look PACK 6.75                     a full-size frame; 6.4-7.1 for a sheet of a stretch
+            [--every | --fps N]           all frames of the stretch, or N a second
+            [--box x,y,w,h]               that part only, from the original pixels
+            [--diff]                      with two times, 6.70,6.77: what changed
+pavfmt listen PACK 6-9                    the sound as a picture, as text and as a .wav
+pavfmt note PACK FILE                     add what you saw to the brief: lines of  target | picture | text
+
+PACK is the .pavfmt folder or the video it was made from. Times are seconds."""
+
+
+def say(text: str) -> None:
+    print(text, file=sys.stderr, flush=True)
+
+
+def run_chain(job: Job, names: tuple[str, ...], saved: Path, mark: str, done: list[str]) -> None:
+    """Run analysers in order. One that fails leaves a warning, not a hole in the rest.
+
+    Later analysers may add to events of earlier ones, so each saved state holds everything so far.
+    """
+    state = {"events": [], "absent": [], "warnings": [], "done": []}
+
+    def restore() -> None:
+        from .core import Event
+
+        job.events[:] = [Event(**e) for e in state["events"]]
+        job.absent[:], job.warnings[:] = state["absent"], state["warnings"]
+
+    for name in reversed(names):
+        file = saved / f"{name}.json"
+        if file.is_file() and (kept := json.loads(file.read_text("utf-8")))["mark"] == mark:
+            state = kept
+            names = names[names.index(name) + 1 :]
+            restore()
+            say(f"  kept from the last run: {', '.join(brief.STAGES[n] for n in state['done'])}")
+            break
+    for name in names:
+        begun = time.time()
+        try:
+            import_module(f".{name}", __package__).run(job)
+        except Exception as problem:
+            restore()
+            job.warnings.append(f"Measuring {brief.STAGES[name]} failed: {type(problem).__name__}: {problem}"[:300])
+            state["warnings"] = list(job.warnings)
+            say(f"  {brief.STAGES[name]}: failed, {problem}"[:200])
+            continue
+        now = {"events": [keep(e) for e in job.events], "absent": job.absent, "warnings": job.warnings}
+        state = json.loads(json.dumps(now | {"mark": mark, "done": [*state["done"], name]}, default=plain))
+        write(saved / f"{name}.json", json.dumps(state))
+        say(f"  {brief.STAGES[name]}: {time.time() - begun:.1f} s")
+    done += state["done"]
+
+
+def keep(e: Event) -> dict:
+    return {f.name: getattr(e, f.name) for f in fields(e)}
+
+
+def plain(value):
+    """numpy numbers and arrays, as JSON has them."""
+    return value.tolist()
+
+
+def measure(job: Job, video: Path, folder: Path) -> dict:
+    """Run every analyser and join the results into one timeline."""
+    from .links import join
+
+    say(f"{video.name}: {job.media.duration_ms / 1000:.1f} s, {len(job.media.times)} frames")
+    mark, saved, done = f"{tool()} {fingerprint(video)}", folder / ".work", []
+    chains = CHAINS if job.media.has_audio else CHAINS[:1]
+    sides = []
+    for _ in chains:
+        side = copy.copy(job)
+        side.events, side.absent, side.warnings = [], [], []
+        sides.append(side)
+    threads = [Thread(target=run_chain, args=(side, names, saved, mark, done)) for side, names in zip(sides, chains)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    for side in sides:  # what one chain has read once is not read again for the pictures
+        vars(job).update({k: v for k, v in vars(side).items() if k in ("scan", "audio", "mono16")})
+    events = number([e for side in sides for e in side.events])
+    links, sync = join(events, job.media.duration_ms, job.media.frame_ms)
+    timeline = {
+        "version": SCHEMA,
+        "source": describe_source(job, folder, sorted(done, key=list(brief.STAGES).index)),
+        "events": [e.to_json() for e in events],
+        "links": links,
+        "sync": sync,
+        "absent": [line for side in sides for line in side.absent],
+        "warnings": job.warnings + [line for side in sides for line in side.warnings],
+    }
+    if not job.media.has_audio:
+        timeline["absent"].append("a sound track")
+    timeline = json.loads(json.dumps(timeline, default=plain))
+    return finish(timeline, job, folder)
+
+
+def finish(timeline: dict, job: Job, folder: Path) -> dict:
+    """Split a long video and draw the pictures."""
+    from . import sheets
+
+    begun = time.time()
+    if parts := brief.split(timeline):
+        timeline["parts"] = parts
+    short = job.media.duration_ms <= sheets.SHORT
+    samples, rate = (job.audio.mean(1), 48000) if short else (job.mono16, 16000)
+    for kind in ("sheets", "film", "sound", "stills", "parts"):
+        shutil.rmtree(folder / kind, ignore_errors=True)
+    timeline["pictures"] = sheets.draw(timeline, job, folder, samples, rate)
+    say(f"  pictures: {time.time() - begun:.1f} s")
+    return timeline
+
+
+def make(video: Path, out: Path | None, again: bool) -> str:
+    if not video.is_file():
+        raise SystemExit(f"There is no file {video}.")
+    folder = folder_for(video, out)
+    if (folder / "timeline.json").is_file() and not again and Pack(folder).fits(video):
+        return Pack(folder).render()
+    if again:
+        shutil.rmtree(folder / ".work", ignore_errors=True)
+    from .core import Job
+
+    try:
+        job = Job(video, folder)
+    except (ValueError, OSError) as problem:
+        raise SystemExit(f"{video.name} cannot be read as a video: {problem}") from None
+    folder.mkdir(parents=True, exist_ok=True)
+    text = Pack(folder, measure(job, video, folder)).save()
+    shutil.rmtree(folder / ".work", ignore_errors=True)
+    say(f"pack: {folder}")
+    return text
+
+
+def main(args: list[str] | None = None) -> None:
+    for stream in (sys.stdout, sys.stderr):
+        stream.reconfigure(encoding="utf-8", errors="replace")
+    args = sys.argv[1:] if args is None else args
+    if not args or args[0] in ("-h", "--help", "help"):
+        return print(HELP)
+    if args[0] == "--version":
+        return print(tool())
+    p = argparse.ArgumentParser(prog="pavfmt", usage=HELP, add_help=False)
+    if args[0] in ("at", "listen", "look", "note"):
+        p.add_argument("command")
+        p.add_argument("pack")
+        p.add_argument("what")
+        if args[0] == "look":
+            p.add_argument("--every", action="store_true")
+            p.add_argument("--fps", type=float)
+            p.add_argument("--box", type=lambda s: [round(float(v)) for v in s.split(",")])
+            p.add_argument("--diff", action="store_true")
+        a = p.parse_args(args)
+        pack = Pack.open(a.pack)
+        if a.command == "at":
+            print(notes.at(pack, a.what))
+        elif a.command == "look":
+            from . import look
+
+            if a.box and len(a.box) != 4:
+                raise SystemExit("--box needs four numbers: x,y,width,height.")
+            print(look.look(pack, a.what, a.box, a.every, a.fps, a.diff))
+        elif a.command == "note":
+            if not Path(a.what).is_file():
+                raise SystemExit(f"There is no file {a.what}. Write the lines to a file first.")
+            print(notes.note(pack, Path(a.what)))
+        else:
+            from .look import listen
+
+            print(listen(pack, a.what))
+        return
+    p.add_argument("video", type=Path)
+    p.add_argument("--out", type=Path)
+    p.add_argument("--again", action="store_true")
+    a = p.parse_args(args)
+    print(make(a.video, a.out, a.again))

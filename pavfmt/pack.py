@@ -1,0 +1,158 @@
+"""The pack: one folder beside the video with everything a reader needs."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import time
+from contextlib import contextmanager
+from functools import cached_property
+from pathlib import Path
+from typing import TYPE_CHECKING
+
+from . import brief
+
+if TYPE_CHECKING:  # reading a pack must not wait for the video libraries
+    from .core import Event, Job
+    from .media import Media
+
+SCHEMA = 1
+
+
+def tool() -> str:
+    from importlib.metadata import version
+
+    return version("pavfmt")
+
+
+def folder_for(video: Path, out: Path | None = None) -> Path:
+    return (out or video.parent) / f"{video.name}.pavfmt"
+
+
+def fingerprint(video: Path) -> str:
+    """Enough of the file to notice a new version of it, without reading gigabytes."""
+    size = video.stat().st_size
+    found = hashlib.sha256(str(size).encode())
+    with video.open("rb") as f:
+        found.update(f.read(1 << 20))
+        f.seek(max(0, size - (1 << 20)))
+        found.update(f.read())
+    return found.hexdigest()[:16]
+
+
+def number(events: list[Event]) -> list[Event]:
+    """Events in time order, each with a short name: S01 for shots, cut3 or text12 for the rest."""
+    counts: dict[str, int] = {}
+    events = sorted(events, key=lambda e: (e.start, e.end))
+    for e in events:
+        n = counts[e.kind] = counts.get(e.kind, 0) + 1
+        e.id = f"S{e.data.get('n', n):02d}" if e.kind == "shot" else f"{e.kind}{n}"
+    return events
+
+
+def write(path: Path, text: str) -> None:
+    """Replace a file in one step, so nobody reads half of it."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    part = path.with_name(f"{path.name}.{os.getpid()}")
+    part.write_text(text, "utf-8", newline="\n")
+    os.replace(part, path)
+
+
+def describe_source(job: Job, folder: Path, stages: list[str]) -> dict:
+    media = job.media
+    video = media.path.resolve()
+    try:
+        path = Path(os.path.relpath(video, folder.resolve())).as_posix()
+    except ValueError:  # another drive
+        path = video.as_posix()
+    return {
+        "file": video.name,
+        "path": path,
+        "id": fingerprint(video),
+        "tool": tool(),
+        "width": media.width,
+        "height": media.height,
+        "fps": round(media.fps, 3),
+        "frames": len(media.times),
+        "duration": round(media.duration_ms, 1),
+        "sound": media.has_audio,
+        "measured": stages,
+    }
+
+
+class Pack:
+    def __init__(self, folder: Path, timeline: dict | None = None):
+        self.folder = Path(folder)
+        self.timeline = timeline or json.loads((self.folder / "timeline.json").read_text("utf-8"))
+
+    @classmethod
+    def open(cls, given: str) -> Pack:
+        """Accepts the pack or the video it was made from."""
+        for folder in (Path(given), folder_for(Path(given))):
+            if (folder / "timeline.json").is_file():
+                return cls(folder)
+        raise SystemExit(f"No pack at {given}. Make one with: pavfmt VIDEO")
+
+    def fits(self, video: Path) -> bool:
+        source = self.timeline["source"]
+        return source["tool"] == tool() and source["id"] == fingerprint(video)
+
+    @cached_property
+    def media(self) -> Media:
+        from .media import Media
+
+        source = self.timeline["source"]
+        for path in (self.folder / source["path"], self.folder.resolve().parent / source["file"]):
+            if path.is_file():
+                return Media(path)
+        raise SystemExit(f"The video is gone. Put {source['file']} beside the folder {self.folder.name} and try again.")
+
+    @property
+    def findings(self) -> list[dict]:
+        path = self.folder / "findings.jsonl"
+        return [json.loads(line) for line in path.read_text("utf-8").splitlines()] if path.is_file() else []
+
+    @contextmanager
+    def lock(self):
+        """Several readers may save at once."""
+        path = self.folder / ".lock"
+        for _ in range(200):
+            try:
+                os.close(os.open(path, os.O_CREAT | os.O_EXCL))
+                break
+            except (FileExistsError, PermissionError):
+                time.sleep(0.05)
+        else:
+            raise SystemExit(f"Another command is still saving. If none is, delete {path}.")
+        try:
+            yield
+        finally:
+            path.unlink(missing_ok=True)
+
+    def save(self) -> str:
+        rows = [f'{json.dumps(k)}:{self._block(v)}' for k, v in self.timeline.items()]
+        write(self.folder / "timeline.json", "{" + ",\n".join(rows) + "}\n")
+        return self.render()
+
+    @staticmethod
+    def _block(value) -> str:
+        """One event a line, so the file can be searched and compared."""
+        if isinstance(value, list) and value:
+            return "[\n" + ",\n".join(json.dumps(v, ensure_ascii=False) for v in value) + "]"
+        return json.dumps(value, ensure_ascii=False)
+
+    def render(self) -> str:
+        """Write the brief again from the timeline and what readers found. Nothing is measured."""
+        findings = self.findings
+        for n in range(len(self.timeline.get("parts", []))):
+            write(self.folder / "parts" / f"{n + 1:02d}.md", brief.render(self.timeline, findings, n))
+        text = brief.render(self.timeline, findings)
+        write(self.folder / "brief.md", text)
+        return text
+
+    def add(self, rows: list[dict]) -> None:
+        with self.lock():
+            with (self.folder / "findings.jsonl").open("a", encoding="utf-8", newline="\n") as f:
+                f.writelines(json.dumps(row, ensure_ascii=False) + "\n" for row in rows)
+            self.render()
