@@ -8,6 +8,7 @@ from functools import cache
 import numpy as np
 
 from . import models
+from .hearing import runs
 
 RATE = 16000
 TURNS = ("onnx-community/Nemotron-3-Diarization-ONNX", "353b6f8ad2cac3580e982d7fbdf0a010786b0406")
@@ -65,9 +66,9 @@ class Fingerprint:
         return found / np.linalg.norm(found)
 
 
-def assign(sound: np.ndarray, words: list) -> None:
-    """Sets `speaker` on every word."""
-    print_of = Fingerprint()
+def assign(sound: np.ndarray, words: list) -> list[tuple[float, float, int | None]]:
+    """Sets `speaker` on every word. Returns when somebody else speaks at the same time, and who, if this voice has words of its own."""
+    print_of, over = Fingerprint(), []
 
     @cache
     def heard(first: int, last: int) -> np.ndarray:
@@ -85,12 +86,20 @@ def assign(sound: np.ndarray, words: list) -> None:
     same = np.zeros(len(words), int)
     pieces, likeness = compare(same, same, np.ones(len(words)), 0)
     if len(pieces) == 1 or likeness.min() < 2:  # otherwise every sentence is clearly one and the same person
-        pieces, likeness = compare(*local_speakers(sound, words), 1)
+        stretch, local, sure, over = local_speakers(sound, words)
+        pieces, likeness = compare(stretch, local, sure, 1)
+        seat = list(zip(stretch.tolist(), local.tolist()))
     for piece, who in zip(pieces, group(likeness)):
         for i in piece:
             words[i].speaker = int(who)
     del print_of
     gc.collect()
+    found = []
+    for start, end, *seats in over:
+        first, second = ({w.speaker for w, s in zip(words, seat) if s == mine} for mine in seats)
+        if not first & second:
+            found.append((start, end, min(second, default=None)))
+    return found
 
 
 def one_voice(words: list, stretch: np.ndarray, local: np.ndarray, sure: np.ndarray) -> list[list[int]]:
@@ -108,9 +117,10 @@ def one_voice(words: list, stretch: np.ndarray, local: np.ndarray, sure: np.ndar
     return pieces
 
 
-def local_speakers(sound: np.ndarray, words: list) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-    """For each word: the 40 s stretch it was judged in, the busiest speaker there, and how sure that is."""
-    turns, found = Turns(), []
+def local_speakers(sound: np.ndarray, words: list) -> tuple[np.ndarray, np.ndarray, np.ndarray, list[tuple]]:
+    """For each word: the 40 s stretch it was judged in, the busiest speaker there, and how sure that is.
+    Then the times when two speak at once, with the (stretch, speaker) of the stronger and of the weaker voice."""
+    turns, found, over = Turns(), [], []
     at = stretch = 0
     while at < len(words):
         begin = max(words[at].start - 0.3, 0)
@@ -122,11 +132,18 @@ def local_speakers(sound: np.ndarray, words: list) -> tuple[np.ndarray, np.ndarr
             a = min(int((w.start - begin) * 100), len(active) - 1)
             mean = active[a : max(a + 1, int((w.end - begin) * 100))].mean(0)
             found.append((stretch, int(mean.argmax()), float(mean.max())))
+        over += [(begin + a / 100, begin + b / 100, (stretch, strong), (stretch, weak)) for a, b, strong, weak in together(active)]
         at, stretch = last + 1, stretch + 1
     del turns
     gc.collect()
     a, b, c = zip(*found)
-    return np.array(a), np.array(b), np.array(c)
+    return np.array(a), np.array(b), np.array(c), over
+
+
+def together(active: np.ndarray) -> list[tuple[int, int, int, int]]:
+    """First and last step of every 0.1 s or more with two speakers, the stronger and the weaker. One voice that could be either adds up to one."""
+    both = np.sort(active, 1)[:, -2:].sum(1) > 1.35
+    return [(a, b, *active[a:b].mean(0).argsort()[:-3:-1].tolist()) for a, b in runs(both) if b - a >= 10]
 
 
 def same_voice(alike: np.ndarray, length: np.ndarray, stretch: np.ndarray, local: np.ndarray, sure: np.ndarray) -> np.ndarray:

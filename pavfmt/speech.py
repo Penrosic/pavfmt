@@ -20,6 +20,7 @@ VOICE = ("istupakov/silero-vad-onnx", "4eb445749f1adca3812a6a971e870c7d344d733d"
 FILLERS = {"um", "umm", "uh", "uhm", "erm", "er", "hmm", "hm", "mm", "mhm", "ah", "eh", "euh", "äh", "ähm", "eeh", "ehm"}
 SHORT_FORMS = {"mr.", "mrs.", "ms.", "dr.", "st.", "vs.", "e.g.", "i.e.", "no.", "prof.", "sr.", "jr."}
 UNSPACED = {"zh", "ja"}  # written without spaces: every token is a word
+COMMAS = (",", ";", ":", "،", "؛", "、", "，", "；", "：")
 PAUSE, LONGEST_PAUSE = 0.25, 4.0  # s, a longer gap is not a pause in talk but its end
 
 
@@ -65,7 +66,7 @@ def run(job: Job) -> None:
     if not words:
         job.absent.append("Voice: nobody speaks or sings words.")
         return
-    voices.assign(sound, words)
+    over = voices.assign(sound, words)
     lines = list(sentences(words))
     mark_sung(sound, lines)
     prosody.describe(words, curve)
@@ -83,6 +84,8 @@ def run(job: Job) -> None:
     for a, b in zip(words, words[1:]):
         if PAUSE <= b.start - a.end <= LONGEST_PAUSE:
             job.events.append(event("pause", a.end, b.start, 1, a.err, {}))
+    for a, b, who in over:
+        job.events.append(event("overlap", a, b, 0.8, 50, {"speaker": names[who]} if who in names else {}))
     for a, b, sure in prosody.breaths(sound, words):
         job.events.append(event("breath", a, b, sure, 40, {}))
 
@@ -160,26 +163,39 @@ def recognise(sound: np.ndarray, parts: list[tuple[float, float]], chance: np.nd
     words, other, unknown = [], [], {}
     if not parts:
         return words, unknown
-    language = None
+    language = before = None
     model = languages.recogniser(WORDS, "cohere-transcribe-2", ["encoder-model.int8.onnx", "decoder-model.int8.onnx", "alignment.json"], main=True)
-    for a, b in parts:
-        clip = sound[int(a * RATE) : int(b * RATE)]
-        heard = model.recognize(clip, sample_rate=RATE)
-        if languages.plainly_english(heard):
-            words += timed(heard, a, b, "en")
-            continue
-        language = language or languages.Language()
-        name, sure = language(clip)
-        if name == "hi" and sure >= 0.4:  # mixed Hindi and English reads as fluent nonsense in the main recogniser
-            other.append((a, b, name))
-            continue
-        fluent = bool(heard.logprobs) and np.mean(heard.logprobs) > -0.1
-        if name in languages.KNOWN or sure < 0.4 or fluent:
-            words += timed(heard, a, b, name if name in languages.KNOWN else "en")
-        elif name in languages.KNOWN_TO_OTHER:
+
+    def read(a: float, b: float, least: float = 0) -> None:
+        nonlocal language, before
+        clip, heard = sound[int(a * RATE) : int(b * RATE)], None
+        name, sure = language(clip) if before else (None, 0)
+        if not (name == before and sure >= 0.4):  # else it goes on in a language the main recogniser has just failed at
+            before, heard = None, model.recognize(clip, sample_rate=RATE)
+            if only := languages.plainly(heard):
+                words.extend(timed(heard, a, b, only))
+                return
+            language = language or languages.Language()
+            name, sure = (name, sure) if name else language(clip)
+            if sure < least:
+                return
+            fluent = bool(heard.logprobs) and np.mean(heard.logprobs) > -0.1
+            mixed = name == "hi" and sure >= 0.4  # Hindi and English together read as fluent nonsense in the main recogniser
+            if not mixed and (name in languages.KNOWN or sure < 0.4 or fluent):
+                words.extend(timed(heard, a, b, name if name in languages.KNOWN else "en"))
+                return
+            before = name
+        if name in languages.KNOWN_TO_OTHER:
             other.append((a, b, name))
         else:
             unknown.setdefault(languages.NAMES.get(name, f"a language with the code {name}"), []).append((a, b))
+
+    for a, b in parts:
+        read(a, b)
+    for a, b in unworded(words, chance, [part[:2] for part in other] + [part for v in unknown.values() for part in v]):
+        if b - a >= 1:  # a sentence in another language than those around it is passed over without a word
+            read(a, b, 0.7)
+    words.sort(key=lambda w: w.start)
     del model, language
     gc.collect()
     if other:
@@ -282,15 +298,29 @@ def unworded(words: list[Word], chance: np.ndarray, known: list[tuple[float, flo
 
 
 def sentences(words: list[Word]) -> Iterator[list[Word]]:
-    """Ends a line at closing punctuation, at a new speaker, or at a second of silence."""
+    """Ends a line at closing punctuation, at a new speaker, or at a second of silence. Long talk without any stops is cut at its pauses."""
     line: list[Word] = []
     for w in words:
         if line and (ends(line[-1].text) or w.speaker != line[-1].speaker or w.start - line[-1].end >= 1 or w.language != line[-1].language):
-            yield line
+            yield from breathed(line)
             line = []
         line.append(w)
-    if line:
+    yield from breathed(line)
+
+
+def breathed(line: list[Word], longest: float = 12) -> Iterator[list[Word]]:
+    """A line, or its parts when it runs on and on: cut at a comma, or without any at a pause, long and far from both ends."""
+    if not line:
+        return
+    first, last = line[0].start, line[-1].end
+    commas = any(w.text.endswith(COMMAS) for w in line[:-1])
+    worth = [(b.start - a.end) * min(a.end - first, last - b.start) * (not commas or a.text.endswith(COMMAS)) for a, b in zip(line, line[1:])]
+    if last - first <= longest or max(worth, default=0) < 0.1:
         yield line
+        return
+    at = int(np.argmax(worth)) + 1
+    yield from breathed(line[:at])
+    yield from breathed(line[at:])
 
 
 def ends(text: str) -> bool:

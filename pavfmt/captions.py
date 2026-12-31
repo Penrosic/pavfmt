@@ -134,7 +134,7 @@ def misheard(shown: list[Unit], heard: list[Unit], agreed: set[int]) -> bool:
     if shown[0].start - LATE > heard[0].end or shown[-1].end + LATE < heard[-1].start or number(shown) != number(heard):
         return False
     if SIGNS.fullmatch(a):
-        return {id(u.of) for u in shown} <= agreed and (len(a) == len(b) or abs(len(a) - len(b)) == 1 and min(len(a), len(b)) > 2)
+        return {id(u.of) for u in shown} <= agreed and (len(a) - len(b) in (0, 1) or len(b) - len(a) == 1 and len(a) > 2)
     common = sum(m.size for m in SequenceMatcher(None, a, b, autojunk=False).get_matching_blocks())
     if common == len(a) < 0.75 * len(b) and len(shown) == len(heard):  # much is missing and nothing else: a caption cut short
         return False

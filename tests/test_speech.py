@@ -100,6 +100,15 @@ def test_words_without_times_take_them_from_the_guide():
     assert all(a < b for a, b, _ in at)
 
 
+def test_a_doubtful_hindi_word_takes_the_second_reading():
+    heard = SimpleNamespace(tokens=[" डेंगू", " का", "उं", "ट्स", " चार", ",", " file", " है", "।"], logprobs=[0, -0.1, -1.2, 0, -0.7, -3, -2, 0, -0.1])
+    first = languages.scored(heard)
+    assert [t for t, _ in first] == ["डेंगू", "काउंट्स", "चार,", "file", "है।"] and [round(p, 2) for _, p in first] == [1, 0.3, 0.5, 0.14, 1]
+    second = [("डेंगू", 0.9), ("का", 0.9), ("उपचार", 0.3), ("फाइल", 0.9), ("हैं", 0.9)]
+    assert [t for t, _ in languages.settled(first, [*second[:3], ("file", 1), *second[4:]])] == ["डेंगू", "का", "उपचार,", "file", "है।"]
+    assert languages.settled(first, second) == first  # with an English word in it nothing is touched
+
+
 def test_words_without_a_guide_fill_the_voiced_time():
     voice = np.concatenate([np.arange(1, 2, 0.032), np.arange(5, 6, 0.032)])
     at = languages.spread(["один", "двое", "трое", "пять"], [], voice)
@@ -124,12 +133,16 @@ def test_hum_and_octave_slips_are_not_the_voice():
     assert not curve.sure(0, 4)
 
 
-def test_only_sure_plain_english_skips_the_language_check():
+def test_only_sure_plain_talk_skips_the_language_check():
     heard = lambda text, sure: SimpleNamespace(text=text, logprobs=[sure])
-    assert languages.plainly_english(heard("The new camera is in the box that you gave me.", -0.01))
-    assert not languages.plainly_english(heard("If you have a file document, important mark here.", -0.4))
-    assert not languages.plainly_english(heard("Agla page memory size hai, yaha virtual machine ke liye", -0.05))
-    assert not languages.plainly_english(heard("Yes, of course.", -0.01))
+    assert languages.plainly(heard("The new camera is in the box that you gave me.", -0.01)) == "en"
+    assert languages.plainly(heard("这条才发二十一分钟,就被判九成扑街。", -0.05)) == "zh"
+    assert languages.plainly(heard("この動画はとても静かです。", -0.05)) == "ja"
+    assert not languages.plainly(heard("ويكيبيديا لا تحصل على التمويل من الإعلانات", -0.01))  # Persian and Urdu look like this too
+    assert not languages.plainly(heard("想降水冷,是不下怕我老上来。", -0.3))
+    assert not languages.plainly(heard("If you have a file document, important mark here.", -0.4))
+    assert not languages.plainly(heard("Agla page memory size hai, yaha virtual machine ke liye", -0.05))
+    assert not languages.plainly(heard("Yes, of course.", -0.01))
 
 
 def test_sound_too_short_to_judge_is_said_to_be():
@@ -156,3 +169,77 @@ def test_long_stretches_without_a_voice_are_not_read():
 def test_a_comma_does_not_make_a_word_doubtful():
     heard = SimpleNamespace(tokens=[" well", ",", " yes"], timestamps=[0, 0.4, 0.5], end_timestamps=[0.4, 0.4, 0.9], logprobs=[-0.01, -2.0, -0.5])
     assert [round(w.prob, 2) for w in speech.timed(heard, 0, 1, "en")] == [0.99, 0.61]
+
+
+def test_two_people_at_once_are_told_apart_from_one_unclear_voice():
+    active = np.full((100, 4), 0.01)
+    active[:, 1] = 0.99
+    active[20:45, 3] = 0.5  # somebody says a word under it
+    active[60:90, :2] = 0.48  # one voice that could be either
+    active[95:99, 2] = 0.9  # too short to be a word
+    assert voices.together(active) == [(20, 45, 1, 3)]
+
+
+def test_the_second_voice_is_named_when_it_has_words_of_its_own(monkeypatch):
+    said = words(("we", 0, 0.5, 1), ("agree.", 0.5, 1, 1), ("Yes", 2, 2.5, 1))
+    seats = np.zeros(3, int), np.array([0, 0, 1]), np.ones(3)
+    over = [(0.4, 0.7, (0, 0), (0, 1)), (0.8, 0.9, (0, 0), (0, 5)), (2.1, 2.3, (0, 1), (0, 1))]
+    monkeypatch.setattr(voices, "local_speakers", lambda *_: (*seats, over))
+    monkeypatch.setattr(voices, "Fingerprint", lambda: lambda clip: np.eye(2)[int(clip[0])])
+    sound = np.zeros(3 * RATE)
+    sound[2 * RATE :] = 1
+    assert voices.assign(sound, said) == [(0.4, 0.7, said[2].speaker), (0.8, 0.9, None)]
+    assert said[0].speaker == said[1].speaker != said[2].speaker
+
+
+class Reader:
+    """Stands in for the recogniser: what it makes of a clip depends on the loudest value in it."""
+
+    def __init__(self, texts):
+        self.texts, self.read = texts, []
+
+    def recognize(self, clip, sample_rate):
+        self.read.append(round(len(clip) / RATE, 1))
+        tokens, sure = self.texts[int(clip.max())]
+        count = len(tokens)
+        at = [i * len(clip) / RATE / max(count, 1) for i in range(count + 1)]
+        return SimpleNamespace(text="".join(tokens).strip(), tokens=tokens, timestamps=at[:-1], end_timestamps=at[1:], logprobs=[sure] * count)
+
+
+def reading(monkeypatch, texts, tongues):
+    reader = Reader(texts)
+    monkeypatch.setattr(languages, "recogniser", lambda *_, **__: reader)
+    monkeypatch.setattr(languages, "Language", lambda: lambda clip: tongues[int(clip.max())])
+    monkeypatch.setattr(languages, "other_words", lambda sound, chance, parts: [(f"{name}{i}", a, b, 0.9, 500, name) for i, (a, b, name) in enumerate(parts)])
+    return reader
+
+
+def test_a_sentence_in_another_language_is_read_on_its_own(monkeypatch):
+    sound = np.ones(12 * RATE, np.float32)
+    sound[8 * RATE :] = 2  # the last four seconds; the whole clip is heard as English and says nothing about them
+    chance = np.ones(round(12 * RATE / speech.STEP))
+    english = " We need the change that you want and it is time for all of us".split(" ")
+    whole, alone = [f" {w}" for w in english if w], [" Para", " proteger", " el", " Amazonas."]
+    reader = reading(monkeypatch, {2: (alone, -0.03)}, {2: ("es", 0.96)})
+    first = SimpleNamespace(text=" ".join(w.strip() for w in whole), tokens=whole, timestamps=[i / 2 for i in range(len(whole))], end_timestamps=[(i + 1) / 2 for i in range(len(whole))], logprobs=[-0.01] * len(whole))
+    read, reader.recognize = reader.recognize, lambda clip, sample_rate: first if len(clip) == len(sound) else read(clip, sample_rate)
+    found, unknown = speech.recognise(sound, [(0, 12)], chance)
+    assert [w.text for w in found if w.language == "es"] == ["Para", "proteger", "el", "Amazonas."] and not unknown
+    assert found[-1].start > 8 and len(found) == len(whole) + 4
+
+
+def test_a_language_the_main_recogniser_fails_at_is_not_read_twice(monkeypatch):
+    sound = np.concatenate([np.full(20 * RATE, v, np.float32) for v in (1, 1, 2)])
+    chance = np.ones(round(60 * RATE / speech.STEP))
+    english = [f" {w}" for w in "and this is the end of it".split()]
+    reader = reading(monkeypatch, {1: ([" nonsense"], -0.5), 2: (english, -0.01)}, {1: ("hi", 0.9), 2: ("en", 0.9)})
+    found, _ = speech.recognise(sound, [(0, 20), (20, 40), (40, 60)], chance)
+    assert len(reader.read) == 2 and [w.language for w in found] == ["hi", "hi"] + ["en"] * 7
+
+
+def test_long_talk_without_stops_is_cut_at_its_pauses():
+    said = words(*[(f"शब्दहै{i}", i * 0.5 + (i >= 11) * 0.6, i * 0.5 + 0.45 + (i >= 11) * 0.6, 1) for i in range(30)])
+    assert [len(s) for s in speech.sentences(said)] == [11, 19]
+    said[16].text = "well,"
+    assert [len(s) for s in speech.sentences(said)] == [17, 13]
+    assert [len(s) for s in speech.sentences(said[:20])] == [20]

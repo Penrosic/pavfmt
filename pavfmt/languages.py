@@ -5,6 +5,7 @@ from __future__ import annotations
 import gc
 import json
 import platform
+import re
 import shutil
 import tempfile
 from difflib import SequenceMatcher
@@ -22,8 +23,10 @@ RATE = 16000
 TONGUE = ("onnx-community/whisper-base", "27a07b4b52b3a4c5886134bb4320e93e1a4bbc7c")
 OTHER = ("istupakov/qwen3-asr-0.6b-onnx", "03725e0c15add5ec3431d837ddb72394cab1e9b9")
 HINDI = ("OpenVoiceOS-Model-Exports/ai4bharat-indicconformer-hi-onnx", "8960b8611af5b8c375d442d52907360176410c8b")
+STOPS = " ,.;:?!…।॥"
 KNOWN = set("ar de el en es fr it ja ko nl pl pt vi zh".split())
 KNOWN_TO_OTHER = set("cs da fa fi hi hu id mk ms ro ru sv th tl tr".split())
+SCRIPTS = {name: re.compile(f"[{signs}]") for name, signs in (("ja", "\u3040-\u30ff"), ("ko", "\uac00-\ud7af"), ("el", "\u0370-\u03ff"), ("zh", "\u3400-\u9fff"))}
 COMMON = set("the a an and of to in is it that you for with this are was be we i at have not but they from as so my your our what".split())
 NAMES = {"hi": "Hindi", "ta": "Tamil", "te": "Telugu", "bn": "Bengali", "mr": "Marathi", "ur": "Urdu", "pa": "Punjabi", "gu": "Gujarati", "kn": "Kannada", "ml": "Malayalam", "uk": "Ukrainian", "he": "Hebrew"}
 
@@ -49,10 +52,16 @@ class Language:
         return list(self.ids)[score.argmax()], float(score.max() / score.sum())
 
 
-def plainly_english(heard) -> bool:
-    """Sure words, a quarter of them the commonest of English. Hindi heard as English fails one or the other."""
+def plainly(heard) -> str | None:
+    """The language of sure words that can be in no other: a quarter of them the commonest of English, or a script that one language alone is written in.
+    Hindi heard as English fails one or the other."""
+    if not heard.logprobs or np.mean(heard.logprobs) <= -0.07:
+        return None
     words = [w.strip(".,!?").lower() for w in heard.text.split()]
-    return len(words) >= 5 and bool(heard.logprobs) and np.mean(heard.logprobs) > -0.07 and sum(w in COMMON for w in words) >= len(words) / 4
+    if len(words) >= 5 and sum(w in COMMON for w in words) >= len(words) / 4:
+        return "en"
+    signs = [c for c in heard.text if c.isalpha()]
+    return next((name for name, script in SCRIPTS.items() if len(signs) >= 10 and sum(bool(script.match(c)) for c in signs) >= len(signs) / 4), None)
 
 
 def recogniser(source: tuple[str, str], kind: str, files: list[str], main: bool = False):
@@ -95,7 +104,7 @@ def prepared(folder: Path, names: list[str], revision: str) -> Path | None:
 def other_words(sound: np.ndarray, chance: np.ndarray, parts: list[tuple[float, float, str]]) -> list[tuple[str, float, float, float, float, str]]:
     """(text, start, end, prob, err, language) for stretches the main recogniser cannot read.
 
-    This recogniser gives no times. Hindi words are placed with a second one, the rest are spread over the voiced time.
+    This recogniser gives no times. Hindi words are placed with a second one, which also settles doubtful ones. The rest are spread over the voiced time.
     """
     model = recogniser(OTHER, "qwen3-asr", ["encoder-model.int8.onnx", "decoder-model.int8.onnx"])
     read = [model.recognize(sound[int(a * RATE) : int(b * RATE)], sample_rate=RATE) for a, b, _ in parts]
@@ -104,14 +113,47 @@ def other_words(sound: np.ndarray, chance: np.ndarray, parts: list[tuple[float, 
     guide = recogniser(HINDI, "nemo-conformer-ctc", ["model.int8.onnx"]) if any(name == "hi" for *_, name in parts) else None
     found = []
     for (a, b, name), heard in zip(parts, read):
-        texts = heard.text.split()
-        if not texts:
+        words, places = scored(heard), []
+        if name == "hi":
+            second = guide.recognize(sound[int(a * RATE) : int(b * RATE)], sample_rate=RATE)
+            words, places = settled(words, scored(second)), guided(second)
+        if not words:
             continue
-        prob = float(np.exp(np.mean(heard.logprobs))) if heard.logprobs else 0.5
-        places = guided(guide.recognize(sound[int(a * RATE) : int(b * RATE)], sample_rate=RATE)) if name == "hi" else []
-        for text, (start, end, err) in zip(texts, spread(texts, places, voiced(chance, a, b))):
+        texts = [text for text, _ in words]
+        for (text, prob), (start, end, err) in zip(words, spread(texts, places, voiced(chance, a, b))):
             found.append((text, a + start, a + end, prob, err, name))
     return found
+
+
+def scored(heard) -> list[tuple[str, float]]:
+    """Words with the chance of their least sure part. Stops do not count."""
+    words = [["", 0.0]]
+    for token, sure in zip(heard.tokens or [], heard.logprobs or [np.log(0.5)] * len(heard.tokens or [])):
+        first, *more = token.split(" ")
+        words[-1][0] += first
+        words += [[part, 0.0] for part in more]
+        if token.strip(STOPS):
+            words[-1][1] = min(words[-1][1], sure)
+    return [(text, float(np.exp(sure))) for text, sure in words if text]
+
+
+def settled(words: list[tuple[str, float]], second: list[tuple[str, float]]) -> list[tuple[str, float]]:
+    """The first reading, with the second one's wording where the first is unsure and both sound alike. English words inside Hindi stay as they are."""
+    alike = lambda one, two: SequenceMatcher(None, *("".join(clean(t) for t, _ in side) for side in (one, two)), autojunk=False).ratio()
+    found = []
+    for how, a, b, c, d in SequenceMatcher(None, [clean(t) for t, _ in words], [clean(t) for t, _ in second], autojunk=False).get_opcodes():
+        mine, other, rest = words[a:b], second[c:d], []
+        while how == "replace" and len(mine) > 1 < len(other) and mine[-1][1] >= 0.9 and alike(mine[-1:], other[-1:]) >= 0.6:  # sure, and only spelled otherwise
+            rest, mine, other = [mine[-1], *rest], mine[:-1], other[:-1]
+        if how == "replace" and min(sure for _, sure in mine) < 0.6 and not any(clean(t).isascii() for t, _ in mine) and alike(mine, other) >= 0.5:
+            last = mine[-1][0]
+            mine = [*other[:-1], (other[-1][0] + last[len(last.rstrip(STOPS)) :], other[-1][1])]
+        found += mine + rest
+    return found
+
+
+def clean(text: str) -> str:
+    return "".join(c for c in text if c.isalnum() or "\u0900" <= c <= "\u097f" and c not in "।॥")
 
 
 def guided(heard) -> list[tuple[str, float, float]]:
@@ -147,7 +189,6 @@ def spread(texts: list[str], places: list[tuple[str, float, float]], voice: np.n
 
 def pair(a: list[str], b: list[str]) -> list[tuple[int, int]]:
     """Places where two readings of the same sound have the same word, in order."""
-    clean = lambda t: "".join(c for c in t if c.isalnum() or "\u0900" <= c <= "\u097f" and c not in "।॥")
     a, b = [clean(t) for t in a], [clean(t) for t in b]
     alike = np.array([[SequenceMatcher(None, x, y).ratio() for y in b] for x in a]).reshape(len(a), len(b))
     alike[alike < 0.6] = 0

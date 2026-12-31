@@ -32,6 +32,7 @@ Boxes are `[x, y, w, h]` in source pixels. Levels are dB. Pan runs from -1 (left
 | voice | `speech` | one sentence: `text`, `speaker`, `wpm`, `tone`, `language`, `sung` |
 | voice | `word` | `text`, `speaker`, `pitch` (semitones from that speaker's norm), `level` (dB from norm), `stretch` (times norm), `stressed`, `filler`, `sung`, `doubt` (may not have been said), `said` (a number as it was spoken), `heard` (what the recogniser wrote, where a caption that repeats the voice gave the wording) |
 | voice | `pause`, `breath` | |
+| voice | `overlap` | somebody else speaks at the same time: `speaker`, when this voice also has words of its own |
 | music | `music` | `tempo` (a low `conf` means the beat is hard to hear), `tempo_or`: some would count it so, at half or double. `tempo_range`: it drifts between these. `jumps`: ms where the beat starts anew at the same tempo, so the music was cut or held there. `beats_per_bar`, `bars_unsure`, `steady` (the tempo does not drift), `key`, `or_key` (the one with the same notes), `character`, `labels` |
 | music | `beat` | `down` (true on beat one of a bar), `bar` |
 | music | `section` | `label`: intro, build, drop, steady, break, outro. `level`, `bass` (has it) |
