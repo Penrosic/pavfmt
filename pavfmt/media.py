@@ -34,10 +34,10 @@ class Media:
             stream = box.streams.video[0]
             self.stretch = float(stream.sample_aspect_ratio or 1)
             self.origin = 0.0
-            self.times = self._frame_times(box, stream)
+            self.times, self.keys = self._frame_times(box, stream)
             self.has_audio = bool(box.streams.audio)
         self.origin = self.times[0]
-        self.times = self.times - self.origin
+        self.times, self.keys = self.times - self.origin, self.keys - self.origin
         gaps = np.diff(self.times) if len(self.times) > 1 else np.array([1000 / 30])
         middle = float(np.median(gaps))
         steady = np.abs(gaps - middle) < 0.4 * middle
@@ -52,13 +52,13 @@ class Media:
             )
 
     @staticmethod
-    def _frame_times(box, stream) -> np.ndarray:
-        """Presentation time of every frame in ms, read from packets without decoding."""
+    def _frame_times(box, stream) -> tuple[np.ndarray, np.ndarray]:
+        """Presentation times in ms of every frame and of the key frames, read from packets without decoding."""
         scale = float(stream.time_base) * 1000
-        times = sorted(p.pts * scale for p in box.demux(stream) if p.pts is not None and not p.is_discard)
+        times = sorted((p.pts * scale, p.is_keyframe) for p in box.demux(stream) if p.pts is not None and not p.is_discard)
         if not times:
             raise ValueError("no timed picture frames")
-        return np.array(times)
+        return np.array([t for t, _ in times]), np.array([t for t, key in times if key])
 
     def frames(
         self,
@@ -77,7 +77,7 @@ class Media:
             stream.codec_context.thread_type = "AUTO"
             tick = float(stream.time_base) * 1000
             if start > 0:
-                box.seek(int((start + self.origin) / tick), stream=stream, backward=True)
+                box.seek(round((start + self.origin) / tick), stream=stream, backward=True)
             for frame in self._decoded(box, stream):
                 if frame.pts is None:
                     continue

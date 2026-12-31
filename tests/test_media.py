@@ -38,6 +38,12 @@ def test_frames_keep_the_files_own_times_and_count_from_the_first(tmp_path):
     assert "Variable frame rate" in media.warnings[0]
 
 
+def test_reading_from_a_key_frame_starts_there(tmp_path):
+    media = film(tmp_path / "a.mkv", [100 + 40 * i for i in range(20)])
+    assert media.keys.tolist() == media.times.tolist()  # this codec stores only whole pictures
+    assert next(media.frames(start=media.keys[7])).index == 7
+
+
 def test_whole_millisecond_times_do_not_bend_the_frame_rate(tmp_path):
     media = film(tmp_path / "a.mkv", [round(i * 1000 / 30) for i in range(25)])
     assert media.fps == pytest.approx(30, abs=0.1) and not media.warnings
