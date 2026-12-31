@@ -231,3 +231,14 @@ def test_stragglers_scattered_over_a_thing_do_not_split_it():
     cells = active.any(0)
     tube = motion.Tube(1, 9, (0, 0, 48, 48), cells, 40.0)
     assert motion._staggered(SimpleNamespace(ms=np.arange(12) * 33.3, w=48, h=48, apart=lambda a, b: np.zeros((48, 48), np.uint8)), active, tube) == [tube]
+
+
+def test_no_part_of_a_shot_is_left_out_beside_its_fades():
+    def spans(shot, *joins):
+        events = [motion._event("shot", *shot, 1, 0), *(motion._event("transition", *join, 1, 0) for join in joins)]
+        job = SimpleNamespace(media=SimpleNamespace(frame_ms=40, duration_ms=9000), of=lambda *kinds: [e for e in events if e.kind in kinds])
+        return [(a, b) for _, a, b in motion._spans(job)]
+
+    assert spans((0, 5000), (42, 1000), (4600, 5000)) == [(1000, 4600)]
+    assert spans((0, 9000), (3000, 3400)) == [(0, 3000), (3400, 9000)]
+    assert spans((1000, 5000), (1000, 1500), (5000, 5600)) == [(1500, 5000)]

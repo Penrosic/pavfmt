@@ -1402,18 +1402,18 @@ def _trembles(s: Stretch, job: Job, shakes: list[tuple[int, int, float]]) -> lis
 
 
 def _spans(job: Job) -> list[tuple[Event | None, float, float]]:
-    """Each shot without the transitions at its ends, in pieces short enough for memory."""
-    shots = job.of("shot") or [None]
-    out = []
-    for shot in shots:
-        a, b = (shot.start, shot.end) if shot else (0.0, job.media.duration_ms)
+    """All of each shot that no transition covers, in pieces short enough for memory."""
+    out, least = [], 3 * job.media.frame_ms
+    for shot in job.of("shot") or [None]:
+        at, end = (shot.start, shot.end) if shot else (0.0, job.media.duration_ms)
+        pieces = []
         for join in job.of("transition"):
-            if join.start - 1 <= a < join.end or a < join.end <= b and join.start <= a + 1:
-                a = max(a, join.end)
-            elif a < join.start < b:
-                b = min(b, join.start)
-        edges = np.linspace(a, b, max(1, round((b - a) / CHUNK_MS)) + 1)
-        out += [(shot, *edge) for edge in zip(edges, edges[1:]) if edge[1] - edge[0] > 3 * job.media.frame_ms]
+            if join.start < end and join.end > at:
+                pieces.append((at, join.start))
+                at = join.end
+        for a, b in (*pieces, (at, end)):
+            edges = np.linspace(a, b, max(1, round((b - a) / CHUNK_MS)) + 1)
+            out += [(shot, *edge) for edge in zip(edges, edges[1:]) if edge[1] - edge[0] > least]
     return out
 
 
@@ -1442,7 +1442,7 @@ def _stretch(job: Job, a: float, b: float) -> tuple[list[Event], dict]:
 def run(job: Job) -> None:
     spans = _spans(job)
     found = [_stretch(job, a, b) for _, a, b in spans]
-    for (shot, *_), (events, about) in zip(spans, found):
+    for (shot, *_), (events, about) in sorted(zip(spans, found), key=lambda row: row[0][2] - row[0][1]):  # what is said of a shot is true of its longest part
         job.events += events
         if shot:
             shot.data |= about
