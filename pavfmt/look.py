@@ -9,7 +9,7 @@ import cv2
 import numpy as np
 from PIL import Image, ImageDraw
 
-from .brief import clock, shots_of
+from .brief import clock, many, shots_of
 from .notes import at, inside, when
 from .pack import Pack
 from .sheets import INK, TILE, Cell, Track, capacity, fits, frame_at, full, grid, save, shape_for, sheet, shrink, slot, sound_picture, strip_times, tokens, write
@@ -51,6 +51,9 @@ def look(pack: Pack, given: str, box: list[int] | None = None, every: bool = Fal
     if diff or "-" not in given:
         points = [inside(pack, *when(t))[0] for t in given.split(",")]
         picks = {frame_at(media, ms): ms for ms in points}
+        if len(picks) > 2 and not box and not diff:
+            name = f"look/{clock(min(picks.values()))}-{clock(max(picks.values()))}_{len(picks)}frames-{digest(sorted(picks))}"
+            return drawn(pack, [sorted(picks)], None, name, most=6) + "\nOne or two frames alone, or with --box, come at full size."
         frames = {f.index: f for f in media.frames(pick=set(picks))}
         if diff:
             if len(frames) != 2:
@@ -76,8 +79,6 @@ def look(pack: Pack, given: str, box: list[int] | None = None, every: bool = Fal
 def stretch(pack: Pack, spans: list[tuple[float, float]], box, every: bool, fps: float | None, tail: str) -> str:
     """Frames of one stretch as large as they fit, or of several on shared sheets, each beginning a new row."""
     media = pack.media
-    shape = box[2:] if box else (media.width, media.height)
-    ratio = shape[0] / shape[1]
     some = 12 if len(spans) == 1 else 6
     rows, skipped = [], 0
     for start, end in spans:
@@ -89,8 +90,23 @@ def stretch(pack: Pack, spans: list[tuple[float, float]], box, every: bool, fps:
             chosen = [chosen[round(i)] for i in np.linspace(0, len(chosen) - 1, some)]
         rows.append(chosen)
         skipped += last - first + 1 - len(chosen)
+    kind = "every" if every else f"{fps:g}fps" if fps else "some"
+    name = f"look/{clock(spans[0][0])}-{clock(spans[-1][1])}_{kind}{tail}" + (f"_{len(spans)}parts-{digest(spans)}" if len(spans) > 1 else "")
+    return drawn(pack, rows, box, name) + (f"\n{skipped} frames between them are not shown. Add --every for all." if skipped and not fps else "")
+
+
+def digest(asked: list) -> str:
+    """Tells two pictures apart that begin and end alike."""
+    return hashlib.sha1(repr(asked).encode()).hexdigest()[:4]
+
+
+def drawn(pack: Pack, rows: list[list[int]], box, name: str, most: int = 1000) -> str:
+    """Rows of frames on as few sheets as they take, at most so many on each."""
+    media = pack.media
+    shape = box[2:] if box else (media.width, media.height)
+    ratio = shape[0] / shape[1]
     grown = growth(*shape) if box else 1
-    w, h, cols, per = layout([len(r) for r in rows], ratio, media.fps, tokens(shape[0] * grown, shape[1] * grown))
+    w, h, cols, per = layout([min(len(r), most) for r in rows], ratio, media.fps, tokens(shape[0] * grown, shape[1] * grown))
     seen = {}
     for f in media.frames(pick={i for r in rows for i in r}):
         part = crop(f.image, box)
@@ -98,10 +114,6 @@ def stretch(pack: Pack, spans: list[tuple[float, float]], box, every: bool, fps:
     if not seen:
         raise SystemExit("No frame of that stretch can be read: the file is damaged there.")
     cells = [seen.get(i) for r in rows for i in r + [-1] * (-len(r) % cols if len(rows) > 1 else 0)]
-    kind = "every" if every else f"{fps:g}fps" if fps else "some"
-    name = f"look/{clock(spans[0][0])}-{clock(spans[-1][1])}_{kind}{tail}"
-    if len(spans) > 1:
-        name += f"_{len(spans)}parts-{hashlib.sha1(repr(spans).encode()).hexdigest()[:4]}"
     lines = []
     for n in range(0, len(cells), per):
         page = cells[n : n + per]
@@ -109,8 +121,8 @@ def stretch(pack: Pack, spans: list[tuple[float, float]], box, every: bool, fps:
             continue
         file = pack.folder / f"{name}{f'_{n // per + 1}' if len(cells) > per else ''}.webp"
         cost = save(sheet(page, w, h, cols), file)
-        lines.append(f"{file} · {cost:,} tokens · {len(shown)} frames, {clock(shown[0].ms)} to {clock(shown[-1].ms)}")
-    return "\n".join(lines) + (f"\n{skipped} frames between them are not shown. Add --every for all." if skipped and not fps else "")
+        lines.append(f"{file} · {cost:,} tokens · {many(len(shown), 'frame')}, {clock(shown[0].ms)} to {clock(shown[-1].ms)}")
+    return "\n".join(lines)
 
 
 def layout(counts: list[int], ratio: float, rate: float, largest: int) -> tuple[int, int, int, int]:

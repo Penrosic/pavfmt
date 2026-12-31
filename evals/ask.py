@@ -99,7 +99,10 @@ def prepare(how: str, clip: str, data: Path, packs: Path | None, box: Path) -> s
         pack = packs / f"{video.name}.pavfmt"
         if how == "glance":
             shutil.copytree(pack / "sheets", box / "sheets")
-        return MATERIAL[how].format(box=box, how=(pack / "brief.md").read_text("utf-8"))
+        text = (pack / "brief.md").read_text("utf-8")
+        for kind in ("stills",) if how == "glance" else ("sheets", "stills"):  # not there to be opened
+            text = re.sub(rf"^- {kind}/.*\n", "", text, flags=re.M)
+        return MATERIAL[how].format(box=box, how=text)
     else:
         name = f"{video.name}.pavfmt"
         shutil.copytree(packs / name, box / name)

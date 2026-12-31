@@ -26,10 +26,10 @@ Then open every file in `PACK/sheets/`, all in one step, also when the brief see
 
 First name for yourself what is still open: print too small to read on a sheet, a detail between two cells, how one join or fast move goes frame by frame, what carries a `?`. If nothing is, you are done. In tests, looking again at the rest never changed a right answer and cost twice as much as brief and sheets together.
 
-Then ask for all of it in one command, as small as it can be, open those pictures in one step, and answer. A crop costs about 300 tokens, a full frame or a stretch about 3,000. A second round is only for what the first one left unreadable.
+Then ask for all of it in one command, as small as it can be, open those pictures in one step, and answer. A crop costs about 300 tokens. A full frame, up to six frames on one sheet, or a stretch cost about 3,000. A second round is only for what the first one left unreadable.
 
     pavfmt at PACK 6.75 14-16 "some words"           all that was measured at a time, in a stretch, and wherever words are said or shown
-    pavfmt look PACK 6.75 14.2 "some words"          those frames, full size, and the one while the words are said or shown
+    pavfmt look PACK 6.75 14.2 "some words"          those frames, and the one while the words are said or shown
     pavfmt look PACK 6.4-7.1 14.0-14.3 --every       every frame of these stretches
     pavfmt look PACK 6.4-9.1 --fps 10                ten a second
     pavfmt look PACK 6.75 14.2 --box 640,1000,165,80 only that part, from the original pixels: small print, a face

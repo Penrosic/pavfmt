@@ -392,6 +392,13 @@ def test_look_and_listen_take_words_for_the_time_they_are_said(tmp_path, monkeyp
     assert asked == ["0.95,1.15", "0.90-1.30", "0.40-1.80"]
 
 
+def test_three_and_more_frames_share_a_sheet_and_one_or_two_come_full_size(pack):
+    two, seven = look.look(pack, "0.5,1.5"), look.look(pack, "0.2,0.6,1.0,1.4,1.8,2.2,2.6")
+    assert two.count("frame ") == 2 and "look/0.48.webp" in two.replace("\\", "/")
+    assert "6 frames, 0.20 to 2" in seven and "1 frame, 2.60" in seven and "alone, or with --box" in seven
+    assert look.look(pack, "0.2,0.6,1.0", [40, 20, 60, 60]).count("frame ") == 3  # a crop is cheap by itself
+
+
 def test_many_short_stretches_share_sheets(pack, capsys):
     main(["look", str(pack.folder), "0.9-1.1", "1.4-1.6", "2.0-2.2", "2.5-2.7", "--every"])
     found = capsys.readouterr().out.strip().splitlines()
