@@ -1,0 +1,199 @@
+from types import SimpleNamespace
+
+import numpy as np
+import pytest
+from PIL import Image
+
+from pavfmt.brief import STAGES
+from pavfmt.cli import main
+from pavfmt.compare import compare
+from pavfmt.pack import Pack
+
+SHOTS = [(1, 2000), (2, 3000), (3, 1500), (4, 2500), (5, 1000), (6, 2000)]  # picture, ms
+
+
+def event(track, kind, start, end=None, err=0, **data) -> dict:
+    return {"track": track, "kind": kind, "start": start, "end": start if end is None else end, "conf": 1, "err": err, "by": "", "data": data}
+
+
+def text(words, start, end, box=(20, 200, 100, 20), **data) -> dict:
+    look = {"box": list(box), "height": 20, "colour": "white", "role": "title", "enter": "cut", "exit": "cut"}
+    return event("text", "text", start, end, 20, text=words, **look | data)
+
+
+def effect(at, shape="impact") -> dict:
+    return event("sound", "effect", at, at + 100, 5, shape=shape, onset=at, peak=at + 5, level=20)
+
+
+def beats(late=0, every=500) -> list[dict]:
+    rows = [event("music", "beat", t + late, None, 8, down=k % 4 == 0) for k, t in enumerate(range(0, 11900, every))]
+    return [event("music", "music", late, 12000, 1000, tempo=60000 / every, key="A minor"), *rows]
+
+
+THINGS = [text("hello there", 2500, 4000), text("buy now", 9200, 9900), effect(5000), effect(6510), effect(11000), *beats()]
+
+
+@pytest.fixture
+def pack(tmp_path):
+    def make(name: str, shots=SHOTS, things=THINGS, fps=25, links=(), **source) -> Pack:
+        folder, events, stills, at = tmp_path / f"{name}.mp4.pavfmt", [], [], 0
+        (folder / "stills").mkdir(parents=True)
+        for n, (picture, ms) in enumerate(shots, 1):
+            events.append(event("picture", "shot", at, at + ms, 20, n=n, colours=["#204060"]))
+            events += [event("picture", "cut", at, None, 20, frame=round(at / 40))] if at else []
+            image = np.random.default_rng(picture).integers(0, 255, (16, 9, 3), np.uint8)
+            Image.fromarray(image).resize((90, 160), Image.Resampling.BICUBIC).save(folder / f"stills/S{n:02d}.webp", quality=90)
+            stills.append({"file": f"stills/S{n:02d}.webp", "kind": "stills", "start": at, "end": at + ms, "tokens": 1})
+            at += ms
+        counts = {}
+        for e in (events := sorted(events + list(things), key=lambda e: e["start"])):
+            counts[e["kind"]] = counts.get(e["kind"], 0) + 1
+            e["id"] = f"S{e['data']['n']:02d}" if e["kind"] == "shot" else f"{e['kind']}{counts[e['kind']]}"
+        about = {"file": f"{name}.mp4", "path": f"../{name}.mp4", "tool": "1", "width": 180, "height": 320, "fps": fps, "frames": at * fps // 1000}
+        about |= {"duration": at, "sound": True, "measured": list(STAGES)}
+        made = Pack(folder, {"version": 1, "source": about | source, "events": events, "links": list(links), "sync": {}, "absent": [], "warnings": [], "pictures": stills})
+        made.save()
+        return made
+
+    return make
+
+
+def faults(told: str) -> list[str]:
+    return [line for line in told.splitlines() if line[0].isdigit() and ". " in line[:4]]
+
+
+def moved(things, ms, after=0) -> list[dict]:
+    return [e | {"start": e["start"] + ms, "end": e["end"] + ms, "data": e["data"] | {k: e["data"][k] + ms for k in ("onset", "peak") if k in e["data"]}} if e["start"] >= after else e for e in things]
+
+
+def test_an_unchanged_copy_is_the_same_and_noise_within_the_error_is_no_fault(pack):
+    noisy = [e | {"start": e["start"] + (-1) ** n * e["err"], "end": e["end"] + (-1) ** n * e["err"]} for n, e in enumerate(THINGS)]
+    told = compare(pack("a"), pack("b", things=noisy))
+    assert "same. All" in told and not faults(told)
+
+
+def test_one_long_shot_is_one_fault_whatever_the_sound_does(pack):
+    a = pack("a")
+    longer = [(p, ms + 200 * (p == 3)) for p, ms in SHOTS]
+    for name, things in (("sound stays", [*moved(THINGS[:2], 200, 6500), *THINGS[2:]]), ("sound follows", moved(THINGS, 200, 6500))):
+        told = compare(a, pack(name, longer, things))
+        assert len(faults(told)) == 1, told
+        assert "S03 is 0.20 s too long" in told and "at 6.50 and not 6.70" in told and "3 cuts after it then fit" in told
+
+
+def test_a_late_cut_is_told_as_a_cut_and_not_as_two_wrong_lengths(pack):
+    told = compare(pack("a"), pack("b", [(1, 2000), (2, 3080), (3, 1420), *SHOTS[3:]]))
+    assert len(faults(told)) == 1 and "The cut to S03 is 0.08 s late (2 frames): move it from 5.08 to 5.00" in told
+
+
+def test_missing_added_and_swapped_shots_are_named_and_nothing_after_them_is_late(pack):
+    a = pack("a", things=[])
+    gone = compare(a, pack("gone", SHOTS[:2] + SHOTS[3:], []))
+    assert len(faults(gone)) == 1 and "S03 of the original is missing (5.00-6.50" in gone and "put it after your S02" in gone
+    held = compare(a, pack("held", [(1, 2000), (2, 4500), *SHOTS[3:]], []))
+    assert len(faults(held)) == 1 and "cut to it at 5.00, where your S02 runs on" in held
+    added = compare(a, pack("added", [*SHOTS[:2], (9, 800), *SHOTS[2:]], []))
+    assert len(faults(added)) == 1 and "S03 (5.00-5.80) is not in the original" in added
+    swap = compare(a, pack("swap", [SHOTS[0], SHOTS[2], SHOTS[1], *SHOTS[3:]], []))
+    assert len(faults(swap)) == 1 and "is in the wrong place" in swap
+
+
+def test_another_picture_in_the_same_place(pack):
+    told = compare(pack("a"), pack("b", [*SHOTS[:3], (9, 2500), *SHOTS[4:]]))
+    assert len(faults(told)) == 1 and "S04 (6.50-9.00) shows another picture" in told
+    told = compare(pack("c"), pack("d", [(p + 20, ms) for p, ms in SHOTS]))
+    assert not faults(told) and "6 of 6 shots show other pictures. Right if you replaced the footage." in told
+
+
+def test_a_picture_that_is_scaled_or_darker(pack):
+    a, b = pack("a"), pack("b")
+    still = b.folder / "stills/S02.webp"
+    big = np.random.default_rng(5).integers(0, 255, (48, 27, 3), np.uint8)
+    whole = Image.fromarray(big).resize((900, 1600), Image.Resampling.BICUBIC)
+    whole.save(a.folder / "stills/S02.webp")
+    whole.crop((90, 160, 810, 1440)).resize((900, 1600)).save(still)
+    told = compare(a, b)
+    assert len(faults(told)) == 1 and "The picture of S02 is framed differently: scale it x0.80." in told, told
+    whole.point(lambda v: v * 0.6).save(still)
+    a.media = b.media = Film()
+    assert "same. All" in compare(a, b)  # only the stills were taken at different moments
+    del a.media, b.media
+    told = compare(a, b)
+    assert "S02 is" in told and "too dark: raise its brightness" in told and "framed" not in told
+
+
+def test_texts(pack):
+    a = pack("a")
+    told = compare(a, pack("gone", things=THINGS[1:]))
+    assert len(faults(told)) == 1 and "Text “hello there” is missing: show it 2.50-4.00 at 20,200,100,20" in told
+    wrong = [text("hello there", 2900, 4000, (20, 230, 100, 20), colour="#ffd400"), text("buy cow", 9200, 9900)]
+    told = "\n".join(faults(compare(a, pack("wrong", things=wrong + THINGS[2:]))))
+    assert "comes 0.40 s late: start it at 2.50, not 2.90" in told and "move it 30 px up" in told
+    assert "is yellow: make it white" in told and "should read “buy now”" in told and len(told.splitlines()) == 4
+
+
+class Film:
+    """Frames that hold one still picture, with something else in a box when asked."""
+
+    def __init__(self, *box):
+        self.times = np.arange(300) * 40.0
+        self.image = np.random.default_rng(7).integers(0, 255, (32, 18, 3), np.uint8).repeat(10, 0).repeat(10, 1)
+        if box:
+            x, y, w, h = box
+            self.image[y : y + h, x : x + w] = 255 - self.image[y : y + h, x : x + w]
+
+    def frames(self, start, end, pick):
+        yield from (SimpleNamespace(index=i, ms=self.times[i], image=self.image) for i in sorted(pick) if start <= self.times[i] < end)
+
+
+def test_the_frames_overrule_a_text_that_was_misread(pack):
+    a, b = pack("a"), pack("b", things=[text("hello thore", 2700, 4000, (20, 230, 100, 20)), *THINGS[1:]])
+    assert len(faults(compare(a, b))) == 2  # no video, so nobody can say better
+    a.media = b.media = Film()
+    assert "same. All" in compare(a, b)
+    b.media = Film(60, 205, 20, 10)
+    assert len(faults(compare(a, b))) == 2
+
+
+def test_sound_that_is_late_as_a_whole_and_one_effect_that_is_early(pack):
+    a = pack("a")
+    late = compare(a, pack("late", things=[*THINGS[:5], *beats(80)]))
+    assert len(faults(late)) == 1 and "The music is 0.08 s late: move all of it 0.08 s earlier" in late
+    everything = compare(a, pack("all", things=[*THINGS[:2], *moved(THINGS[2:], 120)]))
+    assert len(faults(everything)) == 1 and "All sound is 0.12 s late" in everything
+    alone = [e for e in THINGS if e["kind"] != "effect"] + [effect(6510)]  # one effect has no group of its own
+    together = compare(pack("c", things=alone), pack("d", things=[*THINGS[:2], *moved(alone[2:], 120)]))
+    assert len(faults(together)) == 1 and "All sound is 0.12 s late" in together
+    early = compare(a, pack("early", things=[*THINGS[:3], effect(6410), *THINGS[4:]]))
+    assert len(faults(early)) == 1 and "The impact at 6.41 is 0.10 s early: move it to 6.51" in early
+
+
+def test_speed_size_and_rate_are_one_line_each(pack):
+    a = pack("a")
+    fast = lambda e: e | {"start": e["start"] / 1.25, "end": e["end"] / 1.25, "data": e["data"] | {k: e["data"][k] / 1.25 for k in ("onset", "peak") if k in e["data"]}}
+    things = [fast(e) for e in THINGS[:5]] + beats(every=400)
+    told = compare(a, pack("fast", [(p, ms / 1.25) for p, ms in SHOTS], things))
+    assert len(faults(told)) == 1 and "1.25x too fast: slow it down to 0.800x" in told, told
+    half = [e | {"data": e["data"] | {"box": [v / 2 for v in e["data"]["box"]], "height": 10}} if e["kind"] == "text" else e for e in THINGS]
+    told = compare(a, pack("half", things=half, width=90, height=160))
+    assert len(faults(told)) == 1 and "The picture is 90x160: make it 180x320." in told
+    told = compare(a, pack("rate", fps=30))
+    assert len(faults(told)) == 1 and "30 frames a second: make it 25" in told
+
+
+def test_two_different_edits_are_set_side_by_side(pack):
+    quick = [(n + 30, 400 + 10 * (n % 5)) for n in range(30)]
+    told = compare(pack("a"), pack("b", quick, [text("sale", 0, 900)]))
+    assert told.startswith("Not a copy: 0 of 30 shots of b.mp4 are in a.mp4") and not faults(told)
+    assert "| median shot | 2.00 s | 0.42 s |" in told and "| first cut | 2.00 | 0.40 |" in told
+    assert "| first text | 2.50 | 0.00 |" in told and "voices" not in told
+
+
+def test_command(pack, capsys):
+    a, b = pack("a"), pack("b")
+    (a.folder / "brief.md").write_text("mine", "utf-8")
+    main(["compare", str(a.folder), str(b.folder)])
+    assert (a.folder / "brief.md").read_text("utf-8") == "mine"  # comparing changes no pack
+    assert "same. All" in capsys.readouterr().out
+    with pytest.raises(SystemExit, match="two"):
+        main(["compare", str(a.folder)])

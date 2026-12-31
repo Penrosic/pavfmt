@@ -1,6 +1,6 @@
 ---
 name: watch-video
-description: Watch and listen to a video file with pavfmt. Turns an mp4, mov, webm, mkv or gif into a short timed brief and picture sheets, so you know every shot, cut, camera move, on-screen word, spoken word, beat, sound effect and silence, and how they line up. Use when the user gives you a video, reel, short, ad, screen recording, tutorial or film clip and wants it described, summarised, broken down, checked, copied or rebuilt, or asks what is said, shown or heard in it. Not for making or cutting videos.
+description: Watch and listen to a video file with pavfmt. Turns an mp4, mov, webm, mkv or gif into a short timed brief and picture sheets, so you know every shot, cut, camera move, on-screen word, spoken word, beat, sound effect and silence, and how they line up. Use when the user gives you a video, reel, short, ad, screen recording, tutorial or film clip and wants it described, summarised, broken down, checked, compared, copied or rebuilt, or asks what is said, shown or heard in it. Not for making or cutting videos.
 compatibility: Needs uv. The first run downloads the models. Runs on this computer without a graphics card or an account, and uploads nothing.
 ---
 
@@ -55,5 +55,6 @@ To cover all of it, give each part to a helper: "Read PACK/parts/03.md, open the
 
 - Someone else uses the pack after you, or the user wants a breakdown to keep: [references/notes.md](references/notes.md).
 - The edit as a file for Premiere Pro, DaVinci Resolve or Final Cut Pro, or what several videos have in common: [references/editor.md](references/editor.md).
+- Is a copy right, or how do two edits differ: `pavfmt compare ORIGINAL COPY`. Faults of a finished video: `pavfmt check VIDEO`, which lists places to look at, because some are meant. Both take videos or packs.
 - Copying or rebuilding a video: [references/rebuild.md](references/rebuild.md).
 - Programs that read `timeline.json`: [references/timeline.md](references/timeline.md).

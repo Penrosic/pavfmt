@@ -33,6 +33,8 @@ pavfmt listen PACK 6-9                    the sound as a picture, as text and as
             at, look and listen take several at once: at PACK 3.2 6.4-7.1 "some words"
 pavfmt note PACK FILE                     add what you saw to the brief: lines of  target | picture | text
             without FILE                  what is still to be looked at; P3 for part 3 of a long video
+pavfmt compare ORIGINAL COPY              what to change in a copy, causes first, or how two edits differ
+pavfmt check VIDEO                        faults of a finished video: stray and doubled frames, holes in the sound
 pavfmt export PACK                        the edit as files for Premiere Pro, DaVinci Resolve and Final Cut Pro
 pavfmt style PACK PACK ...                what several videos have in common: habits, numbers, ranges
             [--check PACK]                where one more video leaves that style, and by how much
@@ -258,6 +260,29 @@ def whole(args: list[str]) -> str:
     return "\n\n".join(map(export, a.packs))
 
 
+def ready(given: str) -> Pack:
+    """The pack of a video, measured first if there is none or the video has changed. A pack that is there stays as it is."""
+    video, folder = Path(given), folder_for(Path(given))
+    if video.is_file() and not ((folder / "timeline.json").is_file() and Pack(folder).fits(video)):
+        make(video, None, False)
+    return Pack.open(given)
+
+
+def finished(args: list[str]) -> str:
+    """The commands that judge videos."""
+    command, *given = args
+    if len(given) != {"compare": 2, "check": 1}[command]:
+        raise SystemExit("Give two videos or packs: pavfmt compare ORIGINAL COPY" if command == "compare" else "Give one video or pack: pavfmt check VIDEO")
+    packs = [ready(video) for video in given]
+    if command == "compare":
+        from .compare import compare
+
+        return compare(*packs)
+    from .check import Check
+
+    return Check(*packs).run()
+
+
 def main(args: list[str] | None = None) -> None:
     for stream in (sys.stdout, sys.stderr):
         stream.reconfigure(encoding="utf-8", errors="replace")
@@ -266,7 +291,7 @@ def main(args: list[str] | None = None) -> None:
         return print(HELP)
     if args[0] == "--version":
         return print(tool())
-    does = dict.fromkeys(("at", "listen", "look", "note"), closer) | dict.fromkeys(("export", "style"), whole)
+    does = dict.fromkeys(("at", "listen", "look", "note"), closer) | dict.fromkeys(("export", "style"), whole) | dict.fromkeys(("compare", "check"), finished)
     try:
         print(does.get(args[0], analyse)(args))
     except PermissionError as problem:

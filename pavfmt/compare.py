@@ -1,0 +1,903 @@
+"""Is a copy of a video right, and if not, what has to change? And how do two different edits differ?
+
+Works on two finished packs. Shots are paired by what they show and by their order, never by time: one shot that is too long
+moves everything after it, and that is one fault, not twenty. The rest is then compared on the clock of its own shot.
+"""
+
+from __future__ import annotations
+
+import re
+from bisect import bisect_right
+from collections import defaultdict
+from dataclasses import dataclass, replace
+from difflib import SequenceMatcher
+from functools import cached_property, lru_cache
+from itertools import pairwise
+from math import erfc
+from statistics import median, median_low
+
+import cv2
+import numpy as np
+
+from .brief import CLEAR, STAGES, UNSURE, Brief, _covers, box, clock, colour, ease, many, shots_of, span, tell
+from .links import POINT
+from .pack import Pack
+from .scan import BLOCK, block_likeness, likeness
+
+MOST = 12  # faults told in full. More are only counted: fixing the first ones changes the rest
+STILL = 400  # pixels, the long side of the stills that are compared
+ALIKE = 0.5  # likeness from which two stills show the same picture
+
+
+class Side:
+    """One of the two videos. `fit` brings its times and pixels to those of the other."""
+
+    def __init__(self, pack: Pack):
+        self.pack, self.timeline, self.source = pack, pack.timeline, pack.timeline["source"]
+        self.has = set(self.source.get("measured", STAGES))
+        self.tick = 1000 / self.source["fps"]
+        brief = Brief(self.timeline, [], 1, 0, float("inf"))
+        self.notice = {e["id"]: 0 if brief.faint(e) else brief.notice(e) for e in self.timeline["events"] if e["track"] == "picture"}
+        self.links = brief.links
+        self.fit(1, 1, 1)
+
+    def fit(self, time: float, x: float, y: float) -> None:
+        def moved(e: dict) -> dict:
+            d = dict(e["data"])
+            d |= {k: d[k] * time for k in ("onset", "peak") if k in d and e["kind"] != "loudness"}
+            d |= {k: [v * s for v, s in zip(d[k], (x, y, x, y))] for k in ("box", "box_from", "box_to") if k in d}
+            d |= {"height": d["height"] * y} if "height" in d else {}
+            d |= {"tempo": d["tempo"] / time} if d.get("tempo") else {}
+            d |= {"amount": d["amount"] * x} if d.get("move", "").startswith(("pan", "tilt", "shake")) and "amount" in d else {}
+            return e | {"start": e["start"] * time, "end": e["end"] * time, "data": d}
+
+        self.events = [moved(e) for e in self.timeline["events"]]
+        self.by_id = {e["id"]: e for e in self.events}
+        self.shots = shots_of({"events": self.events, "source": self.source | {"duration": self.source["duration"] * time}})
+        self.starts = [s["start"] for s in self.shots]
+        self.time, self.length = time, self.source["duration"] * time
+        self.joins = {round(e["start"]): e for e in self.of("cut", "transition") if e["data"].get("type") != "fade_out"}
+
+    def of(self, *kinds: str) -> list[dict]:
+        return sorted((e for e in self.events if e["kind"] in kinds), key=lambda e: e["start"])
+
+    def shot_at(self, ms: float) -> int:
+        return max(0, bisect_right(self.starts, ms + 1) - 1)
+
+    def lasts(self, k: int) -> float:
+        return self.shots[k]["end"] - self.shots[k]["start"]
+
+    def join(self, k: int) -> dict:
+        """The cut or transition that shot k begins with."""
+        return self.joins.get(round(self.starts[k])) or {"id": "", "kind": "cut", "start": self.starts[k], "end": self.starts[k], "data": {}}
+
+    @cached_property
+    def tokens(self) -> list[set]:
+        """Words said or shown in each shot."""
+        found = [set() for _ in self.shots]
+        for e in self.of("word", "text"):
+            found[self.shot_at(e["start"])] |= set(plain(e["data"]["text"]).split())
+        return found
+
+    @cached_property
+    def stills(self) -> np.ndarray | None:
+        """One picture of each shot in colour, (n, h, w, 3), or None when neither the pack nor the video has them."""
+        shots, w, h = shots_of(self.timeline), self.source["width"], self.source["height"]
+        size = [round(STILL * side / max(w, h)) for side in (w, h)]
+        files = {p["start"]: self.pack.folder / p["file"] for p in self.timeline.get("pictures", []) if p["kind"] == "stills"}
+        files = [files.get(round(s["start"], 1)) for s in shots]
+        if all(f and f.is_file() for f in files):
+            images = [cv2.imdecode(np.fromfile(f, np.uint8), cv2.IMREAD_COLOR) for f in files]
+        else:
+            try:
+                media = self.pack.media
+            except SystemExit:
+                return None
+            wanted = [int(np.abs(media.times - (s["start"] + s["end"]) / 2).argmin()) for s in shots]
+            got = {f.index: f.image[..., ::-1] for f in media.frames(width=size[0], pick=set(wanted))}
+            images = [got[i] for i in wanted]
+        return np.stack([cv2.resize(image, size, interpolation=cv2.INTER_AREA) for image in images])
+
+
+@dataclass
+class Fault:
+    thing: tuple[str, str]  # kind and name of what is wrong
+    rank: int  # causes before what they cause, then what a viewer notices first
+    size: float  # how many times over its limit
+    kind: str
+    amount: float  # faults of one kind and amount are told once
+    at: float
+    text: str
+    sure: bool = True
+    where: tuple = ()  # moments of the original, a box and a letter height: frames that look the same there acquit
+    because: tuple = ()  # faults that would explain this one
+
+
+def plain(text: str) -> str:
+    return " ".join(re.findall(r"\w+", text.lower()))
+
+
+def seconds(ms: float) -> str:
+    return f"{abs(ms) / 1000:.2f} s"
+
+
+def when(ms: float) -> str:
+    return f"{seconds(ms)} {'late' if ms > 0 else 'early'}"
+
+
+@lru_cache(100_000)
+def likened(one: str, two: str) -> float:
+    """How alike two texts are, 0 to 1."""
+    rated = SequenceMatcher(None, one, two)
+    return 1.0 if one == two else 0.0 if rated.real_quick_ratio() < 0.75 or rated.quick_ratio() < 0.75 else rated.ratio()
+
+
+def middle(b: list[float]) -> np.ndarray:
+    return np.array([b[0] + b[2] / 2, b[1] + b[3] / 2])
+
+
+def drift(start: float, long: float, now: float, held: float) -> float:
+    """How far a box moved along one side. Its edges are measured roughly, so both edges and the middle must agree."""
+    gaps = now - start, now + held - start - long, now + held / 2 - start - long / 2
+    return min(gaps, key=abs) if len(set(np.sign(gaps))) == 1 else 0.0
+
+
+def looks_same(one: np.ndarray | None, two: np.ndarray | None) -> bool:
+    """The same picture down to its two least alike blocks, in every colour."""
+    if one is None or two is None or abs(np.subtract(one.shape, two.shape)).max() > 2:
+        return False
+    h, w = np.minimum(one.shape, two.shape)[:2]
+    found = block_likeness(*(image[:h, :w].transpose(2, 0, 1) for image in (one, two)))
+    found = np.sort(found[~np.isnan(found)])
+    return bool(np.abs(one[:h, :w].mean((0, 1)) - two[:h, :w].mean((0, 1))).max() < 12 and (not len(found) or found[:2].mean() > 0.75))
+
+
+def lab(code: str) -> np.ndarray:
+    code = {"white": "#ffffff", "black": "#000000"}.get(code, code)
+    rgb = np.float32([[[int(code[i : i + 2], 16) / 255 for i in (1, 3, 5)]]])
+    return cv2.cvtColor(rgb, cv2.COLOR_RGB2LAB)[0, 0]
+
+
+def align(cost: np.ndarray, alone: float = 0.5) -> list[tuple[int | None, int | None]]:
+    """Pair two rows in order at the lowest total cost. `alone` is the cost of one left without a partner."""
+    n, m = cost.shape
+    best = np.zeros((n + 1, m + 1))
+    best[:, 0], best[0] = np.arange(n + 1) * alone, np.arange(m + 1) * alone
+    for i in range(n):
+        for j in range(m):
+            best[i + 1, j + 1] = min(best[i, j] + cost[i, j], best[i, j + 1] + alone, best[i + 1, j] + alone)
+    row, i, j = [], n, m
+    while i or j:
+        if i and j and best[i, j] == best[i - 1, j - 1] + cost[i - 1, j - 1]:
+            i, j = i - 1, j - 1
+            row.append((i, j))
+        elif i and best[i, j] == best[i - 1, j] + alone:
+            i -= 1
+            row.append((i, None))
+        else:
+            j -= 1
+            row.append((None, j))
+    return row[::-1]
+
+
+def match(a: list, b: list, cost) -> tuple[list[tuple], list, list]:
+    """Pair two sets, cheapest first. A cost of 1 or more is no pair. Returns the pairs and what is left of each."""
+    rated = sorted((c, i, j) for i, x in enumerate(a) for j, y in enumerate(b) if (c := cost(x, y)) < 1)
+    pairs, left, right = [], dict(enumerate(a)), dict(enumerate(b))
+    for _, i, j in rated:
+        if i in left and j in right:
+            pairs.append((left.pop(i), right.pop(j)))
+    return pairs, list(left.values()), list(right.values())
+
+
+class Check:
+    """What is wrong with the copy `b` of `a`."""
+
+    def __init__(self, a: Side, b: Side):
+        self.a, self.b = a, b
+        self.faults: list[Fault] = []
+        self.things: dict[str, set[str]] = defaultdict(set)  # everything that was compared, by kind
+        self.shift: dict[int, float] = {}  # by shot of the original: how much later its partner starts
+        self.partner: dict[str, dict] = {}  # by event of the original
+        self.told: list[tuple[float, float, list[float], Fault]] = []  # when and where something is wrong already
+        self.same_rate = abs(a.tick - b.tick) < 0.01
+        self.frame = max(a.tick, b.tick)
+        self.near = self.frame * (0.6 if self.same_rate else 1.05)  # cuts are exact to the frame
+        self.short = min(a.source["width"], a.source["height"])
+        self.pictures = a.stills is not None and b.stills is not None
+        self.pair()
+
+    def judge(self, thing: tuple[str, str], gap: float, limit: float, rank: int, kind: str, at: float, text: str, conf: float = 1, amount: float = 0, **more) -> Fault | None:
+        """A difference above the measuring error is a fault. The thing counts as compared either way."""
+        self.things[thing[0]].add(thing[1])
+        if abs(gap) <= limit:
+            return None
+        self.faults.append(Fault(thing, rank, abs(gap) / limit, kind, amount or gap, at, text, conf >= UNSURE, **more))
+        return self.faults[-1]
+
+    # Which shot is which
+
+    @cached_property
+    def alike(self) -> np.ndarray:
+        """How much the pictures of every two shots are alike, 0 to 1."""
+        if not self.pictures:
+            return np.zeros((len(self.a.shots), len(self.b.shots)))
+        size = [BLOCK * round(12 * side / STILL) for side in self.a.stills.shape[2:0:-1]]
+        one, two = (np.stack([cv2.resize(image, size, interpolation=cv2.INTER_AREA) for image in side.stills]) for side in (self.a, self.b))
+        grey = [np.stack([cv2.cvtColor(image, cv2.COLOR_BGR2GRAY) for image in images]) for images in (one, two)]
+        found = np.stack([likeness(np.repeat(image[None], len(two), 0), grey[1]) for image in grey[0]])
+        tint = np.abs(one.mean((1, 2))[:, None] - two.mean((1, 2))).max(2)  # plain pictures have nothing but their colour
+        return np.where(np.isnan(found), np.clip(1 - tint / 40, 0, 1), found)
+
+    def pair(self) -> None:
+        a, b = self.a, self.b
+        said = np.array([[len(x & y) / len(x | y) if x | y else 0 for y in b.tokens] for x in a.tokens])
+        same = np.maximum(self.alike, 0.8 * said)
+        one, two = (np.log([max(s.lasts(k), 1) for k in range(len(s.shots))]) for s in (a, b))
+        row = align(0.8 * (1 - same) + 0.2 * np.minimum(1, np.abs(one[:, None] - two)))
+        # a shot that got a stranger for a partner may have its own somewhere else
+        strangers = [(i, j) for i, j in row if i is None or j is None or same[i, j] < ALIKE]
+        ones, twos = [i for i, _ in strangers if i is not None], [j for _, j in strangers if j is not None]
+        self.moved = dict(match(ones, twos, lambda i, j: 1 - self.alike[i, j] if self.alike[i, j] > 0.7 else 1)[0])
+        gone, come = set(self.moved), set(self.moved.values())
+        self.row = []
+        for i, j in row:
+            self.row += [(i, j)] if i not in gone and j not in come else [(x, y) for x, y in ((i, None), (None, j)) if (x, y) != (None, None)]
+        self.pairs = {i: j for i, j in self.row if i is not None and j is not None}
+        self.origin = {j: i for i, j in (self.pairs | self.moved).items()}
+        self.known = sum(same[i, j] >= ALIKE for i, j in self.pairs.items()) + len(self.moved)
+        self.other = {i for i, j in self.pairs.items() if self.pictures and self.alike[i, j] < ALIKE and not self.framing(i, j)}
+
+    def framing(self, i: int, j: int) -> tuple[float, float, float] | None:
+        """How the copy frames the same picture: times larger, then pixels to the right and down. None when it is another picture."""
+        finder = cv2.SIFT_create(500)
+        (one, of), (two, to) = (finder.detectAndCompute(cv2.cvtColor(s.stills[k], cv2.COLOR_BGR2GRAY), None) for s, k in ((self.a, i), (self.b, j)))
+        if min(len(one), len(two)) < 2:
+            return None
+        near = [m[0] for m in cv2.BFMatcher().knnMatch(of, to, k=2) if m[0].distance < 0.75 * m[1].distance]
+        if len(near) < 12:
+            return None
+        ends = np.float32([one[m.queryIdx].pt for m in near]), np.float32([two[m.trainIdx].pt for m in near])
+        step, inside = cv2.estimateAffinePartial2D(*ends, ransacReprojThreshold=2)
+        if step is None or inside.sum() < max(12, 0.4 * len(near)):
+            return None
+        centre = np.array(self.a.stills.shape[2:0:-1]) / 2
+        right, down = (step[:, :2] @ centre + step[:, 2] - centre) * max(self.a.source["width"], self.a.source["height"]) / STILL
+        return float(np.hypot(step[0, 0], step[1, 0])), float(right), float(down)
+
+    @property
+    def is_copy(self) -> bool:
+        """The same pictures, or other pictures cut to the same times."""
+        counts = len(self.a.shots), len(self.b.shots)
+        steady = sum(abs(self.a.lasts(i) - self.b.lasts(j)) <= 2 * self.frame for i, j in self.pairs.items())
+        return self.known >= 0.4 * min(counts) or min(counts) >= 4 and steady >= 0.7 * max(counts)
+
+    # Whole video
+
+    def basics(self) -> None:
+        a, b = self.a.source, self.b.source
+        x, y = a["width"] / b["width"], a["height"] / b["height"]
+        self.same_shape = abs(x / y - 1) < 0.02
+        shape = "" if self.same_shape else ", another shape: places and sizes were not compared"
+        self.judge(("basics", "size"), x * y - 1, 0.01, 0, "size", 0, f"The picture is {b['width']}x{b['height']}: make it {a['width']}x{a['height']}{shape}.")
+        self.judge(("basics", "rate"), b["fps"] / a["fps"] - 1, 0.005, 0, "rate", 0, f"It runs at {b['fps']:g} frames a second: make it {a['fps']:g}.")
+        text = "The sound track is missing." if a["sound"] else "The original has no sound track: take the sound out."
+        self.judge(("basics", "sound"), bool(a["sound"]) - bool(b["sound"]), 0.01, 0, "sound", 0, text)
+        self.b.fit(1 / self.speed(), x, y)
+
+    def speed(self) -> float:
+        """How many times longer everything takes in the copy, when all of it runs too fast or too slow."""
+        a, b = self.a, self.b
+        points = [(a.starts[i], b.starts[j]) for i, j in self.pairs.items() if i not in self.other] + [(a.length, b.length)]
+        points += [(x["start"], y["start"]) for x, y in self.words()[0]]
+        one, two = np.array(sorted(points)).T
+        far = np.abs(one[:, None] - one) > 1000
+        if len(points) < 5 or not far.any():
+            return 1
+        rate = float(np.median((two[:, None] - two)[far] / (one[:, None] - one)[far]))
+        fits = lambda r: np.mean(np.abs(two - r * one - np.median(two - r * one)) < 1.5 * self.frame + 30)
+        if fits(rate) < 0.8 or fits(1) > 0.5:
+            rate = 1
+        fast = f"{1 / rate:.2f}x too fast: slow it down to {rate:.3f}x" if rate < 1 else f"{rate:.2f}x too slow: speed it up to {rate:.3f}x"
+        text = f"All of it runs {fast}, picture and sound ({b.length / 1000:.2f} s, should be {a.length / 1000:.2f})."
+        if not self.judge(("basics", "speed"), rate - 1, 0.01, 0, "speed", 0, text):
+            return 1
+        self.near += self.frame / 2
+        self.same_rate = False
+        return rate
+
+    # Shots
+
+    def shots(self) -> None:
+        """Find where the copy leaves the clock of the original, and which shot did it."""
+        a, b = self.a, self.b
+        level = due = 0.0
+        last, lone, steps = None, [], []
+        for i, j in [*self.row, (len(a.shots), len(b.shots))]:
+            if j is None or i is None:
+                due += b.lasts(j) if i is None else -a.lasts(i)
+                lone.append((i, j))
+                continue
+            end = i == len(a.shots)
+            late = b.length - a.length if end else b.starts[j] - a.starts[i]
+            soft = not end and {a.join(i)["kind"], b.join(j)["kind"]} != {"cut"}
+            limit = self.near + self.frame * soft
+            step, rest = late - level, late - level - due
+            filled = bool(lone) and abs(step) <= limit and last is not None  # the shot before took the time of the missing one
+            for x, y in lone:
+                self.lone(x, y, last, filled)
+            if filled:
+                rest = 0
+            if last is not None:
+                steps.append((last, i, j, rest, limit))
+            if abs(rest) > limit or lone:
+                level = late
+            if not end:
+                self.shift[i] = late
+            last, lone, due = j, [], 0.0
+        for i, j in self.moved.items():
+            self.shift[i] = b.starts[j] - a.starts[i]
+            self.lone(i, j, None, False)
+        self.most = max(map(abs, self.shift.values()), default=0)
+        self.lengths(steps)
+        for i, j in self.pairs.items():
+            self.joins(i, j)
+            self.partner[a.join(i)["id"]] = b.join(j)
+            if i in self.other:
+                self.things["shots"].add(b.shots[j]["id"])
+            elif self.pictures:
+                self.grade(i, j)
+                self.place(i, j)
+
+    def lone(self, i: int | None, j: int | None, last: int | None, filled: bool) -> None:
+        """A shot that only one of the two has, or both in different places."""
+        a, b = self.a, self.b
+        before = f" your {b.shots[last]['id']}" if last is not None else ""
+        if i is not None and j is not None:
+            place = f"after {a.shots[i - 1]['id']} of the original" if i else "first"
+            text = f"{b.shots[j]['id']} ({span(b.shots[j])}) is in the wrong place: it comes {place}. Move it to {clock(a.starts[i])}."
+            self.judge(("shots", b.shots[j]["id"]), 2, 1, 1, "moved", b.starts[j], text)
+        elif i is not None and i not in self.moved:
+            s = a.shots[i]
+            how = f"cut to it at {clock(s['start'])}, where{before} runs on" if filled else f"put it after{before}" if before else "put it first"
+            looks = ", ".join(dict.fromkeys(colour(c) for c in s["data"].get("colours", [])[:2]))
+            self.judge(("shots", f"missing {i}"), 2 + a.lasts(i) / 1000, 1, 1, "gone", s["start"], f"{s['id']} of the original is missing ({span(s)}, {looks}): {how}.")
+        elif j is not None and j not in self.origin:
+            how = f"take it out and let{before} run on" if filled else "take it out"
+            self.judge(("shots", b.shots[j]["id"]), 2 + b.lasts(j) / 1000, 1, 1, "added", b.starts[j], f"{b.shots[j]['id']} ({span(b.shots[j])}) is not in the original: {how}.")
+
+    def lengths(self, steps: list[tuple]) -> None:
+        a, b = self.a, self.b
+        back = False
+        for k, (last, i, j, rest, limit) in enumerate(steps):
+            thing = ("shots", b.shots[last]["id"])
+            if back:  # this one only made up for the cut before it
+                back = False
+                self.things["shots"].add(thing[1])
+                continue
+            end, after = i == len(a.shots), steps[k + 1] if k + 1 < len(steps) else None
+            now, goal = (b.length, a.length) if end else (b.starts[j], a.starts[i])
+            frames = f" ({many(round(abs(rest) / self.frame), 'frame')})" if abs(rest) < 4.5 * self.frame else ""
+            if after and abs(rest) > limit and abs(rest + after[3]) <= after[4]:
+                back = True
+                self.judge(thing, rest, limit, 4, "cut", now, f"The cut to {b.shots[j]['id']} is {when(rest)}{frames}: move it from {clock(now)} to {clock(goal)}.")
+                continue
+            later = sum(s[1] < len(a.shots) for s in steps[k:])
+            what, act = ("too long", "earlier") if rest > 0 else ("too short", "later")
+            fits = f" The {many(later, 'cut')} after it then {'fits' if later == 1 else 'fit'}." if later else ""
+            self.judge(thing, rest, limit, 2, "length", now, f"{thing[1]} is {seconds(rest)}{frames} {what}: end it {seconds(rest)} {act}, at {clock(now - rest)} and not {clock(now)}.{fits}")
+
+    def joins(self, i: int, j: int) -> None:
+        if not i or not j:
+            return
+        x, y = self.a.join(i), self.b.join(j)
+        name, conf = self.b.shots[j]["id"], min(x.get("conf", 1), y.get("conf", 1))
+        one, two = (tell(e | {"conf": 1}) if e["kind"] == "transition" else "hard cut" for e in (x, y))
+        long, held = x["end"] - x["start"], y["end"] - y["start"]
+        if self.judge(("joins", name), one != two, 0.2, 3, "join", y["start"], f"{name} begins with a {two}: make it a {one}{f' over {seconds(long)}' if long else ''}.", conf):
+            return
+        limit = x.get("err", 0) + y.get("err", 0) + self.frame
+        self.judge(("joins", name), held - long, limit, 4, "join length", y["start"], f"The {two} to {name} takes {seconds(held)}: make it {seconds(long)}.", conf)
+
+    def grade(self, i: int, j: int) -> None:
+        """Light and colour of a shot, over its whole still so that a caption does not count."""
+        one, two = (cv2.cvtColor(np.float32(s.stills[k]) / 255, cv2.COLOR_BGR2LAB).reshape(-1, 3) for s, k in ((self.a, i), (self.b, j)))
+        if len(one) != len(two):
+            return
+        name, at, more = self.b.shots[j]["id"], self.b.starts[j], {"where": self.where(self.a.shots[i])}  # a still may show a flash that the other missed
+        light = float(np.median(two[:, 0]) - np.median(one[:, 0]))
+        was, now = (float(np.hypot(p[:, 1], p[:, 2]).mean()) for p in (one, two))
+        tint = np.median(two[:, 1:] - one[:, 1:], 0)
+        text = f"{name} is {abs(light):.0f}% too {'bright: lower' if light > 0 else 'dark: raise'} its brightness by {abs(light):.0f}%."
+        found = self.judge(("shots", name), light, 4, 7, "light", at, text, **more)
+        text = f"{name} has {'too much' if now > was else 'too little'} colour: saturation x{(was + 0.1) / (now + 0.1):.2f}."
+        if not self.judge(("shots", name), now - was, 3 + 0.12 * was, 7, "saturation", at, text, amount=now / (was + 0.1), **more) and not found:
+            k = int(np.abs(tint).argmax())
+            way = (("green", "red"), ("blue", "yellow"))[k][int(tint[k] > 0)]
+            self.judge(("shots", name), float(tint[k]), 4, 7, f"tint {way}", at, f"{name} is too {way}: take {abs(tint[k]):.0f}% of it out.", **more)
+
+    def place(self, i: int, j: int) -> None:
+        """Is the picture as large and where it should be? Only for shots whose picture stands still."""
+        moves = [s.notice[e["id"]] for s, k in ((self.a, i), (self.b, j)) for e in s.of("camera") if s.shot_at((e["start"] + e["end"]) / 2) == k]
+        found = self.framing(i, j) if self.same_shape and max(moves, default=0) < CLEAR and self.alike[i, j] < 0.97 else None
+        grow, right, down = found or (1, 0, 0)
+        off = max(abs(right), abs(down)) / self.short / 0.015
+        act = [f"scale it x{1 / grow:.2f}"] if abs(grow - 1) > 0.02 else []
+        act += [f"move it {abs(right):.0f} px {'left' if right > 0 else 'right'} and {abs(down):.0f} px {'up' if down > 0 else 'down'}"] if off > 1 else []
+        name = self.b.shots[j]["id"]
+        self.judge(("shots", name), max(off, abs(grow - 1) / 0.02), 1, 6, "framing", self.b.starts[j], f"The picture of {name} is framed differently: {', then '.join(act)}.", amount=grow, where=self.where(self.a.shots[i]))
+
+    # What happens inside the shots
+
+    def late(self, x: float, y: float, reach: float = 60, more: tuple = ()) -> float:
+        """How much `y` comes after its time `x`. A thing may ride on its shot, on another event, or on the clock of the whole video."""
+        ride = [self.shift[i] for i in range(self.a.shot_at(x - reach), self.a.shot_at(x + reach) + 1) if i in self.shift]
+        return min((y - x - s for s in (0, *ride, *more)), key=abs)
+
+    def home(self, ms: float) -> float:
+        """A moment of the copy on the clock of the original."""
+        i = self.origin.get(self.b.shot_at(ms))
+        return ms - self.shift.get(i, 0)
+
+    def far(self, x: dict, y: dict) -> bool:
+        """Too far apart to be the same thing, whatever moved."""
+        return abs(y["start"] - x["start"]) > 20_000 + self.most
+
+    def lost(self, x: dict) -> bool:
+        """It belongs to a shot that is missing or shows something else, which has been told."""
+        i = self.a.shot_at(x["start"])
+        return i not in self.shift or x["track"] == "picture" and i in self.other
+
+    def foreign(self, y: dict) -> bool:
+        i = self.origin.get(self.b.shot_at(y["start"]))
+        return i is None or y["track"] == "picture" and i in self.other
+
+    def mark(self, fault: Fault | None, *events: dict) -> None:
+        """What else is off at this time and place comes from this fault."""
+        for e in events if fault else ():
+            self.told.append((e["start"] - 300, e["end"] + 100, e["data"].get("box_to") or e["data"].get("box") or [0, 0, 1e6, 1e6], fault))
+
+    def causes(self, *events: dict) -> tuple:
+        places = [(e["start"], e["data"].get("box_to") or e["data"].get("box")) for e in events]
+        return tuple(f for start, end, where, f in self.told for at, place in places if place and start <= at <= end and _covers(where, place))
+
+    def texts(self) -> None:
+        def cost(x: dict, y: dict) -> float:
+            if self.far(x, y):
+                return 1
+            gap = abs(self.late(x["start"], y["start"]))
+            alike = likened(plain(x["data"]["text"]), plain(y["data"]["text"]))
+            if alike >= 0.75:
+                return 1 - alike + min(0.5, gap / 10000)
+            return 0.6 + gap / 2500 if _covers(x["data"].get("box"), y["data"].get("box") or [0] * 4) else 1
+
+        pairs, gone, added = match(self.a.of("text"), self.b.of("text"), cost)
+        for x in gone:
+            if not self.lost(x):
+                d = x["data"]
+                looks = [f"at {box(d['box'])}"] if "box" in d else []
+                looks += [f"letters {d['height']:.0f} px high"] if "height" in d else []
+                looks += [d["colour"]] if "colour" in d else []
+                looks += [f"entering by {d['enter']}"] if d.get("enter") else []
+                text = f"Text “{d['text']}” is missing: show it {span(x)} {', '.join(looks)}."
+                self.mark(self.judge(("texts", x["id"]), 2 + (x["end"] - x["start"]) / 1000, 1, 3, "text gone", x["start"], text, x["conf"], where=self.where(x)), x)
+        for y in added:
+            if not self.foreign(y):
+                text = f"Text “{y['data']['text']}” ({span(y)}) is not in the original: take it out."
+                here = y | {"start": self.home(y["start"]), "end": self.home(y["end"])}
+                self.mark(self.judge(("texts", f"added {y['id']}"), 2, 1, 3, "text added", y["start"], text, y["conf"], where=self.where(here)), y)
+        for x, y in pairs:
+            self.partner[x["id"]] = y
+            self.text(x, y)
+
+    @staticmethod
+    def where(e: dict, *moments: float) -> tuple:
+        """The frames that show whether something is there: early, in the middle and late, or at the moments given."""
+        d = e["data"]
+        place = d.get("box")
+        if "box_from" in d and "box_to" in d:
+            (x, y, w, h), (p, q, r, s) = d["box_from"], d["box_to"]
+            place = [min(x, p), min(y, q), max(x + w, p + r) - min(x, p), max(y + h, q + s) - min(y, q)]
+        return moments or tuple(e["start"] + share * (e["end"] - e["start"]) for share in (0.15, 0.5, 0.85)), place, d.get("height")
+
+    def text(self, x: dict, y: dict) -> None:
+        d, e, thing = x["data"], y["data"], ("texts", x["id"])
+        at, conf, name = y["start"], min(x["conf"], y["conf"]), f"Text “{e['text']}”"
+        named = f"{name} ({clock(at)})"
+        middle = self.where(x, (x["start"] + x["end"]) / 2)
+        one, two = (plain(v["text"]).replace(" ", "") for v in (d, e))
+        self.judge(thing, one != two, 0.25, 3, "wording", at, f"{named} should read “{d['text']}”.", conf, where=middle)
+        limit = x["err"] + y["err"] + self.frame / 10
+        first, last = self.late(x["start"], y["start"]), self.late(x["end"], y["end"])
+        between = lambda moment, late: self.where(x, moment + late * 0.3, moment + late * 0.7)  # one shows it, the other not yet
+        if min(abs(first), abs(last)) > limit and abs(first - last) <= limit:
+            self.judge(thing, first, limit, 5, "text time", at, f"{name} is {when(first)}: show it {span(x)}, not {span(y)}.", conf, where=between(x["start"], first))
+        else:
+            self.judge(thing, first, limit, 5, "text start", at, f"{name} comes {when(first)}: start it at {clock(x['start'])}, not {clock(at)}.", conf, where=between(x["start"], first))
+            self.judge(thing, last, limit, 5, "text end", y["end"], f"{name} leaves {when(last)}: end it at {clock(x['end'])}, not {clock(y['end'])}.", conf, where=between(x["end"], last))
+        if self.same_shape and "box" in d and "box" in e and one == two:
+            right, down = (drift(d["box"][k], d["box"][k + 2], e["box"][k], e["box"][k + 2]) for k in (0, 1))
+            move = [f"{abs(down):.0f} px {'up' if down > 0 else 'down'}"] if abs(down) > 0.006 * self.short else []
+            move += [f"{abs(right):.0f} px {'left' if right > 0 else 'right'}"] if abs(right) > 0.006 * self.short else []
+            text = f"{named} is in the wrong place: move it {' and '.join(move)}, to {box(d['box'])}."
+            self.mark(self.judge(thing, max(right, down, key=abs), 0.012 * self.short, 6, "text place", at, text, conf, where=middle), x, y)
+            grow = min(d["box"][2] / max(1, e["box"][2]), d.get("height", 1) / max(1, e.get("height", 1)), key=lambda r: abs(r - 1))  # both have to say so
+            text = f"{named} is too {'small' if grow > 1 else 'large'}: scale it x{grow:.2f}, letters {d.get('height', 0):.0f} px high."
+            self.judge(thing, grow - 1, 0.06, 6, "text size", at, text, conf, amount=grow, where=middle)
+        if d.get("colour") and e.get("colour"):  # the newest word of a caption may be told as its colour or as its highlight
+            gap = min(float(np.linalg.norm(lab(p) - lab(q))) for p in (d["colour"], d.get("highlight")) for q in (e["colour"], e.get("highlight")) if p and q)
+            self.judge(thing, gap, 20, 6, "text colour", at, f"{named} is {colour(e['colour'])}: make it {colour(d['colour'])} ({d['colour']}).", conf, where=middle)
+        for side, word, moment, way in (("enter", "comes", x["start"], 1), ("exit", "leaves", x["end"], -1)):
+            if d.get(side) and e.get(side):
+                self.judge(thing, d[side] != e[side], 0.5, 6, f"text {side}", at, f"{named} {word} by {e[side]}: make it {d[side]}.", conf, where=self.where(x, moment + 70 * way, moment + 200 * way))
+
+    def movements(self) -> None:
+        for kinds in (("camera",), ("move",), ("appear", "vanish", "change"), ("flash", "freeze", "speed")):
+            pairs, gone, added = match(self.a.of(*kinds), self.b.of(*kinds), self.apart)
+            for x, y in pairs:
+                self.partner[x["id"]] = y
+                if max(self.a.notice[x["id"]], self.b.notice[y["id"]]) >= CLEAR and not self.lost(x):
+                    self.movement(x, y)
+            for x in gone:
+                if self.a.notice[x["id"]] >= CLEAR and not self.lost(x):
+                    text = f"Missing at {span(x)}: {tell(x)}."
+                    self.mark(self.judge(("movements", x["id"]), self.a.notice[x["id"]] + 1, 1, 5, f"{x['kind']} gone", x["start"], text, x["conf"], where=self.where(x), because=self.causes(x)), x)
+            for y in added:
+                if self.b.notice[y["id"]] >= CLEAR and not self.foreign(y):
+                    here = y | {"start": self.home(y["start"]), "end": self.home(y["end"])}
+                    text = f"Not in the original, at {span(y)}: {tell(y)}."
+                    self.mark(self.judge(("movements", f"added {y['id']}"), self.b.notice[y["id"]] + 1, 1, 5, f"{y['kind']} added", y["start"], text, y["conf"], where=self.where(here), because=self.causes(y)), y)
+
+    def apart(self, x: dict, y: dict) -> float:
+        d, e = x["data"], y["data"]
+        if x["kind"] != y["kind"] or d.get("move") != e.get("move") or self.far(x, y):
+            return 1
+        gap = abs(self.late((x["start"] + x["end"]) / 2, (y["start"] + y["end"]) / 2))
+        one, two = (v.get("box_to") or v.get("box") for v in (d, e))
+        apart = np.abs(middle(one) - middle(two)).max() / self.short if one and two and self.same_shape else 0
+        return gap / max(800, 2 * (x["end"] - x["start"])) + 2 * apart
+
+    def movement(self, x: dict, y: dict) -> None:
+        d, e, thing = x["data"], y["data"], ("movements", x["id"])
+        name, at = f"{tell(y).split(', ')[0]} ({span(y)})", y["start"]
+        more = {"conf": min(x["conf"], y["conf"]), "where": self.where(x), "because": self.causes(x, y)}
+        limit = x["err"] + y["err"] + self.frame
+        long, held = x["end"] - x["start"], y["end"] - y["start"]
+        first, last = self.late(x["start"], y["start"]), self.late(x["end"], y["end"])
+        found = self.judge(thing, held - long, max(limit, 0.15 * long), 5, f"{x['kind']} length", at, f"{name} takes {seconds(held)}: make it {seconds(long)}, {span(x)}.", **more)
+        found = found or self.judge(thing, min(first, last, key=abs), limit, 5, f"{x['kind']} time", at, f"{name} is {when(first)}: start it at {clock(x['start'])}.", **more)
+        if "amount" in d and "amount" in e and d["move"] != "shake":
+            one, two = (abs(v["amount"] - 1) if "zoom" in v["move"] else v["amount"] for v in (d, e))
+            text = f"{name} goes {'too far' if two > one else 'not far enough'}: {tell(x).split(', ')[0]} is right."
+            self.judge(thing, two - one, 0.12 * one + (0.01 if "zoom" in d["move"] else 5), 5, "camera amount", at, text, **more)
+        if "box_from" in d and "box_from" in e and self.same_shape:
+            one, two = (middle(v["box_to"]) - middle(v["box_from"]) for v in (d, e))
+            text = f"{name} takes another way: {box(d['box_from'])} → {box(d['box_to'])} is right."
+            found = self.judge(thing, float(np.linalg.norm(two - one)), 0.05 * self.short + 0.1 * float(np.linalg.norm(one)), 5, "way", at, text, **more) or found
+        if d.get("curve") and e.get("curve"):
+            text = f"{name} moves with {ease(e['ease'])}: make it {ease(d['ease'])} ({d['ease']})."
+            self.judge(thing, d["ease"] != e["ease"] and not set(d["curve"]) & set(e["curve"]), 0.5, 6, f"ease {d['ease']}", at, text, **more)
+        self.mark(found, x, y)
+
+    # Sound
+
+    def words(self) -> tuple[list[tuple], list[tuple]]:
+        """Words that both say, and the stretches that differ, as (words of the original, words of the copy)."""
+        a, b = ([e for e in side.of("word") if not e["data"].get("doubt") and plain(e["data"]["text"])] for side in (self.a, self.b))
+        blocks = SequenceMatcher(None, *([plain(e["data"]["text"]) for e in row] for row in (a, b)), autojunk=False).get_opcodes()
+        pairs = [p for tag, i, k, j, l in blocks if tag == "equal" for p in zip(a[i:k], b[j:l])]
+        return pairs, [(a[i:k], b[j:l]) for tag, i, k, j, l in blocks if tag != "equal"]
+
+    def sound(self) -> None:
+        """Voice, music and effects each keep one clock. If all of them are off by the same time, that is one fault."""
+        words, differ = self.words()
+        for one, two in differ:
+            one, two = [x for x in one if not self.lost(x)], [y for y in two if not self.foreign(y)]
+            should, said = (" ".join(e["data"]["text"] for e in row) for row in (one, two))
+            if not one + two or plain(said).replace(" ", "") == plain(should).replace(" ", ""):
+                continue
+            at = (two or one)[0]["start"]
+            text = f"The voice says “{said}” at {clock(at)}: it should say “{should}”." if one and two else f"“{should}” is not said: it belongs at {clock(at)}." if one else f"“{said}” at {clock(at)} is not said in the original."
+            for e in one or two:
+                self.things["words"].add(e["id"] if one else f"added {e['id']}")
+            self.judge(("words", (one or two)[0]["id"]), 1 + len(one) + len(two), 1, 3, "words", at, text, min(e["conf"] for e in one + two))
+        effects, gone, added = match(self.a.of("effect"), self.b.of("effect"), self.unheard)
+        self.partner |= {x["id"]: y for x, y in effects}
+        groups = {
+            "voice": [(x["start"], y["start"], x["err"] + y["err"]) for x, y in words],
+            "music": self.beats(),
+            "effects": [(self.point(x), self.point(y), x["err"] + y["err"]) for x, y in effects],
+        }
+        off = {name: self.offset(row) for name, row in groups.items() if row}
+        for name in [n for n in off if len(groups[n]) == 1]:  # one sound is a group only together with others
+            off[name] *= any(len(groups[n]) > 1 and ms and abs(ms - off[name]) < 40 for n, ms in off.items())
+        moved = [ms for ms in off.values() if ms]
+        act = lambda ms: f"{seconds(ms)} {'earlier' if ms > 0 else 'later'}"
+        if len(moved) == len(off) > 1 and max(moved) - min(moved) < 40:
+            ms = median(moved)
+            self.judge(("basics", "sound time"), ms, 12, 2, "sound time", 0, f"All sound is {when(ms)} against the picture: move the sound track {act(ms)}.")
+        else:
+            for name, ms in off.items():
+                beat = " The cuts then sit on the beat as in the original." if name == "music" and (self.a.timeline["sync"].get("beats") or {}).get("on_purpose") else ""
+                self.judge(("basics", f"{name} time"), ms, 12, 2, "sound time", 0, f"The {name} {'are' if name == 'effects' else 'is'} {when(ms)}: move all of it {act(ms)}.{beat}")
+        for x, y in words:
+            late = self.late(x["start"], y["start"], 300) - off["voice"]
+            text = f"“{y['data']['text']}” is said {when(late)}: it belongs at {clock(x['start'])}, not {clock(y['start'])}."
+            self.judge(("words", x["id"]), late, x["err"] + y["err"] + 40, 5, "word", y["start"], text)
+        self.effects(effects, gone, added, off.get("effects", 0))
+        self.music()
+
+    @staticmethod
+    def point(e: dict) -> float:
+        """The part of a sound that an editor lines up with the picture."""
+        part = POINT.get(e["data"].get("shape"), "onset")
+        return e["data"].get(part, e["end"] if part == "end" else e["start"])
+
+    def unheard(self, x: dict, y: dict) -> float:
+        d, e = x["data"], y["data"]
+        gap = abs(self.late(self.point(x), self.point(y), 300))
+        return gap / 1000 + 0.4 * (d.get("shape") != e.get("shape")) + min(0.3, abs(d.get("level", 0) - e.get("level", 0)) / 60)
+
+    def offset(self, row: list[tuple]) -> float:
+        """How late a whole group of sounds is, or 0. It follows the picture or its own clock, whichever explains it better."""
+        found = []
+        for ride in (lambda x: 0, lambda x: self.shift.get(self.a.shot_at(x), 0)):
+            late = [y - x - ride(x) for x, y, _ in row]
+            ms, limit = median(late), max(median(err for *_, err in row), 12)
+            found.append((-np.mean([abs(g - ms) <= limit for g in late]), abs(ms), ms if abs(ms) > limit else 0.0))
+        share, _, ms = min(found)
+        return ms if share <= -0.7 else 0.0
+
+    def effects(self, pairs: list[tuple], gone: list, added: list, off: float) -> None:
+        for x in gone:
+            if not self.lost(x):
+                self.judge(("sound effects", x["id"]), 3, 1, 3, "effect gone", x["start"], f"Sound missing at {clock(self.point(x))}: {tell(x)}, {self.beside(x)}.", x["conf"])
+        for y in added:
+            if not self.foreign(y):
+                self.judge(("sound effects", f"added {y['id']}"), 2, 1, 3, "effect added", y["start"], f"Sound at {clock(self.point(y))} is not in the original: {tell(y)}.", y["conf"])
+        for x, y in pairs:
+            link = self.a.links.get(x["id"], {"picture": ""})
+            own, seen = self.a.by_id.get(link["picture"]), self.partner.get(link["picture"])
+            ride = (seen["start"] - own["start"], seen["end"] - own["end"]) if own and seen else ()
+            late = self.late(self.point(x), self.point(y), 300, ride) - off
+            shape = "sound" if y["data"].get("shape") == "other" else y["data"].get("shape")
+            text = f"The {shape} at {clock(self.point(y))} is {when(late)}: move it to {clock(self.point(x))}, {self.beside(x)}."
+            self.judge(("sound effects", x["id"]), late, max(x["err"] + y["err"], self.frame / 2) + 5, 4, "effect time", y["start"], text, min(x["conf"], y["conf"]))
+
+    def beside(self, x: dict) -> str:
+        """Where the original has this sound, against its picture."""
+        link = self.a.links.get(x["id"])
+        if not link:
+            return "with nothing on screen"
+        picture = self.a.by_id[link["picture"]]
+        what = {"cut": "the cut", "transition": f"the middle of the {tell(picture)}", "stop": "the thing stops", "peak": "the thing is fastest"}.get(link["moment"], f"the {picture['kind']}")
+        return f"{abs(link['offset']):.0f} ms {'after' if link['offset'] > 0 else 'before'} {what}" if abs(link["offset"]) >= 10 else f"exactly on {what}"
+
+    def beats(self) -> list[tuple]:
+        """Each beat of the original with the nearest one of the copy, where the tempo is the same."""
+        a, b = self.a.of("beat"), self.b.of("beat")
+        one, two = (next((e["data"].get("tempo") for e in side.of("music")), None) for side in (self.a, self.b))
+        if min(len(a), len(b)) < 4 or not one or not two or abs(one / two - 1) > 0.02:
+            return []
+        times, row = np.array([e["start"] for e in b]), []
+        for x in a:
+            goals = {x["start"], x["start"] + self.shift.get(self.a.shot_at(x["start"]), 0)}
+            near = min((float(times[np.abs(times - goal).argmin()]) for goal in goals), key=lambda t: abs(self.late(x["start"], t, 0)))
+            row.append((x["start"], near, x["err"] + b[0]["err"]))
+        return row
+
+    def music(self) -> None:
+        one, two = self.a.of("music"), self.b.of("music")
+        for x in one[len(two) :]:
+            self.judge(("music", x["id"]), 8, 1, 3, "music", x["start"], f"Music is missing {span(x)}: {tell(x)}.", x["conf"])
+        for y in two[len(one) :]:
+            self.judge(("music", f"added {y['id']}"), 8, 1, 3, "music", y["start"], f"Music at {span(y)} is not in the original.", y["conf"])
+        for x, y in zip(one, two):
+            d, e, thing = x["data"], y["data"], ("music", x["id"])
+            if d.get("tempo") and e.get("tempo"):
+                rate = min((d["tempo"] / e["tempo"] * k for k in (1, 2, 0.5)), key=lambda r: abs(r - 1))
+                self.judge(thing, rate - 1, 0.012, 3, "tempo", y["start"], f"The music runs at {e['tempo']:g} BPM: it should be {d['tempo']:g} (x{rate:.3f}).")
+            keys = [{v["key"], v.get("or_key", v["key"])} for v in (d, e) if v.get("key")]
+            if len(keys) == 2:
+                self.judge(thing, not keys[0] & keys[1], 0.5, 6, "key", y["start"], f"The music is in {e['key']}, the original in {d['key']}: is it the same piece?")
+        apart = lambda p, q: abs(self.late((p["start"] + p["end"]) / 2, (q["start"] + q["end"]) / 2, 300)) / 1500
+        for x in match(self.a.of("duck"), self.b.of("duck"), apart)[1]:
+            if not self.lost(x) and x["data"].get("depth", 0) >= 8:
+                self.judge(("music", x["id"]), 2, 1, 6, "duck", x["start"], f"The music does not make room for the voice at {span(x)}: pull it down {x['data']['depth']:.0f} dB.", x["conf"])
+        one, two = (next((e["data"]["lufs"] for e in side.of("loudness") if "lufs" in e["data"]), None) for side in (self.a, self.b))
+        if one is not None and two is not None:
+            text = f"The whole sound is {abs(two - one):.1f} dB too {'loud' if two > one else 'quiet'}: {two:.1f} LUFS, should be {one:.1f}."
+            self.judge(("basics", "loudness"), two - one, 1.5, 8, "loudness", 0, text)
+
+    # Proof
+
+    def prove(self) -> None:
+        """Acquit what the frames do not confirm: at the moment and place in question both videos look the same."""
+        asked = [f for f in self.faults if f.where]
+        if not asked:
+            return
+        try:
+            films = self.a.pack.media, self.b.pack.media
+        except SystemExit:
+            self.blind.append("doubtful places on the frames, because a video is gone")
+            return
+        cuts = []
+        for side, film in zip((self.a, self.b), films):
+            wanted = defaultdict(list)
+            for n, f in enumerate(asked):
+                for m, ms in enumerate(f.where[0]):
+                    if side is self.b:
+                        ms += self.shift.get(self.a.shot_at(ms), 0)
+                    wanted[int(np.abs(film.times * side.time - ms).argmin())].append((n, m))
+            found, picks = {}, sorted(wanted)
+            jumps = [k for k in range(1, len(picks)) if film.times[picks[k]] - film.times[picks[k - 1]] > 3000]
+            for first, stop in pairwise([0, *jumps, len(picks)]):  # reading on is cheaper than jumping only for a few seconds
+                for frame in film.frames(film.times[picks[first]] - 1, film.times[picks[stop - 1]] + 1, pick=set(picks[first:stop])):
+                    found |= {(n, m): self.crop(side, frame.image, *asked[n].where[1:]) for n, m in wanted[frame.index]}
+            cuts.append(found)
+        same = {n for n in range(len(asked)) if all(looks_same(cuts[0].get((n, m)), cuts[1].get((n, m))) for m in range(len(asked[n].where[0])))}
+        gone = {id(asked[n]) for n in same}
+        self.faults = [f for f in self.faults if id(f) not in gone]
+
+    def crop(self, side: Side, image: np.ndarray, place: list[float] | None, tall: float | None) -> np.ndarray:
+        """That part of a frame, as large in both videos: letters two blocks high, other things fifteen blocks long."""
+        h, w = image.shape[:2]
+        fx, fy = w / self.a.source["width"], h / self.a.source["height"]
+        x, y, wide, high = place or (0, 0, self.a.source["width"], self.a.source["height"])
+        part = image[max(0, round(y * fy)) : max(1, round((y + high) * fy)), max(0, round(x * fx)) : max(1, round((x + wide) * fx))]
+        scale = 2 * BLOCK / (tall or max(wide, high) / 7.5)
+        size = [max(BLOCK, round(length * scale / f)) for length, f in ((part.shape[1], fx), (part.shape[0], fy))]
+        return cv2.resize(part, size, interpolation=cv2.INTER_AREA) if part.size else np.zeros((BLOCK, BLOCK, 3), np.uint8)
+
+    # Telling it
+
+    def run(self) -> str:
+        self.basics()
+        self.shots()
+        both = self.a.has & self.b.has
+        if "text" in both:
+            self.texts()
+        if "motion" in both:
+            self.movements()
+        if self.a.source["sound"] and self.b.source["sound"]:
+            self.sound()
+        self.prove()
+        left = {id(f) for f in self.faults}
+        self.faults = [f for f in self.faults if not any(id(c) in left for c in f.because)]
+        return self.report()
+
+    @cached_property
+    def blind(self) -> list[str]:
+        """What was not measured in one of the two."""
+        found = [STAGES[s] for s in STAGES if s not in self.a.has & self.b.has and (self.a.source["sound"] or s not in ("speech", "music", "sound"))]
+        return found + ([] if self.pictures else ["the pictures themselves"])
+
+    def grouped(self) -> list[Fault]:
+        """The same fault on three things or more is told once."""
+        rows, groups = [], defaultdict(list)
+        for f in sorted((f for f in self.faults if f.sure), key=lambda f: f.at):
+            groups[f.kind].append(f)
+        for kind, group in groups.items():
+            while group:
+                usual = median_low(f.amount for f in group)
+                alike = [f for f in group if abs(f.amount - usual) <= 0.35 * abs(usual)]
+                group = [f for f in group if f not in alike]
+                if len(alike) < 3 or kind in ("gone", "added", "moved", "length", "cut", "words", "text gone", "text added", "wording"):
+                    rows += alike
+                    continue
+                one = next(f for f in alike if f.amount == usual)
+                others = [clock(f.at) for f in alike if f is not one]
+                times = ", ".join(others[:8]) + (" and on" if len(others) > 8 else "")
+                rows.append(replace(one, size=sum(f.size for f in alike), text=f"{one.text} The same for {len(others)} more, at {times}."))
+        return sorted(rows, key=lambda f: (f.rank, -f.size))
+
+    def report(self) -> str:
+        a, b = self.a, self.b
+        replaced = len(self.other) >= max(2, 0.7 * len(self.pairs))
+        for i in () if replaced else self.other:
+            one, two = a.shots[i], b.shots[self.pairs[i]]
+            text = f"{two['id']} ({span(two)}) shows another picture than {one['id']} of the original. Look at stills/{two['id']}.webp and the original's stills/{one['id']}.webp."
+            self.judge(("shots", two["id"]), 3, 1, 1, "picture", two["start"], text)
+        rows = self.grouped()
+        wrong = {f.thing for f in self.faults}
+        fit = {kind: (sum((kind, n) not in wrong for n in names), len(names)) for kind, names in self.things.items()}
+        good, all_ = map(sum, zip(*fit.values()))
+        name = f"{b.source['file']} against {a.source['file']}"
+        if rows:
+            lines = [f"{name}: {len(rows)} to fix, {good} of {all_} things fit."]
+            if any(abs(s) > self.near for s in self.shift.values()):
+                lines.append("Times to change to are the original's: they hold once the lines above them are done.")
+            lines += [f"{n}. {f.text}" for n, f in enumerate(rows[:MOST], 1)]
+            lines += [f"And {len(rows) - MOST} smaller ones. Fix these first, then compare again."] if len(rows) > MOST else []
+        else:
+            lines = [f"{name}: {'the same as far as it was measured' if self.blind else 'same'}. All {good} things fit within the measuring error."]
+        if replaced:
+            lines.append(f"{len(self.other)} of {len(self.pairs)} shots show other pictures. Right if you replaced the footage.")
+        if unsure := [f.text for f in self.faults if not f.sure]:
+            lines.append(f"Too poorly measured to be sure, look yourself: {' '.join(unsure[:4])}" + (f" And {len(unsure) - 4} more." if len(unsure) > 4 else ""))
+        lines.append(f"Fit: {', '.join(f'{n} of {of} {kind}' for kind, (n, of) in fit.items())}. Not compared: {', '.join([*self.blind, 'fonts', 'fine detail', 'how loud each effect is and what it is like'])}.")
+        return "\n".join(lines)
+
+
+def compare(one: Pack, two: Pack) -> str:
+    if one.timeline["source"].get("tool") != two.timeline["source"].get("tool"):
+        raise SystemExit("The two packs were made by different versions of pavfmt. Make both again with --again.")
+    check = Check(Side(one), Side(two))
+    return check.run() if check.is_copy else beside(check)
+
+
+def beside(check: Check) -> str:
+    """Two edits that share no pictures: only what differs by more than the scatter inside each of them."""
+    a, b = check.a, check.b
+    brief = [Brief(side.timeline, [], 1, 0, side.length) for side in (a, b)]
+    differs, alike, close = [], [], []
+
+    def row(name: str, values: list, tell, real: bool | None) -> None:
+        """`real` is None when the two are too near each other, or too few, to say."""
+        told = ["none" if v is None else tell(v) for v in values]
+        if told[0] == told[1]:
+            real = False
+        {True: differs, False: alike, None: close}[real].append((name, *told))
+
+    def number(name: str, values: list, tell, least: float) -> None:
+        if values != [None, None]:
+            row(name, values, tell, None in values or bool(abs(values[0] - values[1]) > least))
+
+    def counted(name: str, *kinds: str, keep=lambda e: True) -> None:
+        """How often a minute. A difference is real when chance gives one as large less than once in a hundred."""
+        n = [sum(map(keep, side.of(*kinds))) for side in (a, b)]
+        if any(n):
+            rate = [60000 * k / side.length for k, side in zip(n, (a, b))]
+            real = chance(*n, a.length / (a.length + b.length)) < 0.01
+            row(f"{name} a minute", rate, lambda v: f"{v:.0f}", True if real else False if abs(rate[0] - rate[1]) < 0.15 * max(rate) else None)
+
+    first = lambda side, *kinds, keep=lambda e: True: next((e["start"] for e in side.of(*kinds) if keep(e)), None)
+    number("length", [a.length, b.length], seconds, 500)
+    row("picture", [s.source for s in (a, b)], lambda s: f"{s['width']}x{s['height']}, {s['fps']:g} fps", True)
+    for name, kinds in (("first cut", ("cut", "transition")), ("first text", ("text",)), ("first word", ("word",)), ("first sound effect", ("effect",))):
+        number(name, [first(side, *kinds) for side in (a, b)], clock, 300)
+    number("first face", [first(side, "shot", keep=lambda e: e["data"].get("faces")) for side in (a, b)], clock, 300)
+    lengths = [[side.lasts(k) for k in range(len(side.shots))] for side in (a, b)]
+    middles = [median(x) for x in lengths]
+    luck = shuffled(*lengths) if min(map(len, lengths)) >= 5 else 1
+    row("median shot", middles, seconds, True if luck < 0.01 else False if abs(middles[0] - middles[1]) < 0.15 * max(middles) else None)
+    counted("joins that are not hard cuts", "transition")
+    counted("zooms", "camera", keep=lambda e: "zoom" in e["data"]["move"])
+    counted("texts", "text", keep=lambda e: e["data"].get("role") != "scene")
+    counted("words", "word")
+    counted("sound effects", "effect")
+    for role in ("caption", "title"):
+        looks = [x.styles.get(role) for x in brief]
+        if any(looks):
+            place = lambda v: f"{many(round(v['words']), 'word')} at a time, {v.get('colour', '')}" + (f", letters {v['tall']:.1%} of the height, at {v['at']:.0%} of it" if "at" in v else "")
+            for v, side in zip(looks, (a, b)):
+                if v and "middle" in v and "height" in v:
+                    v |= {"at": v["middle"] / side.source["height"], "tall": v["height"] / side.source["height"]}
+            row(f"{role}s", looks, place, True)
+    number("voices", [len(x.speakers) or None for x in brief], str, 0)
+    music = [next(iter(side.of("music")), {"data": {}})["data"] for side in (a, b)]
+    number("music, beats a minute", [d.get("tempo") for d in music], lambda v: f"{v:g}", 2)
+    beats = [(side.timeline.get("sync") or {}).get("beats") for side in (a, b)]
+    if any(beats):
+        row("cuts on the beat", beats, lambda v: f"{v['on_beat']} of {v['cuts']}" + ("" if v["on_purpose"] else ", may be luck"), None if all(beats) and beats[0]["on_purpose"] == beats[1]["on_purpose"] else True)
+    loud = [next((e["data"].get("lufs") for e in side.of("loudness")), None) for side in (a, b)]
+    number("loudness", loud, lambda v: f"{v:.0f} LUFS", 2)
+    lines = [f"Not a copy: {check.known} of {many(len(b.shots), 'shot')} of {b.source['file']} are in {a.source['file']}. How the two edits differ:"]
+    lines += [f"| | {a.source['file']} | {b.source['file']} |", "|---|---|---|", *(f"| {' | '.join(r)} |" for r in differs)]
+    lines += [f"About the same: {', '.join(f'{n} ({x})' if x == y else f'{n} ({x}, {y})' for n, x, y in alike)}."] if alike else []
+    lines += [f"Too few or too near to tell: {', '.join(f'{n} ({x}, {y})' for n, x, y in close)}."] if close else []
+    return "\n".join(lines)
+
+
+def chance(one: int, two: int, share: float) -> float:
+    """How likely two counts lie at least this far from what the lengths of the two videos alone would give."""
+    n = one + two
+    far = max(0, abs(one - n * share) - 0.5) / (n * share * (1 - share)) ** 0.5
+    return erfc(far / 2**0.5)
+
+
+def shuffled(one: list[float], two: list[float]) -> float:
+    """How often dealing all values anew to the two sides moves their middles as far apart."""
+    rng, both, n = np.random.default_rng(0), np.log(np.maximum(one + two, 1)), len(one)
+    apart = lambda x: abs(np.median(x[:n]) - np.median(x[n:]))
+    return float(np.mean([apart(rng.permutation(both)) >= apart(both) - 1e-9 for _ in range(2000)]))

@@ -1,0 +1,162 @@
+"""Faults of one finished video: things an editor rarely means. Some are meant after all, so each line says what to look at."""
+
+from __future__ import annotations
+
+import re
+from itertools import groupby
+
+import numpy as np
+
+from .brief import SHORT, UNSURE, clock, many, shots_of, span
+from .pack import Pack
+
+MOST = 12  # lines
+HOP = 10  # ms, one step of the sound's level
+READ = 5  # words a second that most people can read
+
+
+class Check:
+    def __init__(self, pack: Pack):
+        self.pack, self.timeline, self.source = pack, pack.timeline, pack.timeline["source"]
+        self.events, self.shots = pack.timeline["events"], shots_of(pack.timeline)
+        self.tick, self.length = 1000 / self.source["fps"], self.source["duration"]
+        self.found: list[tuple[float, str]] = []
+
+    def of(self, *kinds: str) -> list[dict]:
+        return [e for e in self.events if e["kind"] in kinds]
+
+    def tell(self, at: float, text: str) -> None:
+        self.found.append((at, text))
+
+    def near(self, ms: float, reach: float, *kinds: str) -> bool:
+        return any(min(abs(ms - e["start"]), abs(ms - e["end"])) <= reach for e in self.of(*kinds))
+
+    # Picture
+
+    def strays(self) -> None:
+        """A frame or two of something else: left over from a cut, or slipped in."""
+        for before, s, after in zip([None, *self.shots], self.shots, [*self.shots[1:], None]):
+            frames = round((s["end"] - s["start"]) / self.tick)
+            if frames > 2:
+                continue
+            same = before and after and before["data"].get("setup") == after["data"].get("setup") is not None
+            where = f"in the middle of {before['id']}" if same else f"between {before['id']} and {after['id']}" if before and after else "at the start" if after else "at the end"
+            self.tell(s["start"], f"{s['id']} is only {many(frames, 'frame')} long, {where}: a leftover? Look at it, and take it out if it is.")
+        for s in self.shots:
+            if s["data"].get("brightness", 100) < 2 and "text" not in s["data"] and s["end"] - s["start"] < 1500 and not self.near(s["start"], self.tick, "transition"):
+                self.tell(s["start"], f"Black for {(s['end'] - s['start']) / 1000:.2f} s ({s['id']}). Is that meant?")
+
+    def stutter(self) -> bool:
+        """Frames shown twice while the picture moves. Reads every frame, so only in videos up to a few minutes."""
+        if self.length > SHORT:
+            return False
+        times, change, last = [], [], None
+        for f in self.pack.media.frames(width=160, fmt="gray"):
+            image = f.image.astype(np.int16)
+            times.append(f.ms)
+            change.append(0.0 if last is None else float(np.abs(image - last).mean()))
+            last = image
+        times, change, spots = np.array(times), np.array(change), []
+        for s in self.shots:
+            inside = np.flatnonzero((times > s["start"] + 1) & (times < s["end"] - 1))  # its first frame changes by the cut
+            for count in (1, 2, 3):
+                for i in inside[4 : -count - 3]:
+                    moving = min(change[i - 4 : i].min(), change[i + count : i + count + 4].min())
+                    if moving > 1 and change[i : i + count].max() < 0.2 * moving:
+                        spots.append((times[i], count))
+        if len(spots) > 3:
+            self.tell(min(spots)[0], f"The picture stops and goes on {len(spots)} times while it moves: {', '.join(clock(t) for t, _ in sorted(spots)[:8])}. Were frames dropped, or was the frame rate changed?")
+        else:
+            for t, n in spots:
+                self.tell(t, f"The picture stops for {many(n, 'frame')} while it moves: a dropped frame?")
+        return True
+
+    # Text
+
+    def texts(self) -> None:
+        w, h = self.source["width"], self.source["height"]
+        for e in self.of("text"):
+            d, long = e["data"], (e["end"] - e["start"]) / 1000
+            crowd = sum(o["start"] < e["end"] and o["end"] > e["start"] for o in self.of("text"))
+            if e["conf"] < UNSURE or d.get("role") not in ("title", "caption") or "box" not in d or crowd > 5:  # a page or a program is not there to be read
+                continue
+            x, y, wide, high = d["box"]
+            sides = [side for side, off in (("left", x < 0.004 * w), ("right", x + wide > 0.996 * w), ("top", y < 0.002 * h), ("bottom", y + high > 0.998 * h)) if off]
+            if sides and d.get("enter") != "slide":
+                self.tell(e["start"], f"Text “{d['text']}” ({span(e)}) touches the {' and '.join(sides)} edge: is part of it cut off?")
+            words = len(re.findall(r"\w+", d["text"]))
+            if d["role"] == "title" and 2 < words < 13 and long < words / READ / 2:
+                self.tell(e["start"], f"Text “{d['text']}” stays {long:.2f} s: too short to read, {many(words, 'word')} need about {max(0.5, words / READ):.1f} s.")
+        gap = ((self.timeline.get("sync") or {}).get("captions") or {}).get("median_offset", 0)
+        if abs(gap) > 250:
+            self.tell(0, f"The captions come {abs(gap)} ms {'before' if gap > 0 else 'after'} the voice: move all of them.")
+
+    # Sound
+
+    def sound(self) -> None:
+        both = self.pack.media.audio(48000, 2)
+        block = 48 * HOP
+        n = len(both) // block
+        if n < 100:
+            return
+        power = (both[: n * block].reshape(n, block, 2) ** 2).mean(1)
+        level = 10 * np.log10(power.mean(1) + 1e-12)
+        sides = 10 * np.log10(power.mean(0) + 1e-12)
+        if sides.max() < -70:
+            return self.tell(0, "The sound track is silent.")
+        if abs(sides[0] - sides[1]) > 20:
+            self.tell(0, f"All sound is on the {'left' if sides[0] > sides[1] else 'right'} only.")
+        self.gaps(level)
+        self.jumps(level)
+        for e in self.of("loudness"):
+            if e["data"].get("peak", -9) > 0.5:
+                self.tell(0, f"The sound clips: its peak is {e['data']['peak']:+.1f} dBTP. Turn it down until the peak is under -1.")
+        words = [w for w in self.of("word") if not w["data"].get("doubt")]
+        if words and words[-1]["end"] > self.length - 40 and level[-3:].max() > level.max() - 30:
+            self.tell(words[-1]["start"], f"The last word, “{words[-1]['data']['text']}”, runs into the end: is it cut off?")
+
+    def gaps(self, level: np.ndarray) -> None:
+        """No signal at all for a moment, with sound right before and after. A stop that leads into something is meant."""
+        dead = level < -85
+        for off, run in groupby(range(len(level)), key=lambda k: dead[k]):
+            run = list(run)
+            start, end = run[0] * HOP, (run[-1] + 1) * HOP
+            if not off or not 20 <= end - start <= 1000 or start < 50 or end > len(level) * HOP - 50:
+                continue
+            if min(level[run[0] - 2 : run[0]].max(), level[run[-1] + 1 : run[-1] + 3].max()) < -50:  # it had faded already
+                continue
+            if end - start >= 150 and self.near(end, 60, "effect", "section", "cut", "beat"):
+                continue
+            self.tell(start, f"The sound is gone from {clock(start)} to {clock(end)}, with sound before and after. Fill the hole or fade around it.")
+
+    def jumps(self, level: np.ndarray) -> None:
+        """The background gets louder or quieter at once, exactly at a cut: two recordings that were not blended."""
+        wide = 30
+        floor = lambda k: abs(np.percentile(level[k : k + wide], 20) - np.percentile(level[k - wide : k], 20))
+        usual = np.percentile([floor(k) for k in range(wide, len(level) - wide, 7)], 95)
+        for e in self.of("cut"):
+            k = round(e["start"] / HOP)
+            if not wide <= k <= len(level) - wide or self.near(e["start"], 100, "section", "music", "effect", "duck"):
+                continue
+            j = max(range(max(wide, k - 3), min(len(level) - wide, k + 3) + 1), key=lambda j: abs(level[j : j + 2].mean() - level[j - 2 : j].mean()))
+            jump, step = floor(j), abs(level[j : j + 2].mean() - level[j - 2 : j].mean())
+            if jump > max(12, usual) and step > 10 and not self.near(e["start"], 60, "word"):
+                self.tell(e["start"], f"The background sound jumps by {jump:.0f} dB at the cut at {clock(e['start'])}. Blend the two over 2 or 3 frames.")
+
+    def run(self) -> str:
+        self.strays()
+        self.texts()
+        done, blind = ["stray and black frames", "texts at the edge or too short"], []
+        try:
+            self.pack.media
+            (done if self.stutter() else blind).append("doubled frames")
+            if self.source["sound"]:
+                self.sound()
+                done.append("holes, jumps, clipping and sides of the sound")
+        except SystemExit:
+            blind += ["doubled frames", "the sound, because the video is gone"]
+        name, rows = self.source["file"], sorted(self.found)
+        lines = [f"{name}: {many(len(rows), 'thing')} to look at. Any of them may be meant." if rows else f"{name}: nothing looks wrong."]
+        lines += [f"{n}. {clock(at)} {text}" for n, (at, text) in enumerate(rows[:MOST], 1)]
+        lines += [f"And {len(rows) - MOST} more."] if len(rows) > MOST else []
+        return "\n".join([*lines, f"Checked: {', '.join(done)}." + (f" Not checked: {', '.join(blind)}." if blind else "")])
