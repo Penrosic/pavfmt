@@ -6,6 +6,7 @@ import shutil
 import tempfile
 from collections import defaultdict
 from collections.abc import Iterable, Iterator
+from concurrent.futures import ThreadPoolExecutor
 from itertools import chain, count, takewhile
 from pathlib import Path
 from typing import NamedTuple
@@ -456,6 +457,15 @@ def _luma(frame, size: tuple[int, int]) -> np.ndarray:
     luma = np.frombuffer(plane, np.uint8).reshape(-1, plane.line_size)[: frame.height, : frame.width]
     luma = cv2.resize(luma, size, interpolation=cv2.INTER_AREA) if size != (frame.width, frame.height) else luma.copy()
     return luma if frame.color_range == 2 or frame.format.name.startswith("yuvj") else cv2.LUT(luma, STUDIO)
+
+
+def early(frames: Iterator[Frame]) -> Iterator[Frame]:
+    """The same frames, each decoded while the one before is worked on."""
+    with ThreadPoolExecutor(1) as aside:
+        coming = aside.submit(next, frames, None)
+        while frame := coming.result():
+            coming = aside.submit(next, frames, None)
+            yield frame
 
 
 def _to_sdr(image: np.ndarray, curve: int) -> np.ndarray:

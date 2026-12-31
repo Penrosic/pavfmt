@@ -8,7 +8,7 @@ import numpy as np
 import pytest
 from av.video.reformatter import ColorTrc
 
-from pavfmt.media import Media, _to_sdr, _turn
+from pavfmt.media import Media, _to_sdr, _turn, early
 from pavfmt.scan import Scan
 
 
@@ -56,6 +56,23 @@ def test_groups_without_a_wanted_frame_are_not_decoded(tmp_path):
     assert (first.index, last.index) == (1, 50) and (first.image[None] == whole[1]).all() and (last.image[None] == whole[50]).all()
     assert last.image[8].shape[1] == 8 and len(decoded) < 30
     assert [f.index for f in media.frames(start=100, end=1000, pick={1, 5, 24, 25})] == [5, 24]
+
+
+def test_frames_made_early_come_in_order_and_fail_where_they_would(tmp_path):
+    media, made = film(tmp_path / "a.mkv", [40 * i for i in range(9)]), []
+
+    def noted():
+        for f in media.frames():
+            made.append(f.index)
+            yield f
+        raise OSError("gone")
+
+    seen = []
+    with pytest.raises(OSError, match="gone"):
+        for f in early(noted()):
+            seen.append(f.index)
+            assert len(made) <= len(seen) + 1
+    assert seen == list(range(9))
 
 
 def test_whole_millisecond_times_do_not_bend_the_frame_rate(tmp_path):

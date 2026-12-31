@@ -20,6 +20,7 @@ import yaml
 
 from . import models
 from .core import Event, Job
+from .media import early
 from .scan import warp
 
 DETECT = "PaddlePaddle/PP-OCRv6_tiny_det_onnx", "2ba1506c0380b8f0b03dd142459aac66d4421f6c"
@@ -260,7 +261,7 @@ def look(job: Job, reader: Reader, moments: list[int], places: np.ndarray) -> di
     read: dict[int, deque[Line]] = {}
     asked, whole = -1, -(10**9)
     picture = inside_bars(job, 0, media.duration_ms)
-    for frame in media.frames(pick=set(moments)):
+    for frame in early(media.frames(pick=set(moments))):
         bgr = frame.image[..., ::-1]
         areas = _areas(places[asked + 1 : frame.index + 1].any(0), known, bgr.shape)
         areas += [_whole_lines(k.box, [k], bgr.shape) for k in known if _ran_on(k, bgr) and not any(_touch(k.box, a) for a in areas)]
