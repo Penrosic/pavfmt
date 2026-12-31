@@ -602,6 +602,18 @@ def test_a_number_that_is_said_is_told_apart_from_its_time():
     assert brief.timed([(5400, "Eyes"), (5880, "13,"), (6810, "and"), (6970, "$5")]) == "5.40 Eyes (5.88) 13, 6.81 and (6.97) $5"
 
 
+def test_how_a_number_was_said_is_told_unless_there_is_only_one_way():
+    b = brief.Brief(timeline(SHOTS), [], 3, 0, 3000)
+    marked = lambda text, said: b.marked({"data": {"text": text, "said": said}}, False)
+    assert marked("91%", "ninety one percent") == "91% (said “ninety one percent”)" and marked("$5", "five dollars") == "$5 (said “five dollars”)"
+    assert marked("13,", "thirteen") == "13,"
+
+
+def test_a_sound_that_is_used_again_is_told_as_one():
+    pops = [event("effect", t, t + 50, "sound", id=f"e{t}", shape=shape, same=same) for t, shape, same in ((100, "pop", 1), (900, "pop", 1), (1500, "click", 2), (1700, "click", 2), (2200, "pop", 1))]
+    assert "- The same sound each time: pop 0.10, 0.90, 2.20.\n" in brief.render(timeline([*SHOTS, *pops]), [])
+
+
 def test_a_long_text_is_read_once():
     line = "the old map of 1903 called him a farmer of the valley"
     texts = [event("text", t, t + 400, "text", id=f"text{t}", text=line if t else line.replace("him", "hirn"), role="title") for t in (0, 1200)]

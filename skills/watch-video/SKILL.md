@@ -22,9 +22,11 @@ Then open every file in `PACK/sheets/`, all in one step, also when the brief see
 
 **Now answer.** The brief has every word, time, count, cut, beat and sound. The sheets show who and what. What the brief says without a `?` was measured on every frame: do not check it again, except the spelling of small print.
 
-## 2. Look closer only for what is still open
+## 2. Look closer once, only for what is still open
 
-Go on only if a part of the answer is still missing or marked `?`: print too small to read on a sheet, a detail between two cells, how one join or fast move goes frame by frame. Ask for all of it in one step, with every time in one command:
+First name for yourself what is still open: print too small to read on a sheet, a detail between two cells, how one join or fast move goes frame by frame, what carries a `?`. If nothing is, you are done. In tests, looking again at the rest never changed a right answer and cost twice as much as brief and sheets together.
+
+Then ask for all of it in one command, as small as it can be, open those pictures in one step, and answer. A crop costs about 300 tokens, a full frame or a stretch about 3,000. A second round is only for what the first one left unreadable.
 
     pavfmt at PACK 6.75 14-16 "some words"           all that was measured at a time, in a stretch, and wherever words are said or shown
     pavfmt look PACK 6.75 14.2 "some words"          those frames, full size, and the one while the words are said or shown
@@ -34,7 +36,7 @@ Go on only if a part of the answer is still missing or marked `?`: print too sma
     pavfmt look PACK 6.70,6.77 --diff                two frames and what changed between them
     pavfmt listen PACK 6-9                           the sound as a picture, as text and as a .wav
 
-For a few seconds `at` costs almost nothing, and it gives the boxes for `--box`. `look` and `listen` write a picture and print where it is. Open it: you have seen nothing until you do. Times are seconds, boxes are x,y,width,height in pixels of the video.
+For a few seconds `at` costs almost nothing, and it gives the boxes for `--box`. `look` and `listen` write a picture and print where it is and what it costs. You have seen nothing until you open it. Times are seconds, boxes are x,y,width,height in pixels of the video.
 
 The brief names the pictures, so do not list the folder. `PACK/stills/` has one full-size frame per shot, in videos of up to 60 shots. `PACK/sound/` draws the whole sound of a video of up to a minute: open it only for what a sound is like, its times are in the brief. `timeline.json` is for programs: `at` says the same in words.
 

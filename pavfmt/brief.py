@@ -939,7 +939,7 @@ class Brief:
     def marked(self, word: dict, sung: bool) -> str:
         d = word["data"]
         text = f"*{d['text']}*" if d.get("stressed") else d["text"]
-        text += f" (said “{d['said']}”)" if d.get("said") and not re.fullmatch(r"\d{1,2}\W?", d["text"]) else ""
+        text += f" (said “{d['said']}”)" if d.get("said") and not re.fullmatch(r"\d{1,2}[.,;:!?]?", d["text"]) else ""
         return text + ("?" if d.get("doubt") else "") + (" (sung)" if d.get("sung") and not sung else "")
 
     def words(self, start: float, end: float) -> list[dict]:
@@ -1090,6 +1090,11 @@ class Brief:
             when = "right when" if abs(gap) < 17 else f"{abs(gap)} ms {'after' if gap > 0 else 'before'}"
             what = {"cut": "a cut", "appear": "something appears", "stop": "something stops", "change": "something changes", "zoom": "a zoom starts"}
             lines.append(f"Habit: {h['times']} of {many(h['of'], h['shape'])} come {when} {what.get(h['moment'], 'a ' + h['moment'])}.")
+        again = defaultdict(list)
+        for e in self.of("effect"):
+            again[e["data"].get("same")].append(e)
+        told = [f"{group[0]['data'].get('shape', 'sound')} {', '.join(clock(e['start']) for e in group[:20])}" for same, group in again.items() if same and len(group) > 2]
+        lines += [f"The same sound each time: {'; '.join(told)}."] if told else []
         lines += [f"Ends: {tell(e)}." for e in self.of("ending")]
         alone = [self.by_id[i] for i in self.sync.get("unpaired_sounds", []) if i in self.by_id and self.start <= self.by_id[i]["start"] < self.end]
         if alone and not self.overview:
