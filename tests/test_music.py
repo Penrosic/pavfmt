@@ -151,6 +151,15 @@ def test_a_second_song_is_heard_alone(monkeypatch):
     assert parts[1]["beats"][0][2] > parts[0]["beats"][-1][2] - 1
 
 
+def test_a_song_that_comes_back_is_known_again():
+    rng, beat = np.random.default_rng(4), 50  # rows of 10 ms
+    one, other = (np.repeat(10 ** rng.uniform(-6, -2, (32, 40)), beat // 2, 0) for _ in range(2))  # 16 beats each
+    power = np.concatenate([one, other, one[4 * beat :]]) * 10 ** rng.normal(0, 0.1, (44 * beat, 40))
+    beats = [np.arange(a, b) * beat / 100 for a, b in ((0, 16), (16, 32), (32, 44))]
+    prints = [music.beat_prints(power, b) for b in beats]
+    assert music.same_song(prints[0], prints[2]) and not music.same_song(prints[0], prints[1]) and not music.same_song(prints[1], prints[2])
+
+
 def test_key_is_named_with_its_relative():
     sound, _ = song(120, 4)
     found = music.find_key(*music.chroma(sound), music.first_note(sound))
@@ -179,22 +188,23 @@ def test_a_few_booms_are_not_music():
 def plays(plan, tempo=120):
     """A job with these bars of music and its spectrum: each part of the plan is (bars, what plays). Bass and pads are held, drums strike on every beat."""
     centres = hearing.mel_bank(RATE, 1024, 64, 40, 16000)[1]
-    where = {"bass": centres < 130, "pad": (centres > 200) & (centres < 1500), "drums": centres > 3000}
+    where = {"bass": centres < 130, "pad": (centres > 200) & (centres < 1000), "lead": (centres > 1000) & (centres < 3000), "drums": centres > 3000}
     beat = 12000 // tempo  # rows of 5 ms
     power = np.full((sum(bars for bars, _ in plan) * 4 * beat, 64), 1e-9)
     at = 0
     for bars, parts in plan:
         for i in range(at, at + bars * 4 * beat, beat):
             for part in parts.split():
-                power[i : i + (beat // 2 if part == "drums" else beat), where[part]] = 1e-4
+                power[i : i + (beat // 2 if part == "drums" else beat), where[part]] = {"bass": 1e-3, "lead": 3e-5}.get(part, 1e-4)
         at += bars * 4 * beat
     beats = [Event("music", "beat", 5.0 * i, 5.0 * i, data={"down": i % (4 * beat) == 0}) for i in range(0, at, beat)]
     events = [Event("music", "music", 0, 5 * at), *beats]
-    return SimpleNamespace(events=events, absent=[], of=lambda kind: [e for e in events if e.kind == kind]), power, centres
+    return SimpleNamespace(events=events, absent=[], of=lambda *kinds: [e for e in events if e.kind in kinds]), power, centres
 
 
-def sections(job, power, centres, fades=()):
-    music.add_sections(job, power, np.zeros_like(power), centres, fades)
+def sections(job, power, centres, *known):
+    job.events += [Event("sound", kind, a, b) for kind, a, b in known]
+    music.add_sections(job, power, np.zeros_like(power), centres)
     return [(e.data.get("label"), round(e.start / 1000, 2)) for e in job.of("section")]
 
 
@@ -207,7 +217,22 @@ def test_what_lies_over_the_music_starts_no_section():
     job, power, centres = plays([(8, "bass pad drums")])
     power[900:1200, 20:] += 1e-3  # an effect of 1.5 s over the bar line
     power[2400:] *= np.geomspace(1, 1e-5, 800)[:, None]  # the last two bars fade out
-    assert sections(job, power, centres, [("fade_out", 12000.0, 16000.0)]) == [("steady", 0.0)]
+    assert sections(job, power, centres, ("fade_out", 12000.0, 16000.0)) == [("steady", 0.0)]
+
+
+def test_known_effects_and_a_wrong_dip_hide_no_section():
+    job, power, centres = plays([(4, "bass pad drums"), (4, "pad drums"), (4, "bass pad drums")])
+    effects = [("effect", float(t), t + 1300.0) for t in range(300, 23000, 2000)]  # over most of every bar
+    for _, a, b in effects:
+        power[int(a / 5) : int(b / 5), 10:] += 1e-2
+    power[1600:3200] *= 10  # the part without bass was taken for a dip and lifted
+    assert [at for _, at in sections(job, power, centres, ("duck", 8000.0, 16000.0), *effects)] == [0.0, 8.0, 16.0]
+
+
+def test_a_build_rises_and_two_breaks_in_a_row_are_one():
+    job, power, centres = plays([(4, "bass pad drums"), (4, "pad lead"), (4, "bass pad drums"), (3, "pad"), (3, "pad lead"), (4, "bass pad drums")])
+    power[1600:3200, centres > 1000] *= np.geomspace(0.1, 3, 1600)[:, None]
+    assert sections(job, power, centres) == [("steady", 0.0), ("build", 8.0), ("drop", 16.0), ("break", 24.0), ("drop", 36.0)]
 
 
 def test_music_that_is_out_for_a_moment_stops_and_starts_no_section():
@@ -215,7 +240,7 @@ def test_music_that_is_out_for_a_moment_stops_and_starts_no_section():
     power[1000:1120] = 1e-9  # 0.6 s
     voice = np.zeros_like(power)
     voice[900:1300, 20:30] = power[900:1300, 20:30] = 1e-3  # a word that was not taken out whole
-    music.add_sections(job, power, voice, centres, [])
+    music.add_sections(job, power, voice, centres)
     assert [(e.kind, round(e.start, -2), round(e.end, -2)) for e in job.events if e.kind in ("section", "stop")] == [("section", 0, 16000), ("stop", 5000, 5600)]
 
 

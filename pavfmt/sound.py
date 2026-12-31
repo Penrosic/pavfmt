@@ -760,10 +760,8 @@ def run(job: Job) -> None:
         add("duck", a, b, 0.8, 300, "level of the music, bar against bar", depth=round(depth, 1))
         down[int(a / STEP) : int(b / STEP)] = 10 ** (-depth / 10)
     np.divide(power, down, out=lifted)
-    faded = fades(level, job, lifted)
-    for kind, a, b in faded:
+    for kind, a, b in fades(level, job, lifted):
         add(kind, a, b, 0.8, 500, "level")
-    music.add_sections(job, lifted, voice, heard.centres, faded)
     found = []
     for part in parts:
         cut = slice(part.low * 48, part.high * 48 if part is not parts[-1] else None)
@@ -781,6 +779,7 @@ def run(job: Job) -> None:
         add("effect", f["start"], f["end"], f["sure"], 5 if f["hit"] else 25, "sound over its bed", **data, **{k: f[k] for k in ("same", "labels") if f.get(k)})
     if not kept:
         job.absent.append("sound effects")
+    music.add_sections(job, lifted, voice, heard.centres)
     for m in job.of("music"):
         if faint := sum(f["sure"] < SURE and m.start <= f["peak"] < m.end for f in found):
             m.data["doubtful_effects"] = faint  # drums and voices mostly, so they are counted, not listed
