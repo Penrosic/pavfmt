@@ -54,7 +54,7 @@ MATERIAL = {
     "agent": "The video is {box}/video.mp4. You may run ffmpeg and ffprobe and open pictures. Write only inside {box}.",
     "notes": "All you get is this account of it, written by someone who studied it:\n\n{how}",
     "brief": "All you get is this account of it, measured by a tool:\n\n{how}",
-    "glance": "You get this account of it, measured by a tool, and frames of it with their times in {box}/01.webp and on. Open all of them in one step.\n\n{how}",
+    "glance": "You get this account of it, measured by a tool, and pictures of it in {box}/sheets. Open all of them in one step.\n\n{how}",
     "pack": "The folder {box} was made from the video by a tool. {how}",
 }
 TOOLS = {
@@ -98,14 +98,14 @@ def prepare(how: str, clip: str, data: Path, packs: Path | None, box: Path) -> s
     elif how in ("brief", "glance"):
         pack = packs / f"{video.name}.pavfmt"
         if how == "glance":
-            shutil.copytree(pack / "sheets", box, dirs_exist_ok=True)
+            shutil.copytree(pack / "sheets", box / "sheets")
         return MATERIAL[how].format(box=box, how=(pack / "brief.md").read_text("utf-8"))
     else:
         name = f"{video.name}.pavfmt"
         shutil.copytree(packs / name, box / name)
         shutil.copy(video, box / video.name)
         shutil.copy(Path(__file__).parents[1] / "skills" / "watch-video" / "SKILL.md", box / "HOW-TO-READ.md")
-        return MATERIAL[how].format(box=box / name, how=f"Start with {box}/HOW-TO-READ.md, then brief.md.")
+        return MATERIAL[how].format(box=box / name, how=f"Start with {box}/HOW-TO-READ.md, then {box / name}/brief.md.")
     return MATERIAL[how].format(box=box, how="{how}")
 
 

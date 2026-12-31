@@ -58,8 +58,8 @@ A few lines of a brief:
 S04 7.50-10.00 · joined by push left 7.50-7.96
   picture: camera still · 8.10-8.40 something orange moves left → right, slowing down
   text: 8.42-9.90 “ONE step finer”
-  said: 8.45-9.80 “Grind 8.71 *one* 8.96 step 9.22 finer”
-  sound: 7.54-7.85 whoosh, +14 dB over the rest, loudest exactly in the middle of the push left to S04
+  said: “8.45 Grind 8.71 *one* 8.96 step 9.22 finer” to 9.80
+  sound: 7.54-7.85 whoosh, 14 dB over the rest, loudest exactly in the middle of the push left to S04
 ```
 
 ## Limits

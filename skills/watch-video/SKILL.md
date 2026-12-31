@@ -34,7 +34,7 @@ Go on only if a part of the answer is still missing or marked `?`: print too sma
 
 `at` costs almost nothing and gives the boxes for `--box`. `look` and `listen` write a picture and print where it is. Open it: you have seen nothing until you do. Times are seconds, boxes are x,y,width,height in pixels of the video.
 
-The brief names every picture, so do not list the folder. `PACK/stills/` has one full-size frame per shot. `PACK/sound/` draws the whole sound: open it only for what a sound is like, its times are in the brief. `timeline.json` is for programs: `at` says the same in words.
+The brief names the pictures, so do not list the folder. `PACK/stills/` has one full-size frame per shot. `PACK/sound/` draws the whole sound: open it only for what a sound is like, its times are in the brief. `timeline.json` is for programs: `at` says the same in words.
 
 ## Rules
 

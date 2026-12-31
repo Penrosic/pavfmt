@@ -439,15 +439,23 @@ def test_brief_knows_a_face_again_and_quotes_only_sure_words():
     said += [event("word", a, a + 200, "voice", id=f"w{a}", text=w, speaker="V1", **more) for a, w, more in words]
     text = brief.render(timeline(shots + said), [])
     assert text.count("person 1 on the left") == 2 and "2 spoken words" in text
-    assert "1.10-1.90 “buy 1.40 it? 1.70 now”" in text
+    assert "“1.10 buy 1.40 it? 1.70 now” to 1.90" in text
 
 
-def test_a_sentence_is_told_once_where_its_words_are_heard():
+def test_a_sentence_is_told_once_in_full_with_a_mark_where_the_next_shot_begins():
     said = [event("speech", 500, 2000, "voice", text="so we go home", speaker="V1")]
     said += [event("word", a, a + 200, "voice", id=f"w{a}", text=w, speaker="V1", **more) for a, w, more in ((500, "so", {}), (560, "we", {}), (1200, "go", {"stressed": True}), (1500, "home", {}))]
     text = brief.render(timeline(SHOTS + said), [])
     first, second = text.split("S02 1.00")
-    assert "said: 0.50-2.00 “so we…”" in first and "said: goes on to 2.00 “1.20 *go* 1.50 home”" in second
+    assert "said: “0.50 so we [S02] 1.20 *go* 1.50 home” to 2.00\n" in first and "said: goes on from S01\n" in second
+
+
+def test_pauses_stand_where_they_are_heard():
+    lines = (("speech", 100, 1500, "wait for it,"), ("speech", 2100, 2500, "go"), ("pause", 500, 1000, ""), ("pause", 1500, 2100, ""))
+    said = [event(kind, a, b, "voice", id=f"{kind}{a}", text=text, speaker="V1") for kind, a, b, text in lines]
+    said += [event("word", a, a + 200, "voice", id=f"w{a}", text=w) for a, w in ((100, "wait"), (1000, "for"), (1200, "it,"), (2100, "go"))]
+    text = brief.render(timeline([event("shot", 0, 3000, id="S01", n=1), *said]), [])
+    assert "said: “0.10 wait (pause 0.50 s) 1.00 for 1.20 it,…” to 1.50, pause 0.60 s · “2.10 go” to 2.50\n" in text
 
 
 def test_scripts_without_spaces_keep_none_and_get_fewer_times():
@@ -517,6 +525,40 @@ def test_lines_that_come_up_together_are_told_from_top_to_bottom():
     assert "1.20-2.50 “headline”, title, top · with it until 1.90 “small print”" in brief.render(timeline([*SHOTS, low, high]), [])
 
 
+def test_many_very_short_shots_are_told_as_one():
+    shots = [event("shot", 0, 1000, id="S01", n=1)] + [event("shot", 1000 + 100 * k, 1100 + 100 * k, id=f"S{k + 2:02d}", n=k + 2, insert=True) for k in range(4)]
+    shots += [event("shot", 1400, 3000, id="S06", n=6), *(event("cut", s["start"], id=f"cut{s['start']}") for s in shots[1:]), event("cut", 1400)]
+    sign, ends = event("text", 1200, 1300, "text", text="NOW", box=[0, 0, 9, 9], id="t1"), event("effect", 1310, 1390, "sound", shape="click")
+    made = timeline([*shots, sign, ends])
+    text = brief.render(made, [])
+    assert "S02-S05 1.00-1.40 · 4 very short shots, starting at 1.00, 1.10, 1.20, 1.30\n" in text and "S03" not in text.split("## Patterns")[0]
+    assert "1.20-1.30 “NOW”, top left" in text and "click" in text and "6 shots (5 hard cuts" in text
+    seen = brief.render(made, [{"target": "S03", "start": 1100, "end": 1200, "from": "a", "text": "A red door"}])
+    assert "S03 1.10-1.20" in seen and "saw: A red door" in seen
+
+
+def test_a_crowd_is_counted_and_only_those_who_come_back_are_named():
+    who = lambda *people: [{"person": n, "box": [0, 0, 9, 9], "where": where, "conf": 0.9} for n, where in people]
+    shots = [event("shot", 0, 1000, id="S01", n=1, faces=5, people=who((1, "left"), (2, "right"), (3, "right"), (4, "centre"), (0, "left")))]
+    shots += [event("shot", 1000, 3000, id="S02", n=2, faces=3, people=who((2, "centre"), (0, "left"), (0, "right")))]
+    text = brief.render(timeline(shots), [])
+    assert "picture: person 2 on the right · 4 more faces\n" in text and "picture: person 2 in the centre · 2 more faces\n" in text
+    assert "Faces that come back: person 2 in S01, S02." in text
+
+
+def test_what_nobody_surely_says_gives_no_voice():
+    said = [event("speech", 0, 900, "voice", text="ho ho", speaker="V1"), event("word", 0, 400, "voice", text="ho", doubt=True), event("word", 500, 900, "voice", text="ho", doubt=True)]
+    text = brief.render(timeline([*SHOTS, *said]), [])
+    assert "no clear words" in text and "Voices:" not in text
+
+
+def test_many_short_silences_are_one_line():
+    gaps = [event("silence", 300 * k, 300 * k + 200 + k, "sound", id=f"q{k}") for k in range(7)]
+    text = brief.render(timeline([*SHOTS, *gaps, event("silence", 2300, 2900, "sound")]), [])
+    assert "Short silences, 0.20 to 0.21 s each, from: 0.00, 0.30, 0.60, 0.90, 1.20, 1.50, 1.80.\n" in text
+    assert text.count("silence") == 3 and "2.30-2.90 silence" in text and "longest silence 0.60 s, from 2.30" in text
+
+
 def test_a_page_of_text_stands_where_it_comes_in_time():
     page = [event("text", 2000, 2900, "text", id=f"p{i}", text=f"row {i}", role="ui", box=[10, 40 * i, 50, 9], height=9) for i in range(5)]
     text = brief.render(timeline([*SHOTS, event("text", 1200, 1700, "text", text="Menu", role="title"), *page]), [])
@@ -542,13 +584,15 @@ WHOLE = [0, 0, 180, 320]
         ("change", {"box": WHOLE, "style": "cut", "times": 12}, "the whole picture blinks 12 times"),
         ("change", {"box": WHOLE, "style": "fade", "light": 0.42}, "the whole picture gets darker, x0.42 as bright (fade)"),
         ("move", {"box_from": [0, 140, 40, 40], "box_to": [140, 140, 40, 40], "times": 5}, "something moves to and fro 5 times left → right"),
+        ("move", {"box_from": [0, 140, 40, 40], "box_to": [140, 140, 40, 40], "cut_off": True}, "something moves left → right, cut off by the end of the shot"),
+        ("music", {"tempo": 90, "tempo_range": [88, 93], "jumps": [1500]}, "music, 90 BPM, drifts between 88 and 93 BPM, cut or held at 1.50, where the beat starts anew"),
         ("text", {"text": "45 → 36", "role": "ui", "counts": {"from": "45", "to": "36", "per_second": -1.0}}, "“45 → 36”, counts down 1 a second, ui"),
         ("freeze", {}, "picture frozen, as if playback stopped"),
         ("overlap", {"speaker": "V2"}, "V2 talks at the same time"),
     ],
 )
 def test_events_in_plain_words(kind, data, says):
-    track = {"text": "text", "overlap": "voice"}.get(kind, "picture")
+    track = {"text": "text", "overlap": "voice", "music": "music"}.get(kind, "picture")
     title = event("text", 1210, 2500, "text", id="title", text="Export", role="title", box=[40, 140, 90, 40])
     assert f"1.20-2.20 {says}" in brief.render(timeline([*SHOTS, event(kind, 1200, 2200, track, **data), title]), [])
 
@@ -593,6 +637,16 @@ def test_a_misquoted_phrase_is_found_and_called_near():
     assert brief.find(made, [], "purple elephant") == "" == brief.find(made, [], "nine grey umbrella", near=False)
 
 
+def test_a_bar_is_named_only_when_its_first_beat_is_sure():
+    beats = [event("beat", 250 * k, track="music", down=k % 4 == 0) for k in range(12)]
+    sync = {"beats": {"cuts": 1, "on_beat": 1, "within_ms": 50, "luck": 0.01, "on_purpose": False}}
+    for unsure, says in ((False, ("exactly on a first beat of a bar", "Bars start at 0.00, 1.00, 2.00")), (True, ("exactly on a beat", "Bars may start at"))):
+        song = event("music", 0, 3000, "music", tempo=120, bars_unsure=unsure)
+        text = brief.render(timeline([*SHOTS, song, *beats]) | {"sync": sync}, [])
+        assert all(line in text for line in says), text
+        assert "`saw`" not in text and "a word is its start" not in text  # nobody speaks and nobody wrote
+
+
 def test_what_is_unlike_the_rest_is_pointed_out_and_nothing_else():
     shots = [event("shot", t, t + 1000, id=f"S{t // 1000 + 1:02d}", n=t // 1000 + 1) for t in range(0, 9000, 1000)]
     joins = [event("cut", t, id=f"cut{t}") for t in range(1000, 9000, 1000)]
@@ -607,4 +661,4 @@ def test_a_dense_screen_says_when_and_where_most_of_it_changes():
     left = [event("text", 0, 60_000, "text", id=f"l{i}", text=f"menu {i} item", role="ui", box=[5, 20 * i, 60, 11], height=11) for i in range(8)]
     panel = [event("text", 20_000 + i, 40_000, "text", id=f"p{i}", text=f"detail {i} line", role="ui", box=[110, 20 * i, 60, 11], height=11) for i in range(6)]
     text = brief.render(timeline([event("shot", 0, 60_000, id="S01", n=1), *left, *panel], 60_000), [])
-    assert "text: the screen changes most at 20.00 on the right, 40.00 on the right · " in text
+    assert "text: the screen changes most at 20.00 on the right (“detail 0 line”), 40.00 on the right · " in text
