@@ -17,6 +17,7 @@ BLOCK = 9  # thumb pixels
 CELL = 26  # one tracked point per cell of this size, less in smaller videos, so no single caption or object can outvote the rest
 LAG_MS = 500  # chained frame steps drift by up to 13% on a slow zoom; steps this long do not
 READERS, WORKERS = 2, 4  # threads that decode, threads that fit
+KEEP = 4_000_000_000  # bytes of larger luma kept, 17 minutes at 30 frames a second. Longer videos are decoded again where needed
 LK = {"winSize": (11, 11), "criteria": (cv2.TERM_CRITERIA_EPS | cv2.TERM_CRITERIA_COUNT, 12, 0.02)}
 
 
@@ -44,7 +45,7 @@ class Scan:
 
     ms, luma (n, h, w), chroma (n, h/2, w/2, 2) as U and V, repeat (no visible change from the frame before),
     step (n, 4) as dx, dy of the picture centre in source pixels, log scale and clockwise angle in radians,
-    small (n, h, w) luma with a short side of SHORT or the video's own if less,
+    small (n, h, w) luma with a short side of SHORT or the video's own if less, or None when too long to keep,
     trust 0..1 in that step, sharp, change (largest block change, 0..255), diff (mean change, 0..255).
     """
 
@@ -56,10 +57,10 @@ class Scan:
             raise ValueError(f"{w}x{h} pixels are too few to tell anything from")
         width = round(w * min(1, SHORT / min(w, h)))  # frames are never enlarged
         tw, th = (round(side * THUMB / min(w, h) / 2) * 2 for side in (w, h))
-        self.luma = np.zeros((n, th, tw), np.uint8)
-        self.chroma = np.zeros((n, th // 2, tw // 2, 2), np.uint8)
+        self.luma = room((n, th, tw), np.uint8)
+        self.chroma = room((n, th // 2, tw // 2, 2), np.uint8)
         shape = n, *next(media.frames(width=width)).image.shape[:2]
-        self.small = room(shape, np.uint8)
+        self.small = room(shape, np.uint8) if np.prod(shape) < KEEP else None
         self.step = np.zeros((n, 4))
         self.trust, self.sharp, self.change, self.diff = (np.zeros(n) for _ in range(4))
         seen = np.zeros(n, bool)
@@ -150,7 +151,8 @@ class Scan:
         lost = np.setdiff1d(np.arange(len(self.ms)), seen)
         for i in lost:  # in place: `small` may lie on disk
             for rows in (self.luma, self.chroma, self.sharp, self.small):
-                rows[i] = rows[source[i]]
+                if rows is not None:
+                    rows[i] = rows[source[i]]
         ends = np.append(self.ms, self.media.duration_ms)
         spans = [f"{ends[part[0]] / 1000:.2f}-{ends[part[-1] + 1] / 1000:.2f}" for part in np.split(lost, np.flatnonzero(np.diff(lost) > 1) + 1)]
         self.media.note(

@@ -64,11 +64,13 @@ def test_cut_breaks_trust_and_window_gives_back_the_frames(tmp_path):
     assert list(index) == [6, 7, 8, 9, 10, 11] and luma.shape == (6, 320, 240) and ratio == 2
 
 
-def test_window_is_the_same_from_memory_and_from_the_file(tmp_path):
-    scan = Scan(save(tmp_path / "a.mp4", [view(textured(5), dx=k) for k in range(20)]))
-    held = scan.window(100, 401)
-    scan.small = None
-    again = scan.window(100, 401)
+def test_window_is_the_same_from_memory_and_from_the_file(tmp_path, monkeypatch):
+    media = save(tmp_path / "a.mp4", [view(textured(5), dx=k) for k in range(20)])
+    held = Scan(media).window(100, 401)
+    monkeypatch.setattr("pavfmt.scan.KEEP", 1000)  # too long to keep
+    long = Scan(media)
+    again = long.window(100, 401)
+    assert long.small is None
     assert list(held[0]) == list(again[0]) == list(range(3, 13)) and held[3] == again[3]
     assert (held[2] == again[2]).all()
 
