@@ -6,7 +6,7 @@ import itertools
 from pathlib import Path
 
 import numpy as np
-from scipy import ndimage, signal, special
+from scipy import ndimage, special
 
 from . import hearing, models
 from .core import Event, Job
@@ -65,7 +65,7 @@ def is_music(part: np.ndarray, beats: list[float]) -> bool:
 
 def beat_features(mono: np.ndarray) -> np.ndarray:
     """The log-mel picture the beat model was trained on: 22,050 Hz, 128 Slaney bands, one row each 20 ms."""
-    low = signal.resample_poly(mono, 147, 320).astype(np.float32)
+    low = hearing.resample(mono, 147, 320).astype(np.float32)
     frames = np.lib.stride_tricks.sliding_window_view(np.pad(low, 512, mode="reflect"), 1024)[::441]
     window = (0.5 - 0.5 * np.cos(2 * np.pi * np.arange(1024) / 1024)).astype(np.float32)
     grid = np.linspace(30 / (200 / 3), 15 + np.log(11) / (np.log(6.4) / 27), 130)
@@ -208,7 +208,7 @@ def track_beats(mono: np.ndarray, spans: list[tuple[float, float]]) -> list[dict
 
 def chroma(mono: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
     """Strength of the 12 notes every 0.1 s, from spectral peaks: 65 to 2100 Hz, and the bass alone."""
-    low = signal.resample_poly(mono, 1, 4)
+    low = hearing.resample(mono, 1, 4)
     frames = np.lib.stride_tricks.sliding_window_view(np.pad(low, 2048), 4096)[::1200]
     size = np.abs(np.fft.rfft(frames * np.hanning(4096)))
     f = np.fft.rfftfreq(4096, 4 / hearing.RATE)
@@ -223,7 +223,7 @@ def chroma(mono: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
 
 def first_note(mono: np.ndarray) -> int | None:
     """The lowest steady note where the music starts, 0 for C. Songs mostly start at home."""
-    low = signal.resample_poly(mono[: 2 * hearing.RATE], 1, 4)
+    low = hearing.resample(mono[: 2 * hearing.RATE], 1, 4)
     if len(low) < 6000:
         return None
     frames = np.lib.stride_tricks.sliding_window_view(np.pad(low, (0, 4096)), 4096)[: len(low) : 1200]
@@ -321,7 +321,7 @@ def describe(power: np.ndarray, centres: np.ndarray) -> str:
     level = hearing.db(power.sum(1))
     share = power.mean(0) / power.mean()  # per band
     hits = np.maximum(np.diff(hearing.db(power + power.max() * 1e-6), axis=0), 0).mean(1)
-    per_second = len(signal.find_peaks(hits, height=max(3.0, 4 * np.median(hits)), distance=8)[0]) / (len(power) / 100)
+    per_second = len(hearing.peaks(hits, max(3.0, 4 * np.median(hits)), 8)) / (len(power) / 100)
     bass = hearing.db(power[:, centres < 130].sum() / power.sum())
     bright = float((np.log2(centres) * np.sqrt(share)).sum() / np.sqrt(share).sum())
     words = ["no clear hits" if per_second < 0.7 else f"{per_second:.0f} hits a second"]

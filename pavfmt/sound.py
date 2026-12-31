@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import numpy as np
-from scipy import ndimage, signal
+from scipy import ndimage
 
 from . import hearing
 from .core import Event, Job
@@ -35,7 +35,7 @@ WEIGHTING = np.array(
 
 def loudness(sound: np.ndarray) -> dict:
     """Integrated loudness, true peak and range as EBU R 128 defines them."""
-    power = np.cumsum(np.square(signal.sosfilt(WEIGHTING, sound, axis=0)).sum(1))
+    power = np.cumsum(sum(np.square(hearing.filtered(sound[:, c], hearing.biquads(WEIGHTING))) for c in range(2)))
     power = np.concatenate([[0], power])
 
     def windows(seconds: float) -> np.ndarray:
@@ -47,7 +47,7 @@ def loudness(sound: np.ndarray) -> dict:
         p = p[db(p) - 0.691 > -70]
         return p[db(p) > db(p.mean()) + below] if len(p) else p
 
-    peak = max(np.abs(signal.resample_poly(sound[:, c], 4, 1)).max() for c in range(2))
+    peak = max(np.abs(hearing.resample(sound[:, c], 4, 1)).max() for c in range(2))
     facts = {"peak": round(20 * float(np.log10(max(peak, 1e-6))), 1)}
     if len(kept := gated(windows(0.4), -10)):
         facts["lufs"] = round(float(db(kept.mean())) - 0.691, 1)
@@ -102,7 +102,7 @@ def ducks(job: Job, mono: np.ndarray) -> list[tuple[float, float, float]]:
     words = job.of("word")
     if len(beats) < 8 or not words:
         return []
-    band = signal.sosfiltfilt(signal.butter(4, [35, 80], "band", fs=RATE, output="sos"), mono)
+    band = hearing.filtered(mono, hearing.butterworth(35, 80, 4, twice=True), mirrored=True)
     level = levels(band[:, None])
     bar = max(3, round(np.median(np.diff(beats)) / 5))  # two beats hold the same drums wherever they start
     smooth = db(ndimage.uniform_filter1d(10 ** (level / 10), bar))
@@ -292,14 +292,8 @@ def trust(s: dict) -> float:
 
 def band_level(mono: np.ndarray, low: float, high: float) -> np.ndarray:
     """RMS per ms inside a band, without delay."""
-    if low < 60 and high > 14000:
-        kept = mono
-    elif low < 60:
-        kept = signal.sosfiltfilt(signal.butter(2, high, "low", fs=RATE, output="sos"), mono)
-    elif high > 14000:
-        kept = signal.sosfiltfilt(signal.butter(2, low, "high", fs=RATE, output="sos"), mono)
-    else:
-        kept = signal.sosfiltfilt(signal.butter(2, [low, high], "band", fs=RATE, output="sos"), mono)
+    edges = low if low >= 60 else None, high if high <= 14000 else None
+    kept = hearing.filtered(mono, hearing.butterworth(*edges, 2, twice=True), mirrored=True) if any(edges) else mono
     count = len(kept) // 48
     return np.sqrt(np.square(kept[: count * 48]).reshape(count, 48).mean(1) + 1e-14)
 

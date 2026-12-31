@@ -32,6 +32,80 @@ def levels(sound: np.ndarray, ms: int = 10) -> np.ndarray:
     return db(np.square(sound[: count * step], dtype=np.float64).reshape(count, -1).mean(1))
 
 
+# ---- filters, written out because importing scipy.signal costs seconds on every run
+
+
+def filtered(sound: np.ndarray, answer, rate: int = RATE, mirrored: bool = False) -> np.ndarray:
+    """Mono sound through a filter given as `answer(Hz)`, half a minute at a time. `mirrored` keeps the ends calm for filters that look both ways."""
+    margin, size = rate, 1 << 20
+    while size // 2 >= len(sound) + 2 * margin:
+        size //= 2
+    gain = answer(np.fft.rfftfreq(size, 1 / rate))
+    ends = {"mode": "reflect", "reflect_type": "odd"} if mirrored and len(sound) > 1 else {}
+    padded = np.pad(sound.astype(np.float64), margin, **ends)
+    out = np.empty(len(sound))
+    for at in range(0, len(sound), size - 2 * margin):
+        part = np.fft.irfft(np.fft.rfft(padded[at : at + size], size) * gain, size)
+        kept = min(size - 2 * margin, len(sound) - at)
+        out[at : at + kept] = part[margin : margin + kept]
+    return out
+
+
+def butterworth(low: float | None, high: float | None, order: int, rate: int = RATE, twice: bool = False):
+    """A digital Butterworth band as `answer(Hz)`. `twice` runs it forwards and backwards: no delay, double the slope."""
+
+    def answer(f: np.ndarray) -> np.ndarray:
+        w = np.tan(np.pi * np.minimum(f / rate, 0.499999)) + 1e-12
+        a, b = (np.tan(np.pi * e / rate) if e else None for e in (low, high))
+        s = 1j * ((w * w - a * b) / (w * (b - a)) if a and b else w / b if b else -a / w)
+        poles = np.exp(1j * np.pi * (2 * np.arange(1, order + 1) + order - 1) / (2 * order))
+        through = 1 / np.prod(s[:, None] - poles, axis=1)
+        return np.abs(through) ** 2 if twice else through
+
+    return answer
+
+
+def biquads(rows: np.ndarray, rate: int = RATE):
+    """Second-order sections (b0 b1 b2 a0 a1 a2) as `answer(Hz)`."""
+
+    def answer(f: np.ndarray) -> np.ndarray:
+        z = np.exp(-2j * np.pi * f[:, None] / rate) ** np.arange(3)
+        return np.prod([(z @ r[:3]) / (z @ r[3:]) for r in rows], axis=0)
+
+    return answer
+
+
+def resample(sound: np.ndarray, up: int, down: int) -> np.ndarray:
+    """`up / down` times the rate, through a windowed sinc ten zero crossings long on each side."""
+    widest = max(up, down)
+    half = 10 * widest
+    t = np.arange(-half, half + 1)
+    sinc = np.sinc(t / widest) * np.kaiser(2 * half + 1, 5.0)
+    sinc = np.append(sinc * up / sinc.sum(), np.zeros(up))
+    reach = half // up + 1
+    padded = np.pad(sound, (reach, reach + down))
+    out = np.empty(-(-len(sound) * up // down), sound.dtype)
+    windows = np.lib.stride_tricks.sliding_window_view(padded, 2 * reach + 1)
+    for phase in range(min(up, len(out))):  # every `up`-th output sample uses the same taps
+        first, left = divmod(phase * down, up)
+        at = left - (np.arange(2 * reach + 1) - reach) * up + half
+        taps = np.where((at >= 0) & (at <= 2 * half), sinc[np.clip(at, 0, 2 * half)], 0).astype(sound.dtype)
+        count = len(out[phase::up])
+        out[phase::up] = windows[first::down][:count] @ taps
+    return out
+
+
+def peaks(line: np.ndarray, least: float, apart: int) -> np.ndarray:
+    """Places of the peaks of at least `least`. Of two closer than `apart` the taller stays."""
+    at = np.flatnonzero((line[1:-1] > line[:-2]) & (line[1:-1] >= line[2:]) & (line[1:-1] >= least)) + 1
+    keep = np.ones(len(at), bool)
+    for i in np.argsort(line[at], kind="stable")[::-1]:
+        if keep[i]:
+            keep[np.abs(at - at[i]) < apart] = False
+            keep[i] = True
+    return at[keep]
+
+
 def mel_bank(rate: int, size: int, bands: int, low: float, high: float) -> tuple[np.ndarray, np.ndarray]:
     """Triangular bands, equal steps in mel, and their centres in Hz."""
     edges = 700 * (10 ** (np.linspace(*(2595 * np.log10(1 + np.array([low, high]) / 700)), bands + 2) / 2595) - 1)

@@ -1,8 +1,8 @@
 from types import SimpleNamespace
 
 import numpy as np
+
 from pavfmt import hearing, sound
-from scipy import signal
 
 RATE = 48000
 
@@ -18,7 +18,7 @@ def job(x, words=()):
 
 def whoosh(rng, seconds=0.5):
     p = np.linspace(0, 1, int(seconds * RATE))
-    noise = signal.sosfilt(signal.butter(2, [600, 6000], "band", fs=RATE, output="sos"), rng.standard_normal(len(p)))
+    noise = hearing.filtered(rng.standard_normal(len(p)), hearing.butterworth(600, 6000, 2))
     return noise * np.sin(np.pi * p) ** 3
 
 
@@ -135,3 +135,36 @@ def test_a_steady_tone_is_told_from_noise():
     assert sound.steady_pitch(np.sin(2 * np.pi * 440 * t) + 0.02 * noise) == 440
     assert sound.steady_pitch(hum) == 50
     assert sound.steady_pitch(noise) is None
+
+
+def level(x):
+    return 20 * np.log10(np.sqrt(np.mean(np.square(x))))
+
+
+def test_filters_pass_what_they_should():
+    t = np.arange(4 * RATE) / RATE
+    inside, edge, outside = (np.sin(2 * np.pi * f * t) for f in (1000, 3000, 12000))
+    band = hearing.butterworth(300, 3000, 4)
+    middle = slice(RATE, 3 * RATE)
+    assert abs(level(hearing.filtered(inside, band)[middle]) - level(inside)) < 0.05
+    assert abs(level(hearing.filtered(edge, band)[middle]) - level(edge) + 3.01) < 0.05  # half the power at the edge
+    assert level(hearing.filtered(outside, band)[middle]) < level(outside) - 45
+    both_ways = hearing.filtered(inside, hearing.butterworth(300, 3000, 4, twice=True), mirrored=True)
+    assert np.abs(both_ways - inside)[middle].max() < 0.01  # and no delay
+
+
+def test_a_long_sound_is_filtered_without_seams():
+    x = np.random.default_rng(8).standard_normal(45 * RATE)
+    band = hearing.butterworth(100, 2000, 2)
+    apart = np.concatenate([hearing.filtered(x[: 30 * RATE], band)[: 20 * RATE], hearing.filtered(x[15 * RATE :], band)[5 * RATE :]])
+    assert np.abs(hearing.filtered(x, band) - apart).max() < 1e-6
+
+
+def test_resampling_keeps_the_wave():
+    n = np.arange(2 * RATE)
+    for up, down in ((147, 320), (1, 4), (4, 1)):
+        rate = RATE * up / down
+        low = hearing.resample(np.sin(2 * np.pi * 1000 * n / RATE), up, down)
+        assert len(low) == int(np.ceil(len(n) * up / down))
+        inner = np.arange(int(0.1 * rate), int(1.9 * rate))
+        assert np.abs(low[inner] - np.sin(2 * np.pi * 1000 * inner / rate)).max() < 3e-3  # the window's own ripple
