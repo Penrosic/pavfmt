@@ -161,7 +161,7 @@ def run(job: Job) -> None:
     events = group(job, tracks)
     roles(job, events)
     share_highlight(events)
-    events = tidy(events, short)
+    events = clocks(tidy(events, short), job, reader)
     room = round(LABELS * max(1, job.media.duration_ms / 60_000))
     small = sorted((e for e in events if e.data["role"] == "ui"), key=lambda e: -e.data["height"] * (e.end - e.start))
     if extra := {id(e) for e in small[room:]}:
@@ -745,7 +745,12 @@ def follow(job: Job, tracks: list[Track]) -> None:
         rest = max((x for x in early if len(x.text) >= whole - 1), key=lambda x: (x.conf > SURE, x.frame))
         if track.crowd <= FULL or track.full.height > 0.03 * min(media.width, media.height):
             work.append((max(track.before, lines[0].frame - reach), rest.frame, track, "enter", rest))
-        work.append((lines[-1].frame, min(track.after + 1, lines[-1].frame + 2 * reach, total - 1), track, "leave", lines[-1]))
+        # The last reading can itself be part of a slide, or copied from an
+        # earlier frame when a slow fade did not trigger another full read.
+        last = lines[-1]
+        if len(lines) > 1 and lines[-2].text == last.text and last.frame - lines[-2].frame <= 2 * reach:
+            last = lines[-2]
+        work.append((last.frame, min(track.after + 1, lines[-1].frame + 2 * reach, total - 1), track, "leave", last))
         track.last = track.after
     work.sort(key=lambda w: w[1])
 
@@ -1128,18 +1133,30 @@ class Follower:
         return int(early), "wipe" if steady and np.mean(between) < 0.6 else "type"
 
     def leave(self) -> None:
-        shift, last, gone = np.zeros(2), self.line.frame, 0
+        shift, speed = np.zeros(2), np.zeros(2)
+        last, gone, drops, strength = self.line.frame, 0, 0, 1.0
+        reach = max(12, round(0.08 * max(self.home.shape)))
         for i in sorted(i for i in self.frames if i > self.line.frame):
-            if self.still[i] and last == i - 1:
+            image = self.frames[i]
+            if not gone and not shift.any() and (self.still[i] or
+                    cv2.norm(self._cut(image, self.box), self._cut(self.home, self.box), cv2.NORM_INF) < 4):
                 last = i
                 continue
-            found, _, _, place = self.there(self.frames[i], self.box, shift, 5)
-            if found:
-                shift, last, gone = place, i, 0
+            found, like, level, place = self.there(image, self.box, shift + speed, 5)
+            if not found and not gone:
+                found, like, level, place = self.there(image, self.box, shift + speed, reach)
+            if found or like > 0.8 and drops >= 2 and level > 0.04:
+                drops = drops + 1 if level < strength - 0.02 else 0 if level > strength + 0.02 else drops
+                speed, shift, strength = place - shift, place, level
+                last, gone = i, 0
             else:
                 gone += 1
                 if gone > 2:
                     break
+        if np.abs(shift).max() * self.ratio > 0.3 * self.line.tall:
+            self.track.exit = "slide"
+        elif drops >= 3 and strength < 0.45:
+            self.track.exit = "fade"
         self.track.last = last + 1
 
 
@@ -1336,6 +1353,62 @@ def tidy(events: list[Event], short: int) -> list[Event]:
     return kept
 
 
+CLOCK = re.compile(r"(?:\d{1,2}:)?\d{1,2}:[0-5]\d")
+
+
+def _ticks(job: Job, reader: Reader, event: Event) -> list[list]:
+    """Read just the digits again at local changes missed by the whole-frame stroke gate."""
+    frames = job.scan.small
+    if frames is None:
+        return []
+    a, b = np.searchsorted(job.media.times, [event.start - 0.01, event.end - 0.01])
+    x, y, w, h = np.array(event.data["box"]) * frames.shape[2] / job.media.width
+    area = frames[a:b, max(0, round(y) - 3) : round(y + h) + 3, max(0, round(x) - 3) : round(x + w) + 3]
+    if not area.size:
+        return []
+    steps = [0]
+    for i, image in enumerate(area):
+        gap = cv2.absdiff(image, area[steps[-1]])
+        if np.count_nonzero(gap > 55) > 0.01 * gap.size:
+            steps.append(i)
+    if len(steps) < 2 or len(steps) > 2 + (event.end - event.start) / 100:
+        return []
+    crops = [cv2.cvtColor(area[i], cv2.COLOR_GRAY2BGR) for i in steps]
+    readings = reader.read(crops, READ)
+    return [[round(float(job.media.times[a + i]), 1), value] for i, (value, sure, _) in zip(steps, readings)
+            if sure > 0.8 and CLOCK.fullmatch(value)]
+
+
+def clocks(events: list[Event], job: Job | None = None, reader: Reader | None = None) -> list[Event]:
+    """Group consecutive clock readings at one place. Never interpolate a digit."""
+    groups: list[list[Event]] = []
+    for e in sorted(events, key=lambda e: e.start):
+        if not CLOCK.fullmatch(e.data["text"]):
+            continue
+        box = np.array(e.data["box"])
+        for group in reversed(groups):
+            last = group[-1]
+            if e.start <= last.end + 500 and np.abs(box - last.data["box"]).max() < box[3] / 2:
+                group.append(e)
+                break
+        else:
+            groups.append([e])
+    merged = set()
+    for group in groups:
+        first, last = group[0], group[-1]
+        ticks = _ticks(job, reader, replace(first, end=last.end)) if job and reader else []
+        if len(ticks) < 2:
+            ticks = [[e.start, e.data["text"]] for e in group]
+        ticks = [row for i, row in enumerate(ticks) if not i or row[1] != ticks[i - 1][1]]
+        values = [sum(int(v) * 60**k for k, v in enumerate(reversed(t.split(":")))) for _, t in ticks]
+        change = np.diff(values)
+        if len(change) and (np.all(change > 0) or np.all(change < 0)):
+            first.end = last.end
+            first.data.update(text=ticks[0][1], clock=ticks, exit=last.data.get("exit", "cut"))
+            merged.update(id(e) for e in group[1:])
+    return [e for e in events if id(e) not in merged]
+
+
 def _next_row(above: Event, below: Event) -> bool:
     a, b = above.data, below.data
     together = above.data["role"] == "ui" and abs(above.start - below.start) < 120 and abs(above.end - below.end) < 120
@@ -1372,7 +1445,8 @@ def explain(job: Job, events: list[Event]) -> None:
     near = 3.2 * job.media.frame_ms
 
     def tells(text: Event, e: Event) -> bool:
-        box = e.data.get("box") or e.data.get("box_to")
+        leaving = e.kind == "move" and text.data.get("exit") == "slide" and abs(e.end - text.end) <= near
+        box = e.data.get("box") or e.data.get("box_from" if leaving else "box_to")
         if not box:
             return False
         a, b = (np.array([x, y, x + w, y + h]) for x, y, w, h in (text.data["box"], box))

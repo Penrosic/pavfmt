@@ -117,7 +117,10 @@ def tell(e: dict, link: str = "") -> str:
     elif kind == "speed":
         parts.append(f"playback speed goes from x{d['from']:g} to x{d['to']:g}")
     elif kind == "text":
-        parts.append(f"“{d['text']}”")
+        if ticks := d.get("clock"):
+            parts.append(f"clock from {ticks[0][1]} to {ticks[-1][1]} ({len(ticks)} readings)")
+        else:
+            parts.append(f"“{d['text']}”")
         parts += [d["role"]] if d.get("role") not in (None, "caption") else []
         parts += [f"enters by {d['enter']}"] if d.get("enter") not in (None, "cut") else []
         parts += [f"leaves by {d['exit']}"] if d.get("exit") not in (None, "cut") else []
@@ -628,7 +631,7 @@ class Brief:
         return f", {', '.join(extra)}" if extra else ""
 
     def said(self, shot: dict) -> list[str]:
-        found = []
+        found = self.squeeze(self.within(shot, "voice_activity"))
         many_voices = len(self.speakers) > 1
         for e in self.goes_on[self.place[shot["id"]]]["speech"] + self.within(shot, "speech"):
             who = f"{e['data'].get('speaker')} " if many_voices else ""
@@ -957,6 +960,13 @@ def around(timeline: dict, start: float, end: float) -> str:
     for e in now:
         err = f" ±{e['err']:.0f} ms" if e.get("err") else ""
         told = b.told(e)
+        if ticks := e["data"].get("clock"):
+            if moment:
+                value = next((v for t, v in reversed(ticks) if t <= start + slack), None)
+                if value:
+                    told += f", last read {value}"
+            else:
+                told += " " + ", ".join(f"{clock(t)} shows {v}" for t, v in ticks if start <= t <= end)
         track = "" if told.startswith(e["track"]) else f"{e['track']}: "
         if "audio" in e and len(b.source.get("audio_tracks", [])) > 1:
             track = f"track {e['audio']} " + track
@@ -967,7 +977,10 @@ def around(timeline: dict, start: float, end: float) -> str:
         lanes: dict[str, list[dict]] = defaultdict(list)
         for e in events:
             if e not in now:
-                lanes[e["kind"]].append(e)
+                label = e["kind"]
+                if "audio" in e and len(b.source.get("audio_tracks", [])) > 1:
+                    label = f"track {e['audio']} {label}"
+                lanes[label].append(e)
         lines.append("nearest")
         for kind, lane in lanes.items():
             before = max((e for e in lane if e["end"] < start), key=lambda e: e["end"], default=None)
@@ -989,7 +1002,16 @@ def find(timeline: dict, findings: list[dict], phrase: str) -> str:
     lines = []
     tracks = sorted({e.get("audio", 1) for e in timeline["events"] if e["kind"] == "word"})
     for how, kind, n in [("shown", "text", 1)] + [("said", "word", n) for n in tracks]:
-        row = [(token, e) for e in timeline["events"] if e["kind"] == kind and e.get("audio", 1) == n for token in plain(e["data"]["text"])]
+        row = []
+        for e in sorted(timeline["events"], key=lambda e: e["start"]):
+            if e["kind"] != kind or e.get("audio", 1) != n:
+                continue
+            if ticks := e["data"].get("clock"):
+                for (at, value), (until, _) in zip(ticks, [*ticks[1:], (e["end"], "")]):
+                    sample = dict(e, start=at, end=until, data={"text": value})
+                    row.extend((token, sample) for token in plain(value))
+            else:
+                row.extend((token, e) for token in plain(e["data"]["text"]))
         for i in range(len(row) - len(want) + 1):
             if want and [token for token, _ in row[i : i + len(want)]] == want:
                 first, last = row[i][1], row[i + len(want) - 1][1]

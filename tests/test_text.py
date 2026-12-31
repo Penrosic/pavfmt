@@ -141,3 +141,31 @@ def test_text_that_stands_askew_or_goes_with_the_camera_was_filmed():
     assert text._filmed(Steps, Track([seen(100, 0), seen(160, 30)]), [])
     assert not text._filmed(Steps, Track([seen(100, 0), seen(100, 30)]), [])
     assert text._filmed(Steps, Track([seen(100, 0, 12.0)]), [])
+
+
+@pytest.mark.parametrize("style", ["cut", "slide", "fade"])
+def test_last_frames_explain_how_letters_leave(style):
+    frames = {}
+    for i in range(20):
+        step = max(0, i - 6)
+        image = np.zeros((100, 280), np.uint8)
+        if i < 16:
+            x = 40 + (step * 12 if style == "slide" else 0)
+            cv2.putText(image, "OPEN", (x, 65), 0, 1, 240 - (24 * step if style == "fade" else 0), 2)
+        frames[i] = image
+    seen = line("OPEN", (38, 39, 130, 72))
+    track = Track([seen])
+    text.Follower(track, seen, frames, 1, [], np.zeros(20, bool)).leave()
+    assert track.exit == style
+    assert abs(track.last - 16) <= 1
+
+
+def test_clock_keeps_observed_readings_and_excludes_still_text():
+    def reading(value, ms):
+        return Event("text", "text", ms, ms + 1000, data={"text": value, "box": [10, 5, 60, 25]})
+
+    events = [reading(x, i * 1000) for i, x in enumerate(["1:59", "2:00", "2:01"])]
+    (clock,) = text.clocks(events)
+    assert clock.end == 3000
+    assert clock.data["clock"] == [[0, "1:59"], [1000, "2:00"], [2000, "2:01"]]
+    assert len(text.clocks([reading("1:59", t) for t in (0, 1000)])) == 2
