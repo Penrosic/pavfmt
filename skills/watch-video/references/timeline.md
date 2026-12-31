@@ -39,11 +39,11 @@ Boxes are `[x, y, w, h]` in source pixels. Levels are dB. Pan runs from -1 (left
 | music | `beat` | `down` (true on beat one of a bar), `bar` |
 | music | `section` | the same instruments play on. `label`: intro (before the bass comes in), build (rises, no bass yet), drop (full again after a build or break, or clearly fuller than before), steady, break (no bass for a while), outro. None when that is in doubt. `level` against the loudest section, `bass` |
 | music | `stop` | the music is out for a moment |
-| sound | `effect` | `shape`: whoosh, riser, impact, click, pop, glitch, tone, other. `onset`, `peak`, `level` (dB above what surrounds it), `pan`, `to_pan` (when it travels), `same` (one number for the same sound used again), `labels` |
+| sound | `effect` | `shape`: whoosh, riser, impact, click, pop, glitch, tone, other. `onset`, `peak`, `level` (dB above what surrounds it), `pan`, `to_pan` (when it travels), `same` (one number for the same sound used again), `labels`, `names` (the ten likeliest sound names with their scores, to search in). `earlier`: ms by which a riser may begin before its `start` at the most, where music covers its beginning |
 | sound | `ambience` | `labels`, `level` (dBFS) |
 | sound | `duck` | music pulled down: `depth` |
 | sound | `silence`, `fade_in`, `fade_out` | |
-| sound | `loudness` | whole clip: `lufs`, `peak` (dBTP), `range` (LU) |
+| sound | `loudness` | whole clip: `lufs`, `peak` (dBTP), `range` (LU). `loudest`: start and end of its loudest 0.4 s, `loudest_lufs`, `loudest_lead` (dB over any moment a second away) |
 
 A link joins a sound to a picture. The sound is an `effect`, or a `speech` that starts before or after its own shot: `sound`, `picture`, `offset`, `point`, `conf`, `also`.
 `offset` is sound time minus picture time. Negative means the sound comes first. `point` says which part of the sound was compared:

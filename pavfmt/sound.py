@@ -65,6 +65,12 @@ def loudness(sound: np.ndarray) -> dict:
         facts["lufs"] = round(float(db(kept.mean())) - 0.691, 1)
     if len(kept := gated(windows(30), -20)) > 20:
         facts["range"] = round(float(np.ptp(np.percentile(db(kept), [10, 95]))), 1)
+    if "lufs" in facts:
+        short = db(windows(4)) - 0.691
+        at = int(short.argmax())
+        rest = short[np.abs(np.arange(len(short)) - at) > 10]  # a second away it is another moment
+        if len(rest):
+            facts |= {"loudest": [at * 100, at * 100 + 400], "loudest_lufs": round(float(short[at]), 1), "loudest_lead": round(float(short[at] - rest.max()), 1)}
     return facts
 
 
@@ -616,7 +622,28 @@ def measure(mono, left, right, voice, power, bed, over, centres, a: int, b: int,
     row["bands"] = extra.mean(0)
     row["like"] = alike(row["bands"], voice[a:b].mean(0))
     row["shape"] = shape(row)
+    if row["shape"] == "riser":
+        first, before = foot(power, bed, use, int(start / STEP), a + p)
+        row["start"], row["earlier"] = first * STEP, round(before * STEP)  # not in `err`: its end, by which it is placed, is exact
     return row
+
+
+def foot(power: np.ndarray, bed: np.ndarray, use: np.ndarray, start: int, peak: int) -> tuple[int, float]:
+    """The row a riser is heard from, and how many rows earlier it may begin at the most, for music covers the start of most.
+
+    It is heard as far back as its bands are above their bed, 36 dB under its peak at the least. Where it is covered before that, it is taken to
+    climb as evenly in dB as from there on: those that climb by another curve begin later.
+    """
+    low = max(0, peak - 5000 // STEP)
+    whole, under = (mean_near(x[low : peak + 1][:, use].sum(1), 21) for x in (power, bed))
+    own = mean_near(np.maximum(power[low : peak + 1][:, use] - bed[low : peak + 1][:, use], 0).sum(1), 21)
+    top = own[-20:].max()
+    clear = (whole > 1.25 * under) & (own > 10**-3.6 * top)
+    first = start - low
+    while first > 0 and clear[max(0, first - 20) : first].any():  # a drum in between is no end
+        first -= 1
+    climbed = max(float(db(top / own[first : first + 20].mean())), 3)
+    return low + first, min(max(36 / climbed - 1, 0) * (len(own) - first), first)
 
 
 def alike(one: np.ndarray, other: np.ndarray) -> float:
@@ -678,6 +705,7 @@ def name_effects(found: list[dict], mono16: np.ndarray, words: list[Event]) -> N
         gain = np.where(dull, 0, score - np.maximum(old - 0.02, 0))
         best = [i for i in gain.argsort()[::-1][:2] if gain[i] > 0.12]
         f["labels"] = [[names[i], round(float(score[i]), 2)] for i in best]
+        f["names"] = [[names[i], round(float(score[i]), 3)] for i in np.where(dull, 0, score).argsort()[::-1][:10] if score[i] >= 0.005]  # to be asked for, not to be told
         told = next((TELLS[names[i]] for i in best if names[i] in TELLS and gain[i] > 0.2), None)
         if told and (f["shape"] == "other" or {f["shape"], told} in ({"pop", "click"}, {"pop", "tone"}, {"impact", "tone"}) and gain[best[0]] > 0.4):
             f["shape"] = told
@@ -776,7 +804,7 @@ def run(job: Job) -> None:
     used_again(kept)
     for f in kept:
         data = {"shape": f["shape"], "onset": round(f["start"], 1), "peak": round(f["peak"], 1), "level": round(f["level"], 1), "pan": f["pan"]}
-        add("effect", f["start"], f["end"], f["sure"], 5 if f["hit"] else 25, "sound over its bed", **data, **{k: f[k] for k in ("same", "labels") if f.get(k)})
+        add("effect", f["start"], f["end"], f["sure"], 5 if f["hit"] else 25, "sound over its bed", **data, **{k: f[k] for k in ("earlier", "same", "labels", "names") if f.get(k)})
     if not kept:
         job.absent.append("sound effects")
     music.add_sections(job, lifted, voice, heard.centres)

@@ -1,6 +1,7 @@
 from types import SimpleNamespace
 
 import numpy as np
+import pytest
 
 from pavfmt import hearing, sound
 from pavfmt.core import Event
@@ -41,8 +42,18 @@ def test_loudness_is_the_same_when_long_sound_is_taken_in_parts(monkeypatch):
     monkeypatch.setattr(sound, "PART", 4 * RATE, raising=False)
     work = hearing.filtered
     monkeypatch.setattr(hearing, "filtered", lambda x, answer: (at_once.append(len(x)), work(x, answer))[1])
-    assert sound.loudness(song) == whole and set(whole) == {"peak", "lufs", "range"}
+    assert sound.loudness(song) == whole and {"peak", "lufs", "range"} <= set(whole)
     assert max(at_once) <= 6 * RATE  # a part and a second on each side
+
+
+def test_the_loudest_moment_is_told_and_by_how_much():
+    x = 0.05 * np.random.default_rng(20).standard_normal(12 * RATE)
+    x[7 * RATE : 7 * RATE + RATE // 2] *= 4  # 12 dB
+    x[3 * RATE : 3 * RATE + RATE // 2] *= 2
+    facts = sound.loudness(both(x))
+    start, end = facts["loudest"]
+    assert 6950 <= start and end <= 7550 and abs(facts["loudest_lead"] - 6) < 0.7
+    assert "loudest" not in sound.loudness(both(x[int(6.2 * RATE) : int(8.3 * RATE)]))  # nothing is a second away from its middle
 
 
 def test_silence_and_fades():
@@ -72,7 +83,17 @@ def test_a_sweep_that_climbs_to_its_end_is_a_riser_not_a_chime():
     p = np.linspace(0, 1, 2 * RATE)
     x = 0.0005 * np.random.default_rng(14).standard_normal(6 * RATE)
     x[2 * RATE : 4 * RATE] += 0.4 * np.sin(2 * np.pi * np.cumsum(180 * 8**p) / RATE) * p**2.2
-    assert [f["shape"] for f in effects(x)] == ["riser"]
+    ((shape, start),) = [(f["shape"], f["start"]) for f in effects(x)]
+    assert shape == "riser" and abs(start - 2300) < 150  # its first tenth is 44 dB under its end
+
+
+@pytest.mark.parametrize("climb", (lambda p: p**2.2, lambda p: p**4, lambda p: 10 ** (3 * p - 3)))
+def test_a_riser_that_music_covers_says_how_much_earlier_it_may_begin(monkeypatch, climb):
+    x, loud = song(), climb(np.linspace(0, 1, 2 * RATE))
+    x[6 * RATE : 8 * RATE] += 0.4 * hearing.filtered(np.random.default_rng(19).standard_normal(2 * RATE), hearing.butterworth(1500, None, 2)) * loud
+    begins = 6000 + np.argmax(loud > 10**-1.8) / RATE * 1000  # 36 dB under its peak
+    (one,) = [f for f in over_music(monkeypatch, x) if f["shape"] == "riser"]
+    assert one["start"] > begins + 200 and one["start"] - one["earlier"] < begins
 
 
 def test_the_same_whoosh_used_often_is_heard_every_time():
