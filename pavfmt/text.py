@@ -7,10 +7,12 @@ forth from the frame it was read in by comparing its pixels, which gives times e
 from __future__ import annotations
 
 import re
+from bisect import bisect_left, bisect_right
 from collections import Counter, deque
 from dataclasses import dataclass, field, replace
 from difflib import SequenceMatcher
 from functools import cache, cached_property
+from unicodedata import normalize
 
 import cv2
 import numpy as np
@@ -36,6 +38,10 @@ LABELS = 100  # small interface texts told for a minute of video
 FULL = 15  # small lines on screen from which on only what stays and reads well is kept
 WIDE = "\u3040-\u30ff\u3400-\u9fff\uf900-\ufaff"  # scripts written without spaces: each sign counts as a word
 WORD = re.compile(rf"[{WIDE}]|[^\s{WIDE}]+")
+NUMBER = re.compile(r"\d(?:[\d.,:]*\d)?")
+LOST = 400  # ms a line can go unread, twice or more, and still be the same one
+PAUSE = 10_000  # ms between two captions of one lane
+TICK = 1100  # ms a number that runs shows one value at most. Slower ones are texts that follow each other
 
 
 @dataclass
@@ -146,12 +152,12 @@ class Reader:
 def run(job: Job) -> None:
     reader = Reader()
     places = stroke_changes(job)
-    moments = reading_frames(places.sum((1, 2)), job.media.frame_ms)
-    tracks = link(job, look(job, reader, moments, places), moments)
+    moments = reading_frames(places, job.media.frame_ms)
+    tracks = count(job, reader, link(job, look(job, reader, moments, places), moments))
     short = min(job.media.width, job.media.height)
     tracks = fair_copy(reader, thin_out(tracks, short, job.media.frame_ms), short)
     follow(job, tracks)
-    settle(tracks)
+    settle(job, tracks)
     events = group(job, tracks)
     roles(job, events)
     share_highlight(events)
@@ -169,11 +175,17 @@ def run(job: Job) -> None:
 # When to read
 
 
-def _strokes(luma: np.ndarray) -> np.ndarray:
+def _strokes(luma: np.ndarray) -> list[np.ndarray]:
+    """Light and dark strokes, kept apart: with its outline, one letter covers the same ground as another."""
     kernel = cv2.getStructuringElement(cv2.MORPH_RECT, (5, 5))
-    bright = cv2.morphologyEx(luma, cv2.MORPH_TOPHAT, kernel)
-    dark = cv2.morphologyEx(luma, cv2.MORPH_BLACKHAT, kernel)
-    return cv2.threshold(cv2.max(bright, dark), 34, 1, cv2.THRESH_BINARY)[1]
+    sides = (cv2.morphologyEx(luma, side, kernel) for side in (cv2.MORPH_TOPHAT, cv2.MORPH_BLACKHAT))
+    return [cv2.threshold(side, 34, 1, cv2.THRESH_BINARY)[1] for side in sides]
+
+
+def _changed(one: np.ndarray, two: np.ndarray) -> float:
+    """The largest mean change of a block of 15 px. Noise does not add up in it, a slow fade does."""
+    gap = cv2.absdiff(one, two).astype(np.float32)
+    return float(cv2.resize(gap, (max(1, gap.shape[1] // 15), max(1, gap.shape[0] // 15)), interpolation=cv2.INTER_AREA).max())
 
 
 def stroke_changes(job: Job) -> np.ndarray:
@@ -184,39 +196,49 @@ def stroke_changes(job: Job) -> np.ndarray:
     else:
         width = round(media.width * min(1, GATE / min(media.width, media.height)))
         pictures = ((f.index, f.image) for f in media.frames(width=width, fmt="gray"))
-    found, before, grow = None, None, np.ones((3, 3), np.uint8)
+    found, before, last, drift, near = None, None, None, 0.0, np.ones((3, 3), np.uint8)
     for i, picture in pictures:
         h, w = picture.shape
         if found is None:
             found = np.zeros((len(media.times), h // 9, w // 9), bool)
-        if before is not None and scan.change[i] < QUIET:
+        drift += scan.change[i]
+        if before and (drift < QUIET or scan.change[i] < QUIET and _changed(picture, last) < QUIET):
             continue
-        now = _strokes(picture)
-        wide = cv2.dilate(now, grow)
-        if before is not None:
+        drift, now = 0.0, _strokes(picture)
+        if before:
             step = scan.step[i] * (w / media.width, w / media.width, 1, 1)
-            if np.abs(step[:2]).max() > 0.7 or abs(step[2]) > 0.003:
-                before = [warp(b, step, cv2.BORDER_CONSTANT) for b in before]
-            fresh = (now & (1 - before[1])) | (before[0] & (1 - wide))
+            moves = np.abs(step[:2]).max() > 0.7 or abs(step[2]) > 0.003
+            rests = np.abs(step[:2]).max() < 0.1 and abs(step[2]) < 0.0005
+            fresh = np.zeros_like(picture)
+            for old, new in zip(before, now):
+                old = warp(old, step, cv2.BORDER_CONSTANT) if moves else old
+                fresh = cv2.max(fresh, cv2.max(cv2.subtract(new, cv2.dilate(old, near)), cv2.subtract(old, cv2.dilate(new, near))))
+                if rests:  # nothing drifts, so no room is needed, and a 2 that becomes a 3 would hide in it
+                    other = cv2.threshold(cv2.absdiff(picture, last), 60, 1, cv2.THRESH_BINARY)[1]
+                    fresh = cv2.max(fresh, cv2.min(other, cv2.max(old, new)))
             places = cv2.resize(np.float32(fresh), found.shape[:0:-1], interpolation=cv2.INTER_AREA) > 0.14
             if places.sum() >= 2:
                 found[i] = places
-        before = now, wide
+        before, last = now, picture
     return found
 
 
-def reading_frames(changes: np.ndarray, frame_ms: float) -> list[int]:
+def reading_frames(places: np.ndarray, frame_ms: float) -> list[int]:
     """One frame for each stretch without a change, and one now and then where nothing ever holds still."""
     longest, least, wait = round(500 / frame_ms), max(2, round(65 / frame_ms)), max(2, round(50 / frame_ms))
+    changes = places.sum((1, 2))
     moved = np.flatnonzero(changes[1:] >= 2) + 1
     busy = longest * (1 if len(moved) > 0.5 * len(changes) else 3)  # in a screen recording what moves is read once it stops
     edges = [0, *moved, len(changes)]
     reads = []
-    for a, b in zip(edges, edges[1:]):
-        if b - a >= least:
+    long = [b - a >= least for a, b in zip(edges, edges[1:])]
+    for k, (a, b) in enumerate(zip(edges, edges[1:])):
+        if long[k]:
             reads += [min(a + wait, b - 1), *range(a + wait + 4 * longest, b, 4 * longest)] + ([b - 1] if b - a > longest else [])
         elif not reads or a - reads[-1] >= busy:
             reads.append(a)
+        elif k < len(long) - 1 and long[k - 1] and long[k + 1] and (places[a] & places[b]).sum() > 0.5 * max(changes[a], changes[b]):
+            reads.append(a)  # it came and went in one place, with stillness on both sides
     return sorted({int(r) for r in reads})
 
 
@@ -234,6 +256,7 @@ def look(job: Job, reader: Reader, moments: list[int], places: np.ndarray) -> di
     for frame in media.frames(pick=set(moments)):
         bgr = frame.image[..., ::-1]
         areas = _areas(places[asked + 1 : frame.index + 1].any(0), known, bgr.shape)
+        areas += [_whole_lines(k.box, [k], bgr.shape) for k in known if _ran_on(k, bgr) and not any(_touch(k.box, a) for a in areas)]
         share = sum(np.prod(a[2:] - a[:2]) for a in areas) / np.prod(picture[2:] - picture[:2])
         patience = 4000 if areas else 1900  # a still picture is looked at whole once, in case a part was read half faded
         if whole < 0 or share > 0.6 or (frame.index - whole) * media.frame_ms > patience:
@@ -247,7 +270,7 @@ def look(job: Job, reader: Reader, moments: list[int], places: np.ndarray) -> di
         for corners in _worth_reading(corners_here, min(bgr.shape[:2])):
             crop, box = _upright(bgr, corners)
             tilt = float(np.degrees(np.arctan2(*(corners[1] - corners[0])[::-1])))
-            ink = cv2.resize(cv2.cvtColor(crop, cv2.COLOR_BGR2GRAY), (max(16, round(32 * crop.shape[1] / crop.shape[0])), 32))
+            ink = _inked(crop)
             if twin := _seen_before(ink, box, known, read):
                 move = np.tile((box[:2] + box[2:] - twin.found[:2] - twin.found[2:]) / 2, 2)
                 if np.abs(move).max() < 3:
@@ -263,8 +286,20 @@ def look(job: Job, reader: Reader, moments: list[int], places: np.ndarray) -> di
             read.setdefault(ink.shape[1] // 8, deque(maxlen=40)).append(line)
             lines.append(line)
         known = lines
-        found[frame.index] = [line for line in lines if _believable(line)]
+        found[frame.index] = [line for line in lines if _believable(line) or _may_count(line)]
     return found
+
+
+def _ran_on(line: Line, bgr: np.ndarray) -> bool:
+    """Whether a number became another one. In small print that is too little to show up as a change of strokes."""
+    if abs(line.tilt) >= 4 or not NUMBER.search(line.text):
+        return False
+    x0, y0, x1, y1 = (int(v) for v in line.found.clip(0, [*bgr.shape[1::-1]] * 2))
+    return _alike(line.ink, _inked(bgr[y0:y1, x0:x1])) < 0.9
+
+
+def _inked(crop: np.ndarray) -> np.ndarray:
+    return cv2.resize(cv2.cvtColor(crop, cv2.COLOR_BGR2GRAY), (max(16, round(32 * crop.shape[1] / crop.shape[0])), 32))
 
 
 def _worth_reading(found: list[np.ndarray], short: int) -> list[np.ndarray]:
@@ -396,10 +431,10 @@ def _draft(reader: Reader, crops: list[np.ndarray]) -> list[Reading]:
 
 
 def _fair(reader: Reader, crops: list[np.ndarray]) -> list[Reading]:
-    """The best reading there is. After a dozen lines in vain, the Hindi reader is kept for large letters."""
+    """The best reading there is. After a few lines in vain, the Hindi reader is kept for large letters."""
     found = reader.read(crops, READ) if crops else []
     lost = [i for i, (_, conf, _) in enumerate(found) if conf < 0.7 and crops[i].shape[1] > 1.3 * crops[i].shape[0]]
-    if reader.vain >= 12:
+    if reader.vain >= 4:
         lost = [i for i in lost if crops[i].shape[0] > 45]
     for i, other in zip(lost, reader.read([crops[i] for i in lost], READ_HINDI) if lost else []):
         reader.vain += 1
@@ -424,15 +459,20 @@ def thin_out(tracks: list[Track], short: int, frame_ms: float) -> list[Track]:
 
 def _settled(line: Line, short: int) -> bool:
     """Whether the quick reader is good enough here: sure, and with its spaces in place."""
+    if re.search(f"[{WIDE}]", line.text):
+        return line.conf > 0.99  # these scripts have no spaces to lose
     return line.conf > (0.99 if line.height > 0.02 * short else 0.94) and (" " in line.text or len(line.text) < 5)
 
 
 def fair_copy(reader: Reader, tracks: list[Track], short: int) -> list[Track]:
     """Read each text once more with the better model, and drop what stays in doubt."""
     kept, drafts = [], [t.full for t in tracks]
-    open_ = [d for t, d in zip(tracks, drafts) if not _settled(d, short) and not (t.crowd > FULL and d.height < 0.03 * short)]
+    open_ = [d for t, d in zip(tracks, drafts) if not (t.counts or _settled(d, short) or t.crowd > FULL and d.height < 0.03 * short)]
     better = dict(zip(map(id, open_), _fair(reader, [d.crop for d in open_])))
     for track, line in zip(tracks, drafts):
+        if track.counts:
+            kept.append(track)
+            continue
         edge = np.subtract(line.at, line.edge[0]) / max(line.edge[1] - line.edge[0], 1)
         text, conf, at = better.get(id(line)) or (line.text, line.conf, edge)
         agree = SequenceMatcher(None, _plain(text), _plain(line.text)).ratio()
@@ -505,6 +545,12 @@ def _believable(line: Line) -> bool:
     return line.conf >= 0.6
 
 
+def _may_count(line: Line) -> bool:
+    """A number too unsure to be told by itself. `count` drops it unless it turns out to run."""
+    line.text = _digits(line.text) if line.conf > SURE else line.text
+    return line.conf > SURE and bool(re.fullmatch(r"\d\d+", line.text))
+
+
 def _upright(bgr: np.ndarray, corners: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
     """The line turned level, and its box."""
     h, w = bgr.shape[:2]
@@ -521,7 +567,7 @@ def _upright(bgr: np.ndarray, corners: np.ndarray) -> tuple[np.ndarray, np.ndarr
 
 def _measured(line: Line, crop: np.ndarray) -> Line:
     """Fit the box to the ink, and take the letters' colour and height."""
-    if crop.shape[0] > 90 and crop.shape[1] == round(line.box[2] - line.box[0]):  # large letters need no more than this
+    if crop.shape[0] > 90:  # large letters need no more than this
         half = _measured(replace(line, box=line.box / 2, at=[x / 2 for x in line.at]), cv2.resize(crop, (crop.shape[1] // 2, crop.shape[0] // 2), interpolation=cv2.INTER_AREA))
         if half.mask is None:
             return replace(half, box=line.box, at=line.at, height=2 * half.height)
@@ -604,8 +650,10 @@ class Track:
     enter: str = "cut"
     power: dict[int, float] = field(default_factory=dict)  # strength of the line in each frame before it was read
     exit: str = "cut"
+    back: Track | None = None  # the way it left, seen backwards
     best: Line | None = None
     crowd: int = 0  # small lines on screen with it
+    counts: dict | None = None  # first and last value and speed of a number that runs
 
     @property
     def full(self) -> Line:
@@ -622,7 +670,8 @@ class Track:
 
 
 def _plain(text: str) -> str:
-    return "".join(c for c in text.lower() if c.isalnum())
+    """Letters and digits only, without accents: the reader puts one on or leaves it out from frame to frame."""
+    return "".join(c for c in normalize("NFKD", text.lower()) if c.isalnum())
 
 
 def _flipped(one: Line, two: Line) -> bool:
@@ -642,16 +691,28 @@ def _same(old: Line, new: Line) -> str:
     row = near[1] < 0.6 * max(old.tall, new.tall)
     if a == b:
         return "same" if near.max() < max(4 * new.tall, 80) or len(a) > 5 else ""
-    if not row:
+    if not row or _other_number(old, new):
         return ""
     starts = abs(old.box[0] - new.box[0]) < 0.8 * new.tall or near[0] < 0.8 * new.tall
-    if starts and len(b) > len(a) and SequenceMatcher(None, a, b[: len(a)]).ratio() > 0.8:
-        return "grown"
+    if starts and len(b) > len(a) and (SequenceMatcher(None, a, b[: len(a)]).ratio() > 0.8 or len(a) > 3 and b[1 : len(a) + 1] == a):
+        return "grown"  # its first letter can be cut off while it comes in
     if starts and len(a) > len(b) and SequenceMatcher(None, b, a[: len(b)]).ratio() > 0.8 and len(b) > 1:
         return "shrunk"
     alike = SequenceMatcher(None, a, b).ratio()
     unsure = min(old.conf, new.conf) < 0.9 or _alike(old.ink, new.ink) > (0.8 if alike > 0.75 else 0.93)
     return "same" if alike > 0.6 and unsure and _overlap(old.box, new.box) > 0.4 else ""
+
+
+def _other_number(old: Line, new: Line) -> bool:
+    """The same words around another number, and not one number misread."""
+    if min(old.conf, new.conf) < SURE or _around(old.text) != _around(new.text) or re.sub(r"\D", "", old.text) == re.sub(r"\D", "", new.text):
+        return False
+    return _alike(old.ink, new.ink) < 0.93
+
+
+def _around(text: str) -> str:
+    """What stands around the numbers. Marks and gaps come and go from reading to reading."""
+    return re.sub(r"[^\w#%$€£¥]", "", NUMBER.sub("#", text))
 
 
 def link(job: Job, seen: dict[int, list[Line]], moments: list[int]) -> list[Track]:
@@ -660,7 +721,7 @@ def link(job: Job, seen: dict[int, list[Line]], moments: list[int]) -> list[Trac
     missed: dict[int, int] = {}
     for place, moment in enumerate(moments):
         lines = list(seen.get(moment, []))
-        pairs = [(np.abs(t.lines[-1].middle - line.middle).sum(), k, i) for k, t in enumerate(live) for i, line in enumerate(lines) if _same(t.lines[-1], line)]
+        pairs = [(np.abs(t.lines[-1].middle - line.middle).sum(), k, i) for k, t in enumerate(live) for i, line in enumerate(lines) if _same(t.lines[-1], line) and not any(_other_number(x, line) for x in t.lines[-3:])]
         used_t, used_l = set(), set()
         for _, k, i in sorted(pairs):
             if k not in used_t and i not in used_l:
@@ -673,7 +734,8 @@ def link(job: Job, seen: dict[int, list[Line]], moments: list[int]) -> list[Trac
                 if id(track) not in missed:
                     track.after = moment
                 missed[id(track)] = missed.get(id(track), 0) + 1
-                if missed[id(track)] > 1:
+                lost = job.media.times[min(moment, len(job.media.times) - 1)] - job.media.times[track.lines[-1].frame]
+                if missed[id(track)] > 1 and lost > LOST:
                     done.append(track)
                     continue
             still.append(track)
@@ -683,6 +745,190 @@ def link(job: Job, seen: dict[int, list[Line]], moments: list[int]) -> list[Trac
         if id(track) not in missed:
             track.after = len(job.media.times)
     return done + live
+
+
+def _value(number: str) -> float:
+    """What a printed number is worth, in seconds when it is a clock."""
+    total = 0.0
+    for part in number.split(":"):
+        part = re.sub(r"[.,](?=\d{3}(?:\D|$))", "", part) if part.count(",") + part.count(".") > 1 or "," in part else part
+        whole, _, rest = part.replace(",", ".").partition(".")
+        total = 60 * total + float(f"{whole or 0}.{rest.replace('.', '') or 0}")
+    return total
+
+
+def _climb(values: list[float]) -> list[int]:
+    """Places of the longest run that never falls."""
+    tails: list[float] = []
+    ends: list[int] = []
+    before = []
+    for i, v in enumerate(values):
+        k = bisect_right(tails, v)
+        tails[k:], ends[k:] = [v, *tails[k + 1 :]], [i, *ends[k + 1 :]]
+        before.append(ends[k - 1] if k else -1)
+    run, i = [], ends[-1] if ends else -1
+    while i >= 0:
+        run.append(i)
+        i = before[i]
+    return run[::-1]
+
+
+def count(job: Job, reader: Reader, tracks: list[Track]) -> list[Track]:
+    """Tell the values of a number that runs, such as a clock or a percentage, as one text."""
+    chains: list[list[Track]] = []
+    for track in sorted(tracks, key=lambda t: t.lines[0].frame):
+        line = track.lines[0]
+        for chain in chains:
+            old = chain[-1].lines[-1]
+            gap = job.media.times[line.frame] - job.media.times[old.frame]
+            if 0 < gap < 2 * TICK and _other_number(old, line) and _in_place(old, line):
+                chain.append(track)
+                break
+        else:
+            chains.append([track])
+    runs = [c for c in chains if len(c) > 1]
+    seen = _reread(job, reader, [(c, _inside(job, c)) for c in runs])
+    runs = [c for c in runs if len({t.lines[0].text for t in c} | {text for _, text, _ in seen[id(c)]}) > 2]
+    for key, more in _reread(job, reader, [(c, _outside(job, c)) for c in runs]).items():
+        seen[key] += more
+    path: dict[int, np.ndarray] = {}  # where a followed number was
+    for chain in chains:
+        whole = _counted(job, chain, seen[id(chain)]) if any(chain is c for c in runs) else None
+        for track in [] if whole else chain:
+            if _passes_by(job, track, tracks) and not _on(path, track.lines[0]):
+                more = _pursued(job, reader, track)
+                if whole := _counted(job, [track], more):
+                    path |= {f: box for f, _, box in more}
+                    break
+        if whole:
+            chain[:] = [whole]
+    return [t for chain in chains for t in chain if t.counts or any(map(_believable, t.lines)) and not _on(path, t.lines[0])]
+
+
+def _on(path: dict[int, np.ndarray], line: Line) -> bool:
+    """Whether a line is one more reading of a number that was followed."""
+    near = min(path, key=lambda f: abs(f - line.frame), default=None)
+    return near is not None and abs(near - line.frame) < 15 and np.abs((path[near][:2] + path[near][2:]) / 2 - line.middle).max() < 2 * line.tall
+
+
+def _passes_by(job: Job, track: Track, tracks: list[Track]) -> bool:
+    """A number by itself that is soon lost again, such as the display of something held in a hand."""
+    line, short, small = track.lines[0], 1000 / job.media.frame_ms, job.scan.small
+    beside = sum(t.lines[0].frame <= line.frame < t.after for t in tracks)
+    alone = len(_around(line.text)) < 3 and "#" in _around(line.text) and track.after - line.frame < short and beside < 5
+    if not alone or small is None:
+        return alone
+    # A label that comes and goes is still in between. What runs, or is held in a hand, is not.
+    x0, y0, x1, y1 = (int(v) for v in (line.box + line.tall * np.array([-1, -1, 1, 1])).clip(0) * small.shape[2] / job.media.width)
+    around = small[line.frame : max(track.after - 1, line.frame + round(short / 3)), y0 : y1 + 1, x0 : x1 + 1]
+    return sum(_changed(a, b) > QUIET for a, b in zip(around, around[1:])) > len(around) / 4
+
+
+def _pursued(job: Job, reader: Reader, track: Track) -> list[tuple[int, str, np.ndarray | None]]:
+    """Read such a number every tenth of a second before and after, wherever it goes, until it is lost, stands still or the shot ends."""
+    media, step, around = job.media, max(1, round(100 / job.media.frame_ms)), _around(track.lines[0].text)
+    cuts = [0, *(int(np.searchsorted(media.times, e.start - 1)) for e in job.of("cut")), len(media.times)]
+    found = []
+    for way, line in ((-1, track.lines[0]), (1, track.lines[-1])):
+        low, high = max(c for c in cuts if c <= line.frame), min(c for c in cuts if c > line.frame)
+        middle, last, missed, same = line.middle, line.frame, 0, 0
+        while missed < 15 and same < 30 and (ahead := [i for k in range(1, 11) if low <= (i := last + way * k * step) < high]):
+            last, missed = ahead[-1], missed + len(ahead)  # also when none of them can be decoded
+            for frame in sorted(media.frames(pick=set(ahead)), key=lambda f: way * f.index):
+                x0, y0 = np.maximum(middle - (5 * line.tall, 4 * line.tall), 0).astype(int)
+                x1, y1 = (middle + (5 * line.tall, 4 * line.tall)).astype(int)
+                near = frame.image[y0:y1, x0:x1, ::-1].copy()
+                crops = [_upright(near, c) for c in _joined(reader.find(near, 1))]
+                crops = [(crop, box + (x0, y0, x0, y0)) for crop, box in crops if 0.6 < (box[3] - box[1]) / (line.found[3] - line.found[1]) < 1.6]
+                reads = [(_digits(text), box) for (text, conf, _), (_, box) in zip(reader.read([c for c, _ in crops], DRAFT) if crops else [], crops) if conf > 0.6]
+                reads = [(text, box) for text, box in reads if _around(text) == around]
+                if reads:
+                    text, box = min(reads, key=lambda r: np.abs((r[1][:2] + r[1][2:]) / 2 - middle).sum())
+                    same = same + 1 if found and found[-1][1] == text else 0
+                    middle, missed = (box[:2] + box[2:]) / 2, sum(way * i > way * frame.index for i in ahead)
+                    found.append((frame.index, text, box))
+    return found
+
+
+def _digits(text: str) -> str:
+    """Letters that the reader takes for digits, where a digit stands beside them."""
+    return text.translate(str.maketrans("OoQSsBIlZ", "000558112")) if any(c.isdigit() for c in text) else text
+
+
+def _in_place(old: Line, new: Line) -> bool:
+    """One of the ends or the middle stays where it was, and so does the size."""
+    aside = min(abs(old.box[0] - new.box[0]), abs(old.box[2] - new.box[2]), abs(old.middle[0] - new.middle[0]))
+    return aside < 0.5 * new.tall and abs(old.middle[1] - new.middle[1]) < 0.3 * new.tall and 0.6 < old.height / max(new.height, 1) < 1.6
+
+
+def _inside(job: Job, chain: list[Track]) -> list[int]:
+    """Frames between two values that were seen, where others may have shown."""
+    lines, apart = [line for t in chain for line in t.lines], max(1, round(100 / job.media.frame_ms))
+    pairs = [(old.frame, new.frame) for old, new in zip(lines, lines[1:]) if old.text != new.text]
+    return [i for a, b in pairs for i in range(a + 1, b, max(apart, (b - a) // 20))]
+
+
+def _outside(job: Job, chain: list[Track]) -> list[int]:
+    """Frames before the first value that was seen and after the last."""
+    first, last, reach = chain[0].lines[0].frame, chain[-1].lines[-1].frame, round(1500 / job.media.frame_ms)
+    return [*range(max(chain[0].before + 1, first - reach), first), *range(last + 1, min(chain[-1].after, last + reach))]
+
+
+def _reread(job: Job, reader: Reader, asked: list[tuple[list[Track], list[int]]]) -> dict[int, list[tuple[int, str, np.ndarray | None]]]:
+    """Read the place of each chain in the frames asked for."""
+    wanted: dict[int, list[tuple[int, np.ndarray, bool]]] = {}
+    for chain, frames in asked:
+        lines = [line for t in chain for line in t.lines]
+        box = np.array([*np.min([x.box[:2] for x in lines], 0), *np.max([x.box[2:] for x in lines], 0)])
+        grows = np.ptp([x.box[2] - x.box[0] for x in lines]) > 0.4 * lines[0].tall
+        box = (box + (0.25 if grows else 0.1) * lines[0].tall * np.array([-1, -1, 1, 1])).clip(0).astype(int)
+        for i in frames:
+            wanted.setdefault(i, []).append((id(chain), box, grows))
+    found: dict[int, list[tuple[int, str, np.ndarray | None]]] = {id(c): [] for c, _ in asked}
+    crops, whose = [], []
+    for frame in job.media.frames(pick=set(wanted)) if wanted else ():
+        for key, (x0, y0, x1, y1), grows in wanted[frame.index]:
+            around = frame.image[y0:y1, x0:x1, ::-1].copy()
+            if grows:  # a shorter number leaves room, and what is seen there would be read as a digit
+                lines = _joined(reader.find(around, 1 if y1 - y0 < 90 else 0.5))
+                around = _upright(around, max(lines, key=cv2.contourArea))[0] if lines else None
+            if around is not None:
+                crops.append(around)
+                whose.append((key, frame.index))
+    for (key, frame), (text, conf, _) in zip(whose, reader.read(crops, DRAFT) if crops else []):
+        if conf > SURE:
+            found[key].append((frame, text, None))
+    return found
+
+
+def _counted(job: Job, chain: list[Track], more: list[tuple[int, str, np.ndarray | None]]) -> Track | None:
+    """The chain as one text, when its values climb or fall steadily, and faster than one reads them."""
+    around = _around(chain[-1].lines[0].text)
+    lines = [line for t in chain for line in t.lines if _around(line.text) == around]
+    where = {f: box for f, _, box in more if box is not None}
+    seen = sorted({(line.frame, line.text) for line in lines} | {(f, text) for f, text, _ in more if _around(text) == around})
+    printed = np.array([NUMBER.findall(text) for _, text in seen])
+    which = int(np.argmax([len(set(column)) for column in printed.T]))
+    values = [_value(n) for n in printed[:, which]]
+    up, down = _climb(values), _climb([-v for v in values])
+    kept = max(up, down, key=lambda run: (len({values[k] for k in run}), len(run)))
+    steps = [k for n, k in enumerate(kept) if not n or values[k] != values[kept[n - 1]]]  # where each value was first seen
+    typed = sum(printed[b, which].startswith(printed[a, which]) for a, b in zip(steps, steps[1:]))
+    ms = np.array([job.media.times[seen[k][0]] for k in steps])
+    if len(steps) < 3 or len(kept) < 0.7 * len(seen) or typed > len(steps) / 2 or np.median(np.diff(ms)) > TICK:
+        return None
+    jumps = np.abs(np.diff([values[k] for k in steps]))
+    if jumps.max() > 0.6 * jumps.sum():
+        return None  # one leap and little else: two numbers, or a number misread
+    late = steps[1:] if len(steps) > 3 else steps  # the first may have been there before the text came
+    speed = np.polyfit(ms[-len(late) :] / 1000, [values[k] for k in late], 1)[0]
+    first, last = kept[0], kept[-1]
+    ends = [replace(line, frame=seen[k][0], text=seen[k][1]) for line, k in ((lines[0], first), (lines[-1], last))]
+    ends = [replace(x, box=where[x.frame], found=where[x.frame], mask=None) if x.frame in where else x for x in ends]
+    inner = [line for line in lines if ends[0].frame < line.frame < ends[1].frame]
+    counts = {"from": str(printed[first, which]), "to": str(printed[last, which]), "per_second": float(f"{speed:.3g}")}
+    before, after = min(chain[0].before, ends[0].frame), max(chain[-1].after, ends[1].frame + 1)
+    return Track([ends[0], *inner, ends[1]], before=before, after=after, counts=counts | {"which": which})
 
 
 # Exact times
@@ -695,20 +941,23 @@ def follow(job: Job, tracks: list[Track]) -> None:
     total = len(media.times)
     reach = round(1500 / media.frame_ms)
     cuts = [int(np.searchsorted(media.times, e.start - 1)) for e in job.of("cut")]
-    still = job.scan.change < QUIET
+    drift = np.cumsum(job.scan.change)
     work = []
     for track in tracks:
         lines = track.lines
         work.append((max(track.before, lines[0].frame - reach), lines[0].frame, track, None, lines[0]))
         for old, new in zip(lines, lines[1:]):
-            if len(_plain(new.text)) > len(_plain(old.text)) and _same(old, new) == "grown":
+            if not track.counts and len(_plain(new.text)) > len(_plain(old.text)) and _same(old, new) == "grown":
                 work.append((max(old.frame, new.frame - reach), new.frame, track, old, new))
-        early = [x for x in lines if x.frame <= lines[0].frame + 2 * reach]
+        early = lines[:1] if track.counts else [x for x in lines if x.frame <= lines[0].frame + 2 * reach]
         whole = max(len(x.text) for x in early)
         rest = max((x for x in early if len(x.text) >= whole - 1), key=lambda x: (x.conf > SURE, x.frame))
         if track.crowd <= FULL or track.full.height > 0.03 * min(media.width, media.height):
             work.append((max(track.before, lines[0].frame - reach), rest.frame, track, "enter", rest))
-        work.append((lines[-1].frame, min(track.after + 1, lines[-1].frame + 2 * reach, total - 1), track, "leave", lines[-1]))
+        late = lines[-1:] if track.counts else [x for x in lines if x.frame >= lines[-1].frame - 2 * reach]
+        late = [x for x in late if len(x.text) >= max(len(y.text) for y in late) - 1]
+        full = [x for x in late if x.ink.std() >= 0.9 * max(y.ink.std() for y in late)][-1]  # not one already fading
+        work.append((full.frame, min(track.after + 1, lines[-1].frame + 2 * reach, total - 1), track, "leave", full))
         track.last = track.after
     work.sort(key=lambda w: w[1])
 
@@ -717,9 +966,9 @@ def follow(job: Job, tracks: list[Track]) -> None:
     for a, b, track, how, line in work:
         if not ratio or line.height / ratio < READABLE:
             closer.append((a, b, track, how, line))
-        elif not Follower(track, line, {i: small[i] for i in range(a, b + 1)}, ratio, cuts, still).settle(how):
+        elif not Follower(track, line, {i: small[i] for i in range(a, b + 1)}, ratio, cuts, drift).settle(how):
             if line.height > 0.018 * min(media.width, media.height):  # how small print came in is not worth another decode
-                closer += [w for w in work if w[2] is track and w[3] != "leave"]
+                closer += [w for w in work if w[2] is track and (w[3] == "leave") == (how == "leave")]
     closer = deque(sorted(closer, key=lambda w: w[1]))
     width = min(media.width, round(media.width * FOLLOW / min(media.width, media.height)))
     needed = {i for a, b, *_ in closer for i in range(a, b + 1)}
@@ -728,7 +977,7 @@ def follow(job: Job, tracks: list[Track]) -> None:
         held[frame.index] = frame.image
         while closer and closer[0][1] <= frame.index:
             a, b, track, how, line = closer.popleft()
-            Follower(track, line, {i: held[i] for i in range(a, b + 1) if i in held}, media.width / width, cuts, still).settle(how, True)
+            Follower(track, line, {i: held[i] for i in range(a, b + 1) if i in held}, media.width / width, cuts, drift).settle(how, True)
         oldest = min((w[0] for w in closer), default=frame.index)
         for i in [i for i in held if i < oldest]:
             del held[i]
@@ -816,29 +1065,53 @@ class Glow:
             self.track.words = [(w, frames[int(t)]) for (w, _), t in zip(self.words, times)]
 
 
-def settle(tracks: list[Track]) -> None:
+def _border(job: Job, old: Line, new: Line) -> int:
+    """The frame in which one line turns into the next. Lines that differ by a letter are too alike to be told apart by their looks."""
+    frames, _, luma, ratio = job.scan.window(job.media.times[old.frame], job.media.times[new.frame] + 1)
+    box = np.array([*np.minimum(old.box[:2], new.box[:2]), *np.maximum(old.box[2:], new.box[2:])]) / ratio
+    x0, y0, x1, y1 = (int(v) for v in np.ceil(box))
+    part = luma[:, y0:y1, x0:x1].astype(np.float32)
+    way = part[-1] - part[0]
+    way[np.abs(way) < 0.5 * np.abs(way).max()] = 0
+    share = ((part - part[0]) * way).sum((1, 2)) / max(float((way * way).sum()), 1)
+    return int(frames[np.argmax(share > 0.5)])
+
+
+def settle(job: Job, tracks: list[Track]) -> None:
     """A text cannot start under the one it replaces. Then what grew in strength faded in."""
     for track in tracks:
         read = track.lines[0].frame
         for old in tracks:
-            if old is not track and track.first < old.last <= read and old.lines[0].frame < read and _overlap(old.full.box, track.full.box) > 0.2:
+            in_place = old is not track and old.exit == "cut" and _overlap(old.full.box, track.full.box) > 0.2 and not _begins(old.full, track.full)
+            if in_place and track.first < old.last <= read and old.lines[0].frame < read:
                 track.first = old.last
+            elif in_place and old.lines[-1].frame < read < old.last:
+                old.last = track.first = _border(job, old.lines[-1], track.lines[0])
         track.words = [(w, max(f, track.first)) for w, f in track.words]
-        if track.enter != "cut":
-            continue
-        rise, longest = [], []
-        for i in sorted(i for i in track.power if i >= track.first - 1):
-            rise = [*rise, i] if rise and rise[-1] == i - 1 and track.power[i] > track.power[i - 1] + 0.02 else [i]
-            longest = max(longest, rise, key=len)
-        if len(longest) >= 4 and longest[0] <= track.first and track.power[longest[-1]] - track.power[longest[0]] > 0.5:
+        if track.enter == "cut" and _faded(track):
             track.enter = "fade"
+    for track in tracks:
+        if track.exit == "cut" and track.back and _faded(track.back):
+            track.exit = "fade"
+
+
+def _faded(track: Track) -> bool:
+    """Whether it grew in strength step by step from the first frame on. A slow fade has some frames between two steps."""
+    rise, longest = [], []
+    for i in sorted(i for i in track.power if i >= track.first - 1):
+        near = rise and i - rise[-1] <= 8
+        if near and abs(track.power[i] - track.power[rise[-1]]) <= 0.02:
+            continue
+        rise = [*rise, i] if near and track.power[i] > track.power[rise[-1]] else [i]
+        longest = max(longest, rise, key=len)
+    return len(longest) >= 4 and longest[0] <= track.first and track.power[longest[-1]] - track.power[longest[0]] > 0.5
 
 
 class Follower:
     """One line compared with itself over a run of frames."""
 
-    def __init__(self, track: Track, line: Line, frames: dict[int, np.ndarray], ratio: float, cuts: list[int], still: np.ndarray):
-        self.track, self.line, self.ratio, self.frames, self.still = track, line, ratio, frames, still
+    def __init__(self, track: Track, line: Line, frames: dict[int, np.ndarray], ratio: float, cuts: list[int], drift: np.ndarray):
+        self.track, self.line, self.ratio, self.frames, self.cuts, self.drift = track, line, ratio, frames, cuts, drift
         self.home = self.frames[line.frame]
         self.box = self._cells(line.box, 2)
         self.letters = self.bare = np.ones(self.home.shape, np.uint8)
@@ -867,6 +1140,13 @@ class Follower:
         x0, y0, x1, y1 = box / self.ratio
         x0, y0 = int(np.clip(x0 - pad, 0, w - 4)), int(np.clip(y0 - pad, 0, h - 4))
         return x0, y0, int(np.clip(np.ceil(x1 + pad), x0 + 4, w)), int(np.clip(np.ceil(y1 + pad), y0 + 4, h))
+
+    def alike(self, one: int, two: int) -> bool:
+        """Whether nothing much changed around the line between two frames."""
+        if abs(self.drift[one] - self.drift[two]) < QUIET:
+            return True
+        near = abs(one - two) > 1 or self.drift[max(one, two)] - self.drift[min(one, two)] < 3 * QUIET
+        return near and _changed(self._cut(self.frames[one], self.box), self._cut(self.frames[two], self.box)) < QUIET
 
     @staticmethod
     def _cut(image: np.ndarray, box: tuple[int, int, int, int]) -> np.ndarray:
@@ -909,14 +1189,22 @@ class Follower:
         ink = self._cut(self.letters, box) > 0
         home, under, now = (self._cut(x, box)[ink].astype(np.float32) for x in (self.home, self.under, image))
         way = home - under
-        if len(way) < 6 or np.abs(way).mean() < 0.25 * max(20.0, 2 * float(home.std())):
-            return None  # it was there already
+        if len(way) < 6 or np.abs(way).mean() < 5:
+            return None
+        solid = self._cut(self.bare, box)[ink] > 0
+        if 5 < solid.sum() < len(solid) - 5:  # the letters alone tell: what is behind them can be alike in both
+            there = np.abs(way[solid]).mean() < 0.15 * abs(float(np.median(home[solid]) - np.median(home[~solid])))
+        else:
+            one, two = home - home.mean(), under - under.mean()
+            there = float((one * two).sum()) > 0.78 * float(np.sqrt((one**2).sum() * (two**2).sum()))
+        if there:
+            return None  # already in the bare picture
         return float(((now - under) * way).sum() / (way * way).sum())
 
     def there(self, image: np.ndarray, box, shift: np.ndarray, reach: int) -> tuple[bool, float, float, np.ndarray]:
         """Whether the letters in a box are there, how alike and how strong they are, and where."""
         like, strength, place = self.find(image, box, shift, reach)
-        share = self.cover(image, box, place)
+        share = self.cover(image, box, shift)
         if share is not None and share < 0.15:
             return False, like, share, place  # what looks alike is the picture itself
         return _there(like, strength), like, strength if share is None else share, place
@@ -925,7 +1213,7 @@ class Follower:
         """Do one piece of work. False when it takes a closer look to tell."""
         if how == "leave":
             self.leave()
-            return True
+            return self.exit(close)
         if how == "enter":
             return self.enter(close)
         words = self.line.words()
@@ -950,12 +1238,13 @@ class Follower:
         """First frame from which each box stays filled up to the frame it was read in."""
         cells = [self._cells(b, 1) for b in boxes]
         first, open_ = [self.line.frame] * len(boxes), set(range(len(boxes)))
-        shift = np.zeros(2)
+        shift, looked = np.zeros(2), self.line.frame
         for i in sorted((i for i in self.frames if i < self.line.frame), reverse=True):
-            if self.still[i + 1] and all(first[k] == i + 1 for k in open_):
+            if self.alike(i, looked) and all(first[k] == i + 1 for k in open_):
                 for k in open_:
                     first[k] = i
                 continue
+            looked = i
             image = self.frames[i]
             like, _, place = self.find(image, self.box, shift, 5)
             if like > 0.6:
@@ -984,7 +1273,8 @@ class Follower:
         track.power, still = power[-1], self.line.frame
         while power[0].get(still - 1, 0) > 0.9:
             still -= 1
-        earlier = self.moving(still) if still <= read + 6 else None
+        moved = np.abs(track.lines[0].middle - self.line.middle).max() > 0.3 * self.line.tall
+        earlier = self.moving(still) if still <= read + 6 or moved else None
         if not close and not (earlier and earlier[0] == "slide"):
             if self._grew_by_letters() or any(_gradual(part) for part in power):
                 return False  # it did not come at once
@@ -1003,11 +1293,12 @@ class Follower:
 
     def strengths(self, box) -> dict[int, float]:
         """How strong a part of the line is in each frame, from the one it was read in back to the last without it."""
-        found, shift, gone = {}, np.zeros(2), 0
+        found, shift, gone, looked = {}, np.zeros(2), 0, self.line.frame
         for i in sorted((i for i in self.frames if i < self.line.frame), reverse=True):
-            if self.still[i + 1] and i + 1 in found:
+            if i + 1 in found and self.alike(i, looked):
                 found[i] = found[i + 1]
                 continue
+            looked = i
             there, like, found[i], place = self.there(self.frames[i], box, shift, 5)
             shift = place if like > 0.6 else shift
             gone = 0 if there else gone + 1
@@ -1025,8 +1316,13 @@ class Follower:
             if like > 0.75 and strength > 0.3 and np.abs(place - shift).max() > 1:
                 speed, shift = place - shift, place
             else:
-                like, size = self.size(image, shift, scale * np.arange(0.4 if start == still else 0.7, 1.3, 0.025))
-                if like < 0.7:
+                if self.under is not None and _changed(self._cut(image, self.box), self._cut(self.under, self.box)) < QUIET:
+                    break  # the bare picture
+                first = abs(extreme - 1) < 0.07  # its size has not changed yet
+                like, strength, size = self.size(image, shift, scale * np.arange(0.4 if first else 0.7, 1.3, 0.025))
+                if like < 0.7 and (first or scale > 1.3):  # it can slam in from far larger, faster and faster
+                    like, strength, size = self.size(image, shift, scale * np.geomspace(1.3, *((3.2, 32) if first else (1.7, 10))))
+                if like < 0.7 or strength < 0.3:
                     break
                 scale = size
             start = i
@@ -1035,10 +1331,10 @@ class Follower:
             return "slide", start
         return ("pop", start) if abs(extreme - 1) > 0.07 else None
 
-    def size(self, image: np.ndarray, shift: np.ndarray, sizes: np.ndarray) -> tuple[float, float]:
-        """The scale at which the line fits best, looked for in a copy no larger than it needs to be."""
+    def size(self, image: np.ndarray, shift: np.ndarray, sizes: np.ndarray) -> tuple[float, float, float]:
+        """How alike and how strong the line is at the scale it fits best, looked for in a copy no larger than needed."""
         view = self
-        if self.box[3] - self.box[1] > 28:
+        if self.box[3] - self.box[1] > 28 or sizes[0] > 1.29 and self.box[3] - self.box[1] > 14:
             size = self.home.shape[1] // 2, self.home.shape[0] // 2
             image, shift = cv2.resize(image, size, interpolation=cv2.INTER_AREA), shift / 2
             if not hasattr(self, "half"):
@@ -1047,7 +1343,10 @@ class Follower:
                 self.half.letters = cv2.resize(self.letters, size, interpolation=cv2.INTER_NEAREST)
                 self.half.box = tuple(v // 2 for v in self.box)
             view = self.half
-        return max((view.find(image, view.box, shift, 2, k)[0], k) for k in sizes if 0.15 < k < 2)
+        best = max((*view.find(image, view.box, shift, 2, k)[:2], k) for k in sizes if 0.15 < k < 4)
+        if not 0.5 < best[0] < 0.9:
+            return best
+        return max(best, *((*view.find(image, view.box, shift, 2, k)[:2], k) for k in best[2] * np.array([0.985, 0.993, 1.007, 1.015])))
 
     def reveal(self) -> tuple[int, str] | None:
         """Letters that come one after another are typed when each is whole at once, wiped when it is uncovered."""
@@ -1060,10 +1359,12 @@ class Follower:
             return None
         depth = max(20.0, float(np.percentile(home[ink], 90) - np.percentile(home[ink], 10)))
         came, waiting = np.full(len(cols), self.line.frame), np.ones(len(cols), bool)
+        looked = self.line.frame
         for i in frames:
-            if self.still[i + 1 if i < len(self.still) - 1 else i] and i < self.line.frame:
+            if i < self.line.frame and self.alike(i, looked):
                 came[came == i + 1] = i
                 continue
+            looked = i
             gap = np.abs(self.frames[i][y0:y1, x0:x1] - home) * ink
             waiting &= gap.sum(0)[cols] / ink.sum(0)[cols] < 0.3 * depth
             came[waiting] = i
@@ -1074,7 +1375,8 @@ class Follower:
             return None
         cols, came = cols[told], cv2.medianBlur(came[told].astype(np.uint16).reshape(-1, 1), 5).ravel().astype(int)
         early, late = np.percentile(came, (4, 96))
-        if late - early < 3 or np.corrcoef(cols, came.clip(early, late))[0, 1] < 0.9:
+        along = 0 if late - early < 3 else np.corrcoef(cols, came.clip(early, late))[0, 1]
+        if abs(along) < 0.9:
             return None
         starts = cols + x0
         within = [came[(starts >= b[0] / self.ratio) & (starts < b[2] / self.ratio)] for w, b in self.line.words() if len(w) > 2]
@@ -1085,22 +1387,53 @@ class Follower:
         between = [len(blank) > 0 and np.abs(blank - (cols[k] + cols[k + 1]) / 2).min() <= 1.5 for k in jumps]
         steps = np.unique(came.clip(early, late))
         steady = len(steps) > 0.75 * (steps[-1] - steps[0] + 1)  # a wipe moves in every frame, typing waits between letters
-        return int(early), "wipe" if steady and np.mean(between) < 0.6 else "type"
+        if along < 0 or steady and np.mean(between) < 0.6:
+            return int(early), "wipe"
+        return self._past_cursor(int(early), slice(cols[0], next((k for k in blank if k > cols[0]), x1 - x0))), "type"
+
+    def _past_cursor(self, early: int, letter: slice) -> int:
+        """The first frame that shows the first letter, not a block of its colour that waits there to type it."""
+        ink, solid = (self._cut(mask, self.box)[:, letter] > 0 for mask in (self.letters, self.bare))
+        home = self._cut(self.home, self.box)[:, letter].astype(np.float32)
+        if (~ink).sum() < 6 or not solid.any():
+            return early
+        for i in range(early, self.line.frame):
+            gaps = self._cut(self.frames[i], self.box)[:, letter][~ink].astype(np.float32)
+            if np.abs(gaps - np.median(home[solid])).mean() > np.abs(gaps - home[~ink]).mean():
+                return i
+        return early
 
     def leave(self) -> None:
-        shift, last, gone = np.zeros(2), self.line.frame, 0
+        shift, last, gone, read = np.zeros(2), self.line.frame, 0, self.track.lines[-1].frame
+        looked = last
         for i in sorted(i for i in self.frames if i > self.line.frame):
-            if self.still[i] and last == i - 1:
+            if last == i - 1 and self.alike(i, looked):
                 last = i
                 continue
+            looked = i
             found, _, _, place = self.there(self.frames[i], self.box, shift, 5)
             if found:
                 shift, last, gone = place, i, 0
             else:
                 gone += 1
-                if gone > 2:
+                if gone > 2 and i > read:
                     break
-        self.track.last = last + 1
+        self.track.last = max(last, read) + 1
+
+    def exit(self, close: bool) -> bool:
+        """How the line left: the way it would come in if time ran backwards."""
+        track, total = self.track, len(self.drift)
+        if track.last >= total or track.last in self.cuts:
+            return True
+        lines = [replace(x, frame=total - 1 - x.frame) for x in reversed(track.lines)]
+        track.back = back = Track(lines, first=total - track.last)
+        frames = {total - 1 - i: image for i, image in self.frames.items()}
+        drift = self.drift[-1] - self.drift[::-1]
+        line = replace(self.line, frame=total - 1 - self.line.frame)
+        if not Follower(back, line, frames, self.ratio, [total - c for c in self.cuts], drift).enter(close):
+            return False
+        track.exit, track.last = back.enter, total - back.first
+        return True
 
 
 # Events
@@ -1118,13 +1451,15 @@ def group(job: Job, tracks: list[Track]) -> list[Event]:
     for block in blocks:
         lines = [t.full for t in block]
         box = np.array([*np.min([x.box[:2] for x in lines], 0), *np.max([x.box[2:] for x in lines], 0)])
-        text = " ".join(x.text for x in lines)
+        text = " ".join(_told(t) for t in block)
         start, end = float(ends[min(t.first for t in block)]), float(ends[min(max(t.last for t in block), len(ends) - 1)])
         data = {"text": text, "box": [round(float(v), 1) for v in (*box[:2], *(box[2:] - box[:2]))], "height": round(np.median([x.height for x in lines]))}
         data |= {"colour": _colour(max(lines, key=lambda x: len(x.text)).colour), "enter": block[0].enter, "exit": block[-1].exit}
         if lit := next(filter(None, map(_highlight, block)), None):
             data["colour"], data["highlight"] = map(_colour, lit)
-        words = [w for t in block for w in _timed(t)]
+        if counts := next((t.counts for t in block if t.counts), None):
+            data["counts"] = {k: v for k, v in counts.items() if k != "which"}
+        words = [w for t in block for w in _timed(t)] if not counts else []
         spread = max(f for _, f in words) - min(f for _, f in words) if words else 0
         if spread > (0 if block[0].enter in ("cut", "type") else 3) and block[0].enter not in ("wipe", "slide", "pop"):
             data["words"] = [{"text": w, "start": float(ends[f]), "end": end} for w, f in words]
@@ -1133,6 +1468,15 @@ def group(job: Job, tracks: list[Track]) -> list[Event]:
         sure = min(x.conf for x in lines)
         events.append(Event("text", "text", start, end, sure, job.media.frame_ms / 2, "text", data))
     return sorted(events, key=lambda e: e.start)
+
+
+def _told(track: Track) -> str:
+    """The text, with the first and the last value of a number that runs."""
+    text = track.full.text
+    if track.counts:
+        a, b = [hit.span() for hit in NUMBER.finditer(text)][track.counts["which"]]
+        text = f"{text[:a]}{track.counts['from']} → {track.counts['to']}{text[b:]}"
+    return text
 
 
 def _filmed(job: Job, track: Track, cuts: list[int]) -> bool:
@@ -1173,10 +1517,14 @@ def _highlight(track: Track) -> tuple[tuple[int, int, int], tuple[int, int, int]
 def _whole(tracks: list[Track], bridge: int, small: float) -> list[Track]:
     """Join the pieces of a text that the reader lost for a moment. Only faint small print gets lost for longer."""
     found: list[Track] = []
-    pieces = [(t, next((w for w in tracks if w is not t and _piece_of(t, w)), None)) for t in tracks]
+    pieces = [(t, next((w for w in tracks if w is not t and (_piece_of(t, w) or _start_of(t, w) or _rest_of(t, w))), None)) for t in tracks]
     for piece, whole in pieces:
         if whole and piece.first < whole.first <= piece.last + 2:
+            if _start_of(piece, whole):
+                whole.words = piece.words + whole.words[len(piece.words) :]
             whole.first, whole.enter = piece.first, piece.enter
+        if whole and _rest_of(piece, whole):
+            whole.last, whole.exit = piece.last, piece.exit if whole.exit == "cut" else whole.exit
     tracks = [t for t, whole in pieces if not whole]
     for track in sorted(tracks, key=lambda t: (t.first, round(t.full.middle[1] / 20), t.full.box[0])):
         line = track.full
@@ -1189,7 +1537,7 @@ def _whole(tracks: list[Track], bridge: int, small: float) -> list[Track]:
             together = shared > 0.5 * min(old.last - old.first, track.last - track.first) and _overlap(other.box, line.box) > 0.6
             lost = gap <= (4 if a == b else 2) or (len(other.text) > 5 and other.height < small and gap < bridge)
             # Two readings of one place at one time are one text, whatever they say.
-            if near and (together or lost and not _flipped(other, line) and SequenceMatcher(None, a, b).ratio() > 0.85):
+            if near and (together or lost and not (_flipped(other, line) or _other_number(other, line)) and SequenceMatcher(None, a, b).ratio() > 0.85):
                 old.best = max(old.full, track.full, key=lambda x: x.conf)
                 old.lines, old.last = old.lines + track.lines, max(old.last, track.last)
                 break
@@ -1206,7 +1554,29 @@ def _piece_of(part: Track, whole: Track) -> bool:
         return False
     shared = np.minimum(a.box[2:], b.box[2:] + 5) - np.maximum(a.box[:2], b.box[:2] - 5)
     covered = np.prod(shared.clip(0)) > 0.7 * np.prod(a.box[2:] - a.box[:2])
-    return bool(covered and (_plain(a.text) in _plain(b.text) or a.conf < 0.95))
+    return bool(covered and (_plain(a.text) in _plain(b.text) or a.conf < 0.95)) or _begins(a, b)
+
+
+def _begins(part: Line, whole: Line) -> bool:
+    """Whether a line stands where the other one starts and says the same up to its last letter, which can be cut in half."""
+    a, b = _plain(part.text), _plain(whole.text)
+    alike = next((k for k, (x, y) in enumerate(zip(a, b)) if x != y), min(len(a), len(b)))
+    level = abs(part.box[0] - whole.box[0]) < 0.5 * whole.tall and abs(part.middle[1] - whole.middle[1]) < 0.5 * whole.tall
+    return len(a) < len(b) and alike >= max(2, len(a) - 1) and bool(level)
+
+
+def _start_of(part: Track, whole: Track) -> bool:
+    """The first words of a line that grew, when it took the better reader to see that they are."""
+    return part.last - 1 <= whole.first <= part.last + 2 and len(part.words) < len(whole.words) and _same(part.full, whole.full) == "grown"
+
+
+def _rest_of(part: Track, whole: Track) -> bool:
+    """What is left of a line while it is wiped or typed away: some of its letters, where they were."""
+    a, b = part.full, whole.full
+    k = b.text.find(a.text) if len(a.text) < len(b.text) else -1
+    level = abs(a.middle[1] - b.middle[1]) < 0.3 * b.height
+    there = _begins(a, b) or k >= 0 and level and abs(b.at[k] - a.at[0]) < 0.5 * b.height
+    return bool(there and part.first - 8 <= whole.last < part.last and whole.first < part.first)
 
 
 def _continues(one: Track, two: Track, pause: int = 30) -> bool:
@@ -1275,6 +1645,33 @@ def roles(job: Job, events: list[Event]) -> None:
             d["role"] = "title"
 
 
+def voiced(job: Job) -> None:
+    """Texts that follow each other in one place and say what is being said are captions, small and crowded as they may be.
+    It needs the words that were spoken, so it runs once both are known."""
+    words, short = job.of("word"), min(job.media.width, job.media.height)
+    starts = [w.start for w in words]
+    lanes: list[list[Event]] = []
+    open_: list[list[Event]] = []
+    for e in (e for e in job.of("text") if e.data["role"] != "scene"):
+        open_ = [lane for lane in open_ if e.start - lane[-1].end < PAUSE]
+        lane = next((lane for lane in open_ if _takes_turns(lane[-1], e, short, PAUSE)), None)
+        if lane is None:
+            lane = []
+            lanes.append(lane), open_.append(lane)
+        lane.append(e)
+    for lane in (lane for lane in lanes if len(lane) > 2):
+        said = set()
+        for e in lane:
+            heard = _plain("".join(w.data["text"] for w in words[bisect_left(starts, e.start - 1500) : bisect_left(starts, e.end + 700)]))
+            letters = _plain(e.data["text"])
+            same = SequenceMatcher(None, letters, heard, autojunk=False).get_matching_blocks()
+            if sum(m.size for m in same if m.size > 2) > 0.7 * len(letters) > 2:
+                said.add(letters)
+        if len(said) >= max(3, len(lane) / 2):
+            for e in lane:
+                e.data["role"] = "caption"
+
+
 def tidy(events: list[Event], short: int) -> list[Event]:
     """Drop small print that flits by, and tell the rows of a full screen as one text per column."""
     kept: list[Event] = []
@@ -1319,12 +1716,12 @@ def _rgb(colour: str) -> tuple[int, ...]:
     return named.get(colour) or tuple(int(colour[k : k + 2], 16) for k in (1, 3, 5))
 
 
-def _takes_turns(one: Event, two: Event, short: int) -> bool:
+def _takes_turns(one: Event, two: Event, short: int, pause: float = 4000) -> bool:
     """Captions follow one another in one place and one size."""
     a, b = one.data, two.data
     apart = [abs(a["box"][k] + a["box"][k + 2] / 2 - b["box"][k] - b["box"][k + 2] / 2) for k in (0, 1)]
     gap = max(two.start - one.end, one.start - two.end)
-    return apart[0] < 0.12 * short and apart[1] < 0.08 * short and 0.75 < a["height"] / max(b["height"], 1) < 1.33 and -100 < gap < 4000
+    return apart[0] < 0.12 * short and apart[1] < 0.08 * short and 0.75 < a["height"] / max(b["height"], 1) < 1.33 and -100 < gap < pause
 
 
 def explain(job: Job) -> None:

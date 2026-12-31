@@ -89,7 +89,7 @@ def blocks(texts: list[dict], side: float) -> list[dict]:
     for e in sorted(texts, key=lambda e: (e["start"], e["data"]["box"][1])):
         d = e["data"]
         row = {"text": d["text"], "last": d["text"], "start": e["start"], "end": e["end"], "conf": e.get("conf", 1)}
-        rows.append(row | {"box": d["box"], "tail": d["box"], "height": max(d.get("height", 1), 1), "steps": 0})
+        rows.append(row | {"box": d["box"], "tail": d["box"], "height": max(d.get("height", 1), 1), "steps": int("counts" in d)})
     rows = _counters(_seen_again(rows))
     starts = [r["start"] for r in rows]
     for r in rows:

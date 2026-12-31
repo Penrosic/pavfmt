@@ -15,7 +15,7 @@ One clock: milliseconds from the first shown frame, or from the first sound wher
 Every event: `id`, `track`, `kind`, `start`, `end`, `conf` (0 to 1), `err` (plus or minus, ms), `by` (what measured it), `data`.
 Boxes are `[x, y, w, h]` in source pixels. Levels are dB. Pan runs from -1 (left) to 1 (right).
 `ease` is one of: too short to tell, linear, in (starts slowly), out (ends slowly), in-out, overshoot (once past the target and back), spring (swings several times). `curve` lists every one that fits as well.
-`style`, `enter` and `exit` are one of: cut (all at once), pop (grows from small), fade, slide, wipe, type (letter by letter, text only).
+`style`, `enter` and `exit` are one of: cut (all at once), pop (grows from small, or shrinks away), fade, slide, wipe, type (letter by letter, text only).
 
 | track | kind | data |
 |---|---|---|
@@ -29,7 +29,7 @@ Boxes are `[x, y, w, h]` in source pixels. Levels are dB. Pan runs from -1 (left
 | picture | `freeze` | nothing at all changes |
 | picture | `ending` | how the video stops, from where its last picture stands still: `still_for` (ms), `sound_after` (ms the sound goes on after the last picture), `loops` (the last frame leads into the first), `cut_off` (speech: the last sentence breaks off) |
 | picture | `speed` | `from`, `to` playback speed |
-| text | `text` | `text`, `box`, `height` (letter height in px), `colour`, `highlight` (colour of the newest or active word, when it has its own), `role`: caption, title, ui, label, mark, scene. `scene` is print that was filmed, such as a sign or a package; level print in front of a still camera can still be called title or label. `enter`, `exit`, `words`: `[{text, start, end}]` when they arrive one by one |
+| text | `text` | `text`, `box`, `height` (letter height in px), `colour`, `highlight` (colour of the newest or active word, when it has its own), `role`: caption, title, ui, label, mark, scene. `scene` is print that was filmed, such as a sign or a package; level print in front of a still camera can still be called title or label. `enter`, `exit`, `words`: `[{text, start, end}]` when they arrive one by one. `counts`: a number that runs, such as a clock or a percentage, told as one text: `{from, to, per_second}`, the values as printed, a clock's speed in seconds |
 | voice | `speech` | one sentence: `text`, `speaker`, `wpm`, `tone`, `language`, `sung` |
 | voice | `word` | `text`, `speaker`, `pitch` (semitones from that speaker's norm), `level` (dB from norm), `stretch` (times norm), `stressed`, `filler`, `sung`, `doubt` (may not have been said), `said` (a number as it was spoken), `heard` (what the recogniser wrote, where a caption that repeats the voice gave the wording) |
 | voice | `pause`, `breath` | |

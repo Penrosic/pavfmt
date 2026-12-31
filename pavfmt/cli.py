@@ -146,6 +146,7 @@ def measure(job: Job, video: Path, folder: Path) -> dict:
 
     for what, step in (
         ("Telling moving texts from other things", text.explain),
+        ("Telling captions by what is being said", text.voiced),
         ("Taking misheard words from the captions", captions.run),
         ("Measuring how the shots were made and how it ends", shots_made.run),
     ):
