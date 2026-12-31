@@ -46,3 +46,14 @@ def test_joins_get_their_type_and_span(tmp_path):
     assert [(e[0], e[3]["type"], e[3].get("direction")) for e in joins] == [("transition", "dissolve", None), ("transition", "push", "left"), ("transition", "fade_out", None)]
     for (_, start, end, _), true in zip(joins, ((20, 32), (52, 59), (79, 88))):
         assert abs(start - true[0]) <= 1 and abs(end - true[1]) <= 1
+
+
+def test_a_tall_picture_between_black_bars_is_judged_on_its_own_size(tmp_path):
+    def barred(picture):
+        frame = np.zeros((360, 640), np.uint8)
+        frame[:, 218:422] = cv2.resize(picture, (204, 360), interpolation=cv2.INTER_AREA)
+        return frame
+
+    a, b = (view(textured(k)) for k in (8, 9))
+    events, _ = found(tmp_path / "a.mp4", [barred(a)] * 20 + [barred(b)] * 20 + [barred(view(textured(9), 1.12, dx=20))] * 20)
+    assert [e[:2] for e in events if e[0] != "shot"] == [("cut", 20), ("cut", 40)]

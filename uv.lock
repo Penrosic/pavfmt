@@ -511,7 +511,7 @@ requires-dist = [
     { name = "numpy", specifier = ">=2" },
     { name = "onnx-asr", specifier = ">=0.14" },
     { name = "onnxruntime", specifier = ">=1.20" },
-    { name = "opencv-python-headless", specifier = ">=4.10" },
+    { name = "opencv-python-headless", specifier = ">=5.1,<6" },
     { name = "pillow", specifier = ">=11" },
     { name = "pyyaml", specifier = ">=6" },
     { name = "scipy", specifier = ">=1.13" },

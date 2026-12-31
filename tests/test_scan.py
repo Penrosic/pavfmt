@@ -41,6 +41,13 @@ def test_slow_zoom_under_a_caption_adds_up(tmp_path):
     assert scan.trust[1:].min() > 0.7
 
 
+def test_every_step_of_a_slow_zoom_is_seen_in_a_pale_picture(tmp_path):
+    pale = (textured(2) / 4 + 90).astype(np.uint8)
+    scan = Scan(save(tmp_path / "a.mp4", [view(pale, 1 + 0.06 * k / 59) for k in range(60)]))
+    assert np.exp(scan.step[:, 2].sum()) == pytest.approx(1.06, abs=0.004)
+    assert (scan.step[1:, 2] > 0).mean() > 0.9
+
+
 def test_pan_is_in_source_pixels_and_copies_are_found(tmp_path):
     picture = textured(2)
     frames = [view(picture, dx=3 * (k - k // 5)) for k in range(50)]
@@ -64,3 +71,11 @@ def test_window_is_the_same_from_memory_and_from_the_file(tmp_path):
     again = scan.window(100, 401)
     assert list(held[0]) == list(again[0]) == list(range(3, 13)) and held[3] == again[3]
     assert (held[2] == again[2]).all()
+
+
+@pytest.mark.parametrize("size", [(180, 320), (320, 180), (270, 480), (96, 128)])
+def test_small_videos_are_read_at_their_own_size(tmp_path, size):
+    frames = [cv2.resize(view(textured(6), dx=6 * k), size, interpolation=cv2.INTER_AREA) for k in range(20)]
+    scan = Scan(save(tmp_path / "a.mp4", frames))
+    assert scan.window(0, 200)[2].shape == (6, size[1], size[0]) and scan.window(0, 200)[3] == 1
+    assert scan.step[:, 0].sum() == pytest.approx(6 * 19 * size[0] / W, rel=0.06)

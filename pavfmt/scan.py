@@ -14,29 +14,30 @@ from .media import Media
 SHORT = 270  # short side the camera is measured at
 THUMB = 54  # short side of the thumbs kept for the whole video
 BLOCK = 9  # thumb pixels
-CELL = 20  # one tracked point per cell, so no single caption or object can outvote the rest
+CELL = 26  # one tracked point per cell, so no single caption or object can outvote the rest
 LAG_MS = 500  # chained frame steps drift by up to 13% on a slow zoom; steps this long do not
-WORKERS = 6
+READERS, WORKERS = 2, 4  # threads that decode, threads that fit
 KEEP = 400_000_000  # bytes of larger luma held in memory. Longer videos are decoded again where needed
-LK = {"winSize": (15, 15), "maxLevel": 3}
+LK = {"winSize": (11, 11), "criteria": (cv2.TERM_CRITERIA_EPS | cv2.TERM_CRITERIA_COUNT, 12, 0.02)}
 
 
 class _View:
     """What fitting needs from one frame."""
 
-    def __init__(self, image: np.ndarray, thumb: np.ndarray):
-        self.image, self.thumb = image, thumb
+    def __init__(self, image: np.ndarray, size: tuple[int, int]):
+        self.image, self.thumb = image, cv2.resize(image, size, interpolation=cv2.INTER_AREA)
 
     @cached_property
     def points(self) -> np.ndarray:
         """The strongest corner of every cell that has one."""
         rows, cols = self.image.shape[0] // CELL, self.image.shape[1] // CELL
-        corner = cv2.cornerMinEigenVal(self.image, 7, ksize=3)[: rows * CELL, : cols * CELL]
-        cells = corner.reshape(rows, CELL, cols, CELL).swapaxes(1, 2).reshape(rows * cols, -1)
+        half = CELL // 2
+        corner = cv2.cornerMinEigenVal(cv2.pyrDown(self.image), 5, ksize=3)[: rows * half, : cols * half]
+        cells = corner.reshape(rows, half, cols, half).swapaxes(1, 2).reshape(rows * cols, -1)
         best, strong = cells.argmax(1), cells.max(1)
         keep = strong > (1e-4 if (strong > 1e-4).sum() >= 40 else 2e-5)
         row, col = np.divmod(np.arange(rows * cols), cols)
-        return np.stack([col * CELL + best % CELL, row * CELL + best // CELL], 1)[keep].astype(np.float32)
+        return np.stack([col * CELL + best % half * 2, row * CELL + best // half * 2], 1)[keep].astype(np.float32)
 
 
 class Scan:
@@ -44,7 +45,7 @@ class Scan:
 
     ms, luma (n, h, w), chroma (n, h/2, w/2, 2) as U and V, repeat (no visible change from the frame before),
     step (n, 4) as dx, dy of the picture centre in source pixels, log scale and clockwise angle in radians,
-    small (n, h, w) luma with a short side of SHORT, or None when the video is too long to hold it,
+    small (n, h, w) luma with a short side of SHORT or the video's own if less, or None when too long to hold,
     trust 0..1 in that step, sharp, change (largest block change, 0..255), diff (mean change, 0..255).
     """
 
@@ -52,65 +53,96 @@ class Scan:
         self.media = media
         self.ms = media.times
         n, w, h = len(self.ms), media.width, media.height
-        width = round(w * SHORT / min(w, h))
+        width = round(w * min(1, SHORT / min(w, h)))  # frames are never enlarged
         tw, th = (round(side * THUMB / min(w, h) / 2) * 2 for side in (w, h))
         self.luma = np.zeros((n, th, tw), np.uint8)
         self.chroma = np.zeros((n, th // 2, tw // 2, 2), np.uint8)
-        self.small = None
+        shape = n, *next(media.frames(width=width)).image.shape[:2]
+        self.small = np.zeros(shape, np.uint8) if np.prod(shape) < KEEP else None
         self.step = np.zeros((n, 4))
         self.trust, self.sharp, self.change, self.diff = (np.zeros(n) for _ in range(4))
-        lag = max(2, round(LAG_MS / media.frame_ms))
-        recent: deque[tuple[int, _View]] = deque(maxlen=lag + 1)
-        pairs, longs, before, seen = [], [], None, []
+        seen = np.zeros(n, bool)
         threads = cv2.getNumThreads()
         cv2.setNumThreads(1)  # one frame per worker is nearly twice as fast as many threads per frame
-        with ThreadPoolExecutor(WORKERS) as pool:
-            for frame in media.frames(width=width):
-                i = frame.index
-                yuv = cv2.cvtColor(frame.image, cv2.COLOR_RGB2YUV)
-                y = cv2.extractChannel(yuv, 0)
-                if not seen and n * y.size < KEEP:
-                    self.small = np.zeros((n, *y.shape), np.uint8)
-                if self.small is not None:
-                    self.small[i] = y
-                small = cv2.resize(yuv, (tw, th), interpolation=cv2.INTER_AREA)
-                self.luma[i] = small[..., 0]
-                self.chroma[i] = cv2.resize(small[..., 1:], (tw // 2, th // 2), interpolation=cv2.INTER_AREA)
-                view = _View(y, self.luma[i])
-                pool.submit(self._still, i, y, before)
-                if recent:
-                    pairs.append((i, pool.submit(_fit, recent[-1][1], view)))
-                if len(recent) > lag and i % (lag // 2) == 0:
-                    longs.append((recent[0][0], i, pool.submit(_fit, recent[0][1], view)))
-                recent.append((i, view))
-                before = y
-                seen.append(i)
-                if len(pairs) > 100:
-                    pairs[-100][1].result()  # keeps decoding from running far ahead of fitting
-        cv2.setNumThreads(threads)
-        self._fill(seen)
-        for i, job in pairs:
-            self.step[i], self.trust[i] = job.result()
-        self._correct([(a, b, *job.result()) for a, b, job in longs])
-        self.step[:, :2] *= w / y.shape[1]
+        try:
+            with ThreadPoolExecutor(READERS) as readers, ThreadPoolExecutor(WORKERS) as fitters:
+                parts = readers.map(lambda span: self._read(*span, width, seen, fitters), self._stretches())
+                longs = [row for part in parts for row in part]
+        finally:
+            cv2.setNumThreads(threads)
+        self._fill(np.flatnonzero(seen))
+        self._correct(longs)
+        self.step[:, :2] *= w / shape[2]
         self.repeat = self._repeats()
+
+    def flow(self, i: int) -> np.ndarray:
+        """How far each corner of the picture went from frame i-1 to i, as shares of the picture's short side."""
+        one, two = self.window(self.ms[i - 1] - 1, self.ms[i] + 1)[2]
+        points = _View(one, self.luma.shape[2:0:-1]).points
+        if not len(points):
+            return np.zeros(1)
+        there, ok, _ = cv2.calcOpticalFlowPyrLK(one, two, points, None, **LK, maxLevel=3)
+        return np.linalg.norm(there - points, axis=1)[ok.ravel() == 1] / min(one.shape)
+
+    def _stretches(self) -> list[tuple[int, int]]:
+        """The video cut at key frames into stretches that can be decoded side by side, as [first, last) frame indexes."""
+        length = np.clip(self.media.duration_ms / READERS / 2, 3000, 20000)
+        cuts = [0]
+        for key in np.searchsorted(self.ms, self.media.keys - 0.01).tolist():
+            if key < len(self.ms) and self.ms[key] - self.ms[cuts[-1]] >= length:
+                cuts.append(key)
+        return list(zip(cuts, [*cuts[1:], len(self.ms)]))
+
+    def _read(self, first: int, last: int, width: int, seen: np.ndarray, fitters: ThreadPoolExecutor) -> list[tuple]:
+        """Decode one stretch and a little of the next, so that every step has one stretch that measures it."""
+        lag = max(2, round(LAG_MS / self.media.frame_ms))
+        until = self.ms[last - 1 + lag] + 0.02 if last - 1 + lag < len(self.ms) else float("inf")
+        recent: deque[tuple[int, _View]] = deque(maxlen=lag + 1)
+        waiting, longs = deque(), []
+        for frame in self.media.frames(self.ms[first], until, width):
+            i, rgb = frame.index, frame.image
+            view = _View(cv2.cvtColor(rgb, cv2.COLOR_RGB2GRAY), self.luma.shape[2:0:-1])
+            if i < last:
+                self._keep(i, rgb, view)
+                seen[i] = True
+            if recent and recent[-1][0] < last:
+                waiting.append(fitters.submit(self._pair, i, recent[-1][1], view))
+            if len(recent) > lag and recent[0][0] < last and i % (lag // 2) == 0:
+                longs.append((recent[0][0], i, fitters.submit(_fit, recent[0][1], view)))
+            recent.append((i, view))
+            if len(waiting) > 40:
+                waiting.popleft().result()  # keeps decoding from running far ahead of fitting
+        for job in waiting:
+            job.result()
+        return [(a, b, *job.result()) for a, b, job in longs]
+
+    def _keep(self, i: int, rgb: np.ndarray, view: _View) -> None:
+        self.luma[i] = view.thumb
+        yuv = cv2.cvtColor(rgb[::3, ::3], cv2.COLOR_RGB2YUV)
+        self.chroma[i] = cv2.resize(yuv, self.chroma.shape[2:0:-1], interpolation=cv2.INTER_AREA)[..., 1:]
+        self.sharp[i] = cv2.mean(cv2.absdiff(view.image, cv2.blur(view.image, (3, 3))))[0]
+        if self.small is not None:
+            self.small[i] = view.image
+
+    def _pair(self, i: int, one: _View, two: _View) -> None:
+        gap = cv2.absdiff(one.image, two.image)
+        if gap.any():
+            cells = (gap.shape[1] // 15, gap.shape[0] // 15)
+            self.diff[i] = cv2.mean(gap)[0]
+            self.change[i] = cv2.resize(gap.astype(np.float32), cells, interpolation=cv2.INTER_AREA).max()
+        self.step[i], self.trust[i] = _fit(one, two)
 
     def window(self, start: float, end: float, short: int = SHORT) -> tuple[np.ndarray, np.ndarray, np.ndarray, float]:
         """Every frame in [start, end) ms, larger: indexes, ms, luma (m, h, w) to read only, source pixels per pixel here."""
         if short == SHORT and self.small is not None:
             a, b = np.searchsorted(self.ms, [start - 0.01, end - 0.01])
             return np.arange(a, b), self.ms[a:b], self.small[a:b], self.media.width / self.small.shape[2]
-        width = round(self.media.width * short / min(self.media.width, self.media.height))
+        width = round(self.media.width * min(1, short / min(self.media.width, self.media.height)))
         got = list(self.media.frames(max(0, start), end, width))
-        luma = np.stack([_luma(f.image) for f in got]) if got else np.zeros((0, short, width), np.uint8)
+        luma = np.stack([cv2.cvtColor(f.image, cv2.COLOR_RGB2GRAY) for f in got]) if got else np.zeros((0, short, width), np.uint8)
         return np.array([f.index for f in got], int), np.array([f.ms for f in got]), luma, self.media.width / luma.shape[2]
 
-    def _still(self, i: int, y: np.ndarray, before: np.ndarray | None) -> None:
-        self.sharp[i] = cv2.mean(cv2.absdiff(y, cv2.blur(y, (3, 3))))[0]
-        if before is not None:
-            self.diff[i], self.change[i] = _gap(y, before)
-
-    def _fill(self, seen: list[int]) -> None:
+    def _fill(self, seen: np.ndarray) -> None:
         """Frames the decoder could not show repeat the one before, so indexes stay true to the file."""
         source = np.zeros(len(self.ms), int)
         source[seen] = seen
@@ -146,28 +178,17 @@ class Scan:
         return copy
 
 
-def _gap(one: np.ndarray, two: np.ndarray) -> tuple[float, float]:
-    """Mean change and largest block change."""
-    gap = cv2.absdiff(one, two)
-    cells = (gap.shape[1] // 15, gap.shape[0] // 15)
-    return cv2.mean(gap)[0], float(cv2.resize(gap.astype(np.float32), cells, interpolation=cv2.INTER_AREA).max())
-
-
-def _luma(rgb: np.ndarray) -> np.ndarray:
-    return cv2.extractChannel(cv2.cvtColor(rgb, cv2.COLOR_RGB2YUV), 0)
-
-
 def _fit(one: _View, two: _View) -> tuple[np.ndarray, float]:
     """The similarity that carries the picture of view `one` onto view `two`, and how well it does."""
     h, w = one.image.shape
-    if _gap(one.image, two.image)[1] < 1:  # nothing moved that could be measured
+    if np.array_equal(one.image, two.image):
         return np.zeros(4), 1.0
-    best = np.zeros(4), _agree(one.thumb, two.thumb)
     found = _track(one, two, np.array([(w - 1) / 2, (h - 1) / 2]))
-    if found is not None:
-        trust = _agree(one.thumb, two.thumb, found, one.thumb.shape[1] / w)
-        if trust > best[1] - 0.02:
-            best = found, trust
+    best = (np.zeros(4), 0.0) if found is None else (found, _agree(one.thumb, two.thumb, found, one.thumb.shape[1] / w))
+    if best[1] < 0.98:
+        still = _agree(one.thumb, two.thumb)
+        if still > best[1] + 0.02:
+            best = np.zeros(4), still
     if best[1] < 0.6:
         scale = one.thumb.shape[1] / w
         for dx, dy in _slides(one.thumb, two.thumb):
@@ -192,9 +213,12 @@ def _track(one: _View, two: _View, centre: np.ndarray) -> np.ndarray | None:
     a = one.points
     if len(a) < 12:
         return None
-    b, ok, _ = cv2.calcOpticalFlowPyrLK(one.image, two.image, a, None, **LK)
-    back, ok2, _ = cv2.calcOpticalFlowPyrLK(two.image, one.image, b, None, **LK)
-    good = (ok.ravel() == 1) & (ok2.ravel() == 1) & (np.linalg.norm(back - a, axis=1) < 0.7)
+    for levels in (1, 3):  # small steps first: they are most of them, and take half the time
+        b, ok, _ = cv2.calcOpticalFlowPyrLK(one.image, two.image, a, None, **LK, maxLevel=levels)
+        back, ok2, _ = cv2.calcOpticalFlowPyrLK(two.image, one.image, b, a.copy(), **LK, maxLevel=0, flags=cv2.OPTFLOW_USE_INITIAL_FLOW)
+        good = (ok.ravel() == 1) & (ok2.ravel() == 1) & (np.linalg.norm(back - a, axis=1) < 0.7)
+        if good.mean() > 0.7:
+            break
     a, b = a[good], b[good]
     if len(a) < 12:
         return None
@@ -233,7 +257,7 @@ def warp(image: np.ndarray, step: np.ndarray, border: int = cv2.BORDER_REPLICATE
 def _agree(one: np.ndarray, two: np.ndarray, step: np.ndarray | None = None, scale: float = 1) -> float:
     if step is not None:
         one = warp(one, step * (scale, scale, 1, 1))
-    return float(likeness(one[None], two[None])[0])
+    return float(np.nan_to_num(likeness(one[None], two[None])[0]))
 
 
 def tiles(thumbs: np.ndarray) -> np.ndarray:
@@ -252,7 +276,9 @@ def block_likeness(one: np.ndarray, two: np.ndarray) -> np.ndarray:
 
 
 def likeness(one: np.ndarray, two: np.ndarray) -> np.ndarray:
-    """Median block likeness, 0..1, so a caption or one moving thing does not count. 0 without detail to compare."""
-    blocks = block_likeness(one, two)
-    blocks[(~np.isnan(blocks)).sum(1) < 4] = 0
-    return np.clip(np.nanmedian(blocks, axis=1), 0, 1)
+    """Median block likeness, 0..1, so a caption or one moving thing does not count. NaN without detail to compare."""
+    ordered = np.sort(block_likeness(one, two), axis=1)  # NaN goes last
+    count = (~np.isnan(ordered)).sum(1)
+    at = np.arange(len(ordered))
+    middle = (ordered[at, np.maximum(count - 1, 0) // 2] + ordered[at, np.minimum(count // 2, ordered.shape[1] - 1)]) / 2
+    return np.where(count < 4, np.nan, np.clip(middle, 0, 1))

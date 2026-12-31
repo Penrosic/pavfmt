@@ -1,0 +1,115 @@
+"""Faces in each shot: how many, where, how close, and which shots show the same person."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+
+import cv2
+import numpy as np
+
+from . import models
+from .core import Event, Job
+from .text import inside_bars
+
+FIND = "opencv/face_detection_yunet", "face_detection_yunet_2023mar.onnx", "3cc26e7f1014a5ee5d74a42acee58bafc9d0a310"
+TELL = "opencv/face_recognition_sface", "face_recognition_sface_2021dec.onnx", "3d7082438a6e4551e840c9b2bb60b71e8da4b524"
+SIDE = 640  # longest side faces are looked for at
+SAME = 0.4  # likeness of two faces above which they are one person
+
+
+@dataclass
+class Face:
+    """One face over the frames of a shot. Rows are what the finder returns: box, five landmarks, confidence."""
+
+    rows: list[np.ndarray]
+    marks: list[np.ndarray] = field(default_factory=list)
+    person: int = 0
+
+    @property
+    def box(self) -> np.ndarray:
+        return np.median([r[:4] for r in self.rows], axis=0)
+
+
+def run(job: Job) -> None:
+    media, shots = job.media, job.of("shot")
+    if not shots:
+        return
+    picks = {i: n for n, shot in enumerate(shots) for i in _moments(job, shot)}
+    ratio = min(1, SIDE / max(media.width, media.height))
+    cv2.utils.logging.setLogLevel(cv2.utils.logging.LOG_LEVEL_ERROR)  # it warns about a GPU nobody asked for
+    finder = cv2.FaceDetectorYN.create(str(models.fetch(*FIND)), "", (320, 320), 0.8, 0.3, 50)
+    teller = cv2.FaceRecognizerSF.create(str(models.fetch(*TELL)), "")
+    seen: list[list[Face]] = [[] for _ in shots]
+    looked = [0] * len(shots)
+    for frame in media.frames(width=round(media.width * ratio), pick=set(picks)):
+        n, bgr = picks[frame.index], frame.image[..., ::-1].copy()
+        looked[n] += 1
+        finder.setInputSize(bgr.shape[1::-1])
+        rows = finder.detect(bgr)[1]
+        for row in rows if rows is not None else ():
+            face = next((f for f in seen[n] if _near(f.rows[-1], row)), None)
+            if not face:
+                face = Face([])
+                seen[n].append(face)
+            face.rows.append(row)
+            if row[3] > 28 and len(face.marks) < 4:
+                face.marks.append(teller.feature(teller.alignCrop(bgr, row)).ravel().copy())
+    _name(seen)
+    for shot, faces, tries in zip(shots, seen, looked):
+        steady = [f for f in faces if len(f.rows) >= max(1, 0.4 * tries)]
+        _describe(shot, sorted(steady, key=lambda f: -f.box[3]), inside_bars(job, shot.start, shot.end), 1 / ratio)
+    if not any(s.data.get("faces") for s in shots):
+        job.absent.append(f"No faces: {len(picks)} frames were searched, at least one per shot.")
+
+
+def _moments(job: Job, shot: Event) -> list[int]:
+    """Frames spread over the shot, about one a second, away from its edges."""
+    count = int(np.clip(round((shot.end - shot.start) / 1000), 1, 8))
+    at = shot.start + (shot.end - shot.start) * (np.arange(count) + 0.5) / count
+    return sorted({int(i) for i in np.searchsorted(job.media.times, at).clip(0, len(job.media.times) - 1)})
+
+
+def _near(a: np.ndarray, b: np.ndarray) -> bool:
+    middle = np.abs(a[:2] + a[2:4] / 2 - b[:2] - b[2:4] / 2)
+    return bool((middle < 0.8 * np.maximum(a[2:4], b[2:4])).all() and 0.5 < a[3] / b[3] < 2)
+
+
+def _name(seen: list[list[Face]]) -> None:
+    """Number the people. Two faces are one person when their average marks are alike, and never within one shot."""
+    people: list[np.ndarray] = []
+    for faces in seen:
+        taken: set[int] = set()
+        for face in sorted((f for f in faces if f.marks), key=lambda f: -len(f.rows)):
+            mark = np.mean([m / np.linalg.norm(m) for m in face.marks], axis=0)
+            alike = [float(mark @ p / np.linalg.norm(mark) / np.linalg.norm(p)) if k not in taken else -1 for k, p in enumerate(people)]
+            if alike and max(alike) > SAME:
+                face.person = int(np.argmax(alike)) + 1
+                people[face.person - 1] = people[face.person - 1] + mark
+            else:
+                people.append(mark)
+                face.person = len(people)
+            taken.add(face.person - 1)
+
+
+def _describe(shot: Event, faces: list[Face], picture: np.ndarray, ratio: float) -> None:
+    shot.data["faces"] = len(faces)
+    if not faces:
+        return
+    x, (w, h) = picture[0], picture[2:] - picture[:2]
+    tall = min(h, 1.25 * w)  # a tall phone picture shows more body for the same face
+    share = faces[0].box[3] * ratio / tall
+    shot.data["size"] = "close" if share > 0.27 else "medium" if share > 0.1 else "wide"
+    shot.data["people"] = [
+        {
+            "person": f.person,
+            "box": [round(float(v)) for v in f.box * ratio],
+            "where": _where((f.box[0] + f.box[2] / 2) * ratio, x, w),
+            "conf": round(float(np.median([r[14] for r in f.rows])), 2),
+        }
+        for f in faces
+    ]
+
+
+def _where(at: float, start: float, length: float) -> str:
+    place = (at - start) / length
+    return "left" if place < 0.4 else "right" if place > 0.6 else "centre"

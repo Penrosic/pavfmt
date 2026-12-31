@@ -8,10 +8,11 @@ import cv2
 import numpy as np
 
 from .core import Event, Job
-from .scan import BLOCK, Scan, block_likeness, chain, likeness, tiles, warp
+from .scan import BLOCK, Scan, chain, likeness, tiles, warp
 
 LAGS = (1600, 1000, 530, 270, 130)  # ms between frames compared for slow changes. Longest first, to see each change whole
 INSERT = 5  # frames
+CHUNK = 500  # frames worked on at once, so memory does not grow with the video
 
 
 def run(job: Job) -> None:
@@ -38,17 +39,49 @@ class Film:
     def __init__(self, scan: Scan):
         self.scan, self.n = scan, len(scan.ms)
         self.frame_ms, self.w, self.h = scan.media.frame_ms, scan.media.width, scan.media.height
-        self.mean = scan.luma.mean((1, 2))
-        self.spread = scan.luma.std((1, 2))
+        rows, cols = scan.luma.shape[1] // BLOCK, scan.luma.shape[2] // BLOCK
+        self.tone = self.in_parts(lambda part: tiles(part).mean(2), scan.luma)
+        self.mean = self.in_parts(lambda part: part.mean((1, 2)), scan.luma)
+        self.spread = self.in_parts(lambda part: part.std((1, 2)), scan.luma)
+        self.tint = np.stack([cv2.resize(c, (cols, rows), interpolation=cv2.INTER_AREA) for c in scan.chroma]).reshape(self.n, rows * cols, 2).astype(np.int16)
+        self.bars = np.concatenate([self.edges(scan.luma), self.edges(scan.luma.swapaxes(1, 2))], 1)
+        self.middles = np.stack(np.divmod(np.arange(rows * cols), cols)) * BLOCK + BLOCK // 2
         near = np.arange(1, self.n)
-        self.tone = np.concatenate([tiles(scan.luma[i : i + 2000]).mean(2) for i in range(0, self.n, 2000)])
-        self.tint = np.stack([cv2.resize(c, (8, 8), interpolation=cv2.INTER_AREA) for c in scan.chroma]).reshape(self.n, 64, 2).astype(np.int16)
         self.jump = np.concatenate([[0], self.unlike(near - 1, near)])
         self.area = np.concatenate([[0], self.changed(near - 1, near)])
         self.alien = np.minimum(self.jump, 1 - scan.trust)  # what no camera move explains
-        x, y, grow, _ = scan.step.T
-        self.live = self.inside_bars()
-        self.leap = np.maximum.reduce([np.abs(x) / self.w, np.abs(y) / self.h, np.abs(grow)])
+        shown = 1 - self.bars.reshape(self.n, 2, 2).sum(2) / scan.luma.shape[1:]
+        self.x, self.y = scan.step[:, 0] / (self.w * shown[:, 1]), scan.step[:, 1] / (self.h * shown[:, 0])
+        self.leap = np.maximum.reduce([np.abs(self.x), np.abs(self.y), np.abs(scan.step[:, 2])])
+
+    @staticmethod
+    def in_parts(work, rows: np.ndarray) -> np.ndarray:
+        return np.concatenate([work(rows[i : i + CHUNK]) for i in range(0, len(rows), CHUNK)])
+
+    def edges(self, luma: np.ndarray) -> np.ndarray:
+        """Thickness of the plain bars above and below the picture in every frame (n, 2)."""
+        level, rough = (self.in_parts(lambda part: f(part, axis=2), luma) for f in (np.mean, np.std))
+        out = []
+        for way in (1, -1):
+            lines = (rough[:, ::way] < 3) & (np.abs(level[:, ::way] - level[:, ::way][:, :1]) < 4)
+            bar = np.where(lines.all(1), 0, (~lines).argmax(1))
+            at = np.minimum(bar + 1, luma.shape[1] - 1)
+            inside = np.abs(luma[:, ::way][np.arange(self.n), at].astype(np.int16) - level[:, ::way][:, 0, None]) > 8
+            # Text on a plain page has margins, not bars: a picture fills the line right beside its bar.
+            sure = np.flatnonzero((inside.mean(1) > 0.3) & (bar > 0))
+            if len(sure):
+                nearest = sure[np.searchsorted(sure, np.arange(self.n)).clip(max=len(sure) - 1)]
+                bar = np.minimum(np.where(lines.all(1), luma.shape[1], bar), bar[nearest])
+            else:
+                bar = np.zeros(self.n, int)
+            out.append(bar)
+        return np.stack(out, 1)
+
+    def live(self, one: np.ndarray, two: np.ndarray) -> np.ndarray:
+        """Which blocks belong to the picture in either frame of each pair, not to bars beside it."""
+        top, bottom, left, right = np.minimum(self.bars[one], self.bars[two]).T[..., None]
+        (row, col), (h, w) = self.middles, self.scan.luma.shape[1:]
+        return (row >= top) & (row < h - bottom) & (col >= left) & (col < w - right)
 
     def event(self, kind: str, a: int, b: int, conf: float, **data) -> Event:
         ends = np.append(self.scan.ms, self.scan.media.duration_ms)
@@ -57,38 +90,29 @@ class Film:
     def unlike(self, one: np.ndarray, two: np.ndarray) -> np.ndarray:
         """0 same picture to 1 another, whatever the brightness. Pictures without detail are told apart by colour."""
         out = []
-        for i in range(0, len(one), 2000):
-            a, b = one[i : i + 2000], two[i : i + 2000]
-            blocks = block_likeness(self.scan.luma[a], self.scan.luma[b])
-            plain = (~np.isnan(blocks)).sum(1) < 4
-            blocks[plain] = 0
-            out.append(np.where(plain, self.changed(a, b), 1 - np.clip(np.nanmedian(blocks, axis=1), 0, 1)))
+        for i in range(0, len(one), CHUNK):
+            a, b = one[i : i + CHUNK], two[i : i + CHUNK]
+            alike = likeness(self.scan.luma[a], self.scan.luma[b])
+            out.append(np.where(np.isnan(alike), self.changed(a, b), 1 - alike))
         return np.concatenate(out) if out else np.zeros(0)
 
     def changed(self, one: np.ndarray, two: np.ndarray) -> np.ndarray:
         """Share of the picture whose average brightness or colour differs."""
-        luma = np.abs(self.tone[one] - self.tone[two]) > 6
-        tint = np.abs(self.tint[one] - self.tint[two]).max(2) > 8
-        return np.maximum(luma.mean(1), tint.mean(1))
+        live = self.live(one, two)
+        luma = (np.abs(self.tone[one] - self.tone[two]) > 6) & live
+        tint = (np.abs(self.tint[one] - self.tint[two]).max(2) > 8) & live
+        return np.maximum(luma.sum(1), tint.sum(1)) / np.maximum(live.sum(1), 1)
 
     def recoloured(self, a: int, b: int) -> float:
         """How far the brightness of the blocks is from the same mix, wherever each block sits."""
         return float(np.abs(np.sort(self.tone[a]) - np.sort(self.tone[b])).mean())
 
-    def inside_bars(self) -> tuple[slice, slice]:
-        """Rows and columns of the thumbs that ever change: the picture without black bars or a fixed frame."""
-        some = self.scan.luma[np.linspace(0, self.n - 1, min(self.n, 200)).astype(int)]
-        moves = np.ptp(some, axis=0) > 12
-        rows, cols = (np.flatnonzero(moves.mean(axis) > 0.05) for axis in (1, 0))
-        if len(rows) < 20 or len(cols) < 20:
-            return slice(None), slice(None)
-        return slice(rows[0] + 1, rows[-1]), slice(cols[0] + 1, cols[-1])
-
     def same(self, a: int, b: int) -> bool:
         """The same scene in both frames, perhaps from another framing."""
         if self.unlike(np.array([a]), np.array([b]))[0] < 0.4:
             return True
-        one, two = self.scan.luma[a][self.live], self.scan.luma[b][self.live]
+        top, bottom, left, right = np.minimum(self.bars[a], self.bars[b]) + 1
+        one, two = (self.scan.luma[i, top:-bottom, left:-right] for i in (a, b))
         fit = max(cropped(one, two), cropped(two, one))
         # An upside-down picture shows how well these two would match by luck.
         return fit > 0.7 and fit > 0.22 + max(cropped(one, two[::-1]), cropped(two, one[::-1]))
@@ -158,18 +182,20 @@ class Film:
             odd = a + int(self.alien[a:b].argmax())
             if self.alien[odd] > 0.6 and odd in (a, end):
                 continue  # a straight cut into or out of a fast move
-            x, y, grow, _ = self.scan.step[a:b].T
+            x, y, grow = self.x[a:b], self.y[a:b], self.scan.step[a:b, 2]
             lost, at = self.alien[a:b] > 0.5, np.arange(b - a)
             x, y = (np.interp(at, at[~lost], v[~lost]) for v in (x, y))
-            travel = np.array([x.sum() / self.w, y.sum() / self.h])
+            travel = np.array([x.sum(), y.sum()])
             side = int(np.abs(travel).argmax())
             if abs(travel[side]) < 0.8 and (self.carried(a - 1, end) or self.same(a - 1, end)):
                 continue
             way = (("left", "right"), ("up", "down"))[side][int(travel[side] > 0)]
-            one_way = abs(travel[side]) > 0.8 * np.abs((x / self.w, y / self.h)[side]).sum()
+            one_way = abs(travel[side]) > 0.8 * np.abs((x, y)[side]).sum()
             if side and self.recoloured(a - 1, end) < 6 and np.abs(grow).sum() < 0.25:
                 continue  # a page scrolled up or down by a screen
             if (np.abs(grow) > 0.015).sum() > 3 and np.abs(grow).sum() > 0.25:
+                if any(self.same(a - 1, k) and self.same(k, end) for k in range(a + 1, end, 2)):
+                    continue  # one scene all the way: the camera went closer
                 data = {"type": "zoom"}
             elif abs(travel[side]) > 0.3 and one_way and self.smear(a, end)[side] > 0.5:
                 data = {"type": "whip", "direction": way}
@@ -248,7 +274,8 @@ class Film:
         one, two = blocks[4][leapt], blocks[5][leapt]
         alike = np.median((one * two).sum(1) / np.sqrt((one**2).sum(1) * (two**2).sum(1) + 1e-6))
         mix = np.abs(np.sort(self.scan.luma[t - 1].ravel()).astype(float) - np.sort(self.scan.luma[t].ravel())).mean()
-        return 0.8 < alike < 0.985 and mix < 0.5 * diff[t]
+        # A dropped frame or a sharper key frame changes as much, but moves nothing far.
+        return 0.8 < alike < 0.985 and mix < 0.5 * diff[t] and np.percentile(self.scan.flow(t), 90) > 0.013
 
     def settled(self, found: dict[int, tuple[float, dict]]) -> dict[int, tuple[float, dict]]:
         """Several cuts with no picture at rest between them are one upheaval: a cut only if another scene comes out of it."""
@@ -281,14 +308,14 @@ class Film:
                 starts = np.arange(low, high - lag, max(1, lag // 6))
                 starts = starts[self.changed(starts, starts + lag) > 0.4]
                 apart = self.unlike(starts, starts + lag)
-                tried = np.zeros(self.n + lag, bool)
+                tried = np.zeros(high - low + 2 * lag, bool)
                 for k in np.argsort(-apart, kind="stable"):
                     a = int(starts[k])
                     if apart[k] < 0.5:
                         break
-                    if tried[a + lag // 2] or any(a < z and a + lag > y for y, z, *_ in found):
+                    if tried[a - low + lag // 2] or any(a < z and a + lag > y for y, z, *_ in found):
                         continue
-                    tried[a : a + lag] = True
+                    tried[a - low : a - low + lag] = True
                     if self.carried(a, a + lag) or np.abs(self.scan.step[a + 1 : a + lag + 1, 2]).sum() > 0.15:
                         continue
                     got = self.mixed(a, a + lag, low, high - 1)
@@ -362,7 +389,7 @@ class Film:
             inside = a + np.flatnonzero(clear) if clear.any() else np.arange(a, b)
             still = inside[np.argsort(self.scan.diff[inside], kind="stable")[: max(1, len(inside) // 4)]]
             face = int(still[np.abs(still - inside.mean()).argmin()])
-            like = [k for k, other in enumerate(setups, 1) if self.recoloured(other, face) < 12]
+            like = [k for k, other in enumerate(setups, 1) if self.recoloured(other, face) < 8]
             setup = setup if a in kept else next((k for k in like if self.same(setups[k - 1], face)), None)
             if setup is None:
                 setups.append(face)
