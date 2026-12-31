@@ -7,6 +7,7 @@ import re
 from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
+from pathlib import Path
 
 import numpy as np
 
@@ -16,7 +17,6 @@ from .hearing import runs
 
 RATE, STEP = 16000, 512  # the voice detector gives one answer per 512 samples, 32 ms
 WORDS = ("istupakov/cohere-transcribe-2.0-nano-onnx", "973ca64d832712b3f731cf6c3aa6e36235400fe4")
-VOICE = ("istupakov/silero-vad-onnx", "4eb445749f1adca3812a6a971e870c7d344d733d")
 FILLERS = {"um", "umm", "uh", "uhm", "erm", "er", "hmm", "hm", "mm", "mhm", "ah", "eh", "euh", "äh", "ähm", "eeh", "ehm"}
 SHORT_FORMS = {"mr.", "mrs.", "ms.", "dr.", "st.", "vs.", "e.g.", "i.e.", "no.", "prof.", "sr.", "jr."}
 UNSPACED = {"zh", "ja"}  # written without spaces: every token is a word
@@ -50,7 +50,15 @@ def run(job: Job) -> None:
     parts = [(a, b) for a, b in chunks(chance, len(sound) / RATE) if heard(a, b)]
     with ThreadPoolExecutor(1) as aside:
         curve = aside.submit(prosody.Curve, sound, parts)
-        words, unknown = recognise(sound, parts, chance)
+        try:
+            words, unknown = recognise(sound, parts, chance)
+        except models.Unavailable as error:
+            job.warnings.append(f"Voice activity only. Could not transcribe words: {error}")
+            for a, b in runs(chance >= 0.5):
+                if b - a >= 3:
+                    job.events.append(Event("voice", "voice_activity", a * 32, min(b * 32, len(sound) / 16),
+                                            float(chance[a:b].mean()), 32, "Silero VAD"))
+            return
         curve = curve.result()
     words = backed(words, chance)
     hold(words, chance)
@@ -62,7 +70,10 @@ def run(job: Job) -> None:
     if not words:
         job.absent.append("Voice: nobody speaks or sings words.")
         return
-    voices.assign(sound, words)
+    try:
+        voices.assign(sound, words)
+    except models.Unavailable as error:
+        job.warnings.append(f"Could not separate speakers: {error}")
     lines = list(sentences(words))
     try:
         mark_sung(sound, lines)
@@ -100,19 +111,17 @@ def clock(spans: list[tuple[float, float]]) -> str:
 
 
 def voice_chance(sound: np.ndarray) -> np.ndarray:
-    """Chance of a voice for every 32 ms. Reads many 30 s rows at once, each with a second of run-up."""
-    run = models.session(models.fetch(VOICE[0], "silero_vad_16k_op15.onnx", VOICE[1]), 1).run
-    steps, size, lead = -(-len(sound) // STEP), 938, 31
-    rows = -(-steps // size)
-    padded = np.zeros(64 + (lead + rows * size) * STEP, np.float32)
-    padded[64 + lead * STEP :][: len(sound)] = sound
-    begin = np.arange(rows)[:, None] * size * STEP + np.arange(64 + STEP)
-    state, out = np.zeros((2, rows, 128), np.float32), np.zeros((rows, size), np.float32)
-    for t in range(lead + size):
-        heard, state = run(None, {"input": padded[begin + t * STEP], "state": state, "sr": np.array(RATE)})
-        if t >= lead:
-            out[:, t - lead] = heard[:, 0]
-    return out.reshape(-1)[:steps]
+    """One probability per 32 ms, in bounded sequences with a second of run-up."""
+    run = models.session(Path(__file__).parent / "weights" / "silero_vad_16k_sequence.onnx", 1).run
+    size, lead = 938, 31
+    padded = np.pad(sound, (64 + lead * STEP, STEP - 1))
+    windows = np.lib.stride_tricks.sliding_window_view(padded, 64 + STEP)[::STEP]
+    state = np.zeros((1, 1, 128), np.float32)
+    out = np.empty(len(windows) - lead, np.float32)
+    for i in range(0, len(out), size):
+        rows = windows[i : i + size + lead]
+        out[i : i + size] = run(None, {"input": rows, "h": state, "c": state})[0][lead:]
+    return out
 
 
 def chunks(chance: np.ndarray, length: float, least: float = 8, most: float = 30) -> list[tuple[float, float]]:

@@ -136,3 +136,30 @@ def test_sound_too_short_to_judge_is_said_to_be():
     job = SimpleNamespace(media=SimpleNamespace(has_audio=True), mono16=np.zeros(4800, np.float32), absent=[], events=[], warnings=[])
     speech.run(job)
     assert job.absent == ["Voice: 0.3 s of sound is too short to tell."] and not job.events
+
+
+def test_voice_detector_stops_at_the_last_sample(monkeypatch):
+    calls = []
+
+    def run(_, data):
+        calls.append(len(data["input"]))
+        return [np.ones(calls[-1])]
+
+    monkeypatch.setattr(speech.models, "session", lambda *_: SimpleNamespace(run=run))
+    scores = speech.voice_chance(np.zeros(RATE))
+    assert len(scores) == 32 and calls == [31 + len(scores)]
+
+
+def test_missing_recogniser_preserves_voice_times(monkeypatch):
+    from pavfmt import models
+
+    def offline(*args):
+        raise models.Unavailable("offline")
+
+    monkeypatch.setattr(speech, "recognise", offline)
+    monkeypatch.setattr(prosody, "Curve", lambda *_: None)
+    monkeypatch.setattr(speech, "voice_chance", lambda _: np.r_[np.zeros(10), np.ones(40), np.zeros(10)])
+    job = SimpleNamespace(mono16=np.zeros(RATE * 2), media=SimpleNamespace(has_audio=True), events=[], warnings=[])
+    speech.run(job)
+    assert [(e.kind, e.start, e.end) for e in job.events] == [("voice_activity", 320, 1600)]
+    assert "offline" in job.warnings[0]

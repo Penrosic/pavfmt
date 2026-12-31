@@ -148,7 +148,7 @@ class Track:
         self.number = number
         self.picture_end = timeline["source"].get("picture_duration", float("inf"))
         self.words = [(e["start"], e["end"], e["data"]["text"]) for e in events if e["kind"] == "word"]
-        self.talk = [(e["start"], e["end"]) for e in events if e["kind"] == "speech"]
+        self.talk = [(e["start"], e["end"]) for e in events if e["kind"] in ("speech", "voice_activity")]
         self.beats = [(e["start"], bool(e["data"].get("down"))) for e in events if e["kind"] == "beat"]
         self.hits = [(e["start"], e["end"], e["data"].get("shape", "sound")) for e in events if e["kind"] == "effect"]
         self.cuts = [e["start"] for e in events if e["kind"] == "cut"]

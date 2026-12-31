@@ -134,13 +134,17 @@ def side_dip(wide: np.ndarray, a: int, b: int) -> tuple[int, int, float] | None:
     return i, j, float(drop)
 
 
+def speech_spans(job: Job) -> list[Event]:
+    return job.of("word") or job.of("voice_activity") or []
+
+
 def ducks(job: Job, mono: np.ndarray) -> list[tuple[float, float, float]]:
     """(start, end, depth) where the music goes down for the voice and comes back.
 
     Follow the stereo difference, where a centred voice drops out, and the low bass for narrow mixes.
     """
     beats = np.array([e.start for e in job.of("beat")])
-    words = job.of("word")
+    words = speech_spans(job)
     if len(beats) < 8 or not words:
         return []
     band = hearing.filtered(mono, hearing.butterworth(35, 80, 4, twice=True), mirrored=True)
@@ -248,7 +252,7 @@ def leftover(voice: np.ndarray) -> np.ndarray:
 
 
 def find_effects(job: Job, sound: np.ndarray) -> list[dict]:
-    words = job.of("word")
+    words = speech_spans(job)
     whole = sound
     mono = sound.mean(1)
     if words:
@@ -514,7 +518,7 @@ def ambience(job: Job, level: np.ndarray, found: list[dict]) -> list[tuple[float
         if b - a < 200:
             continue
         calm = np.ones(b - a, bool)
-        for s, e in [(w.start - 50, w.end + 100) for w in job.of("word")] + [(f["start"] - 20, f["end"] + 100) for f in found]:
+        for s, e in [(w.start - 50, w.end + 100) for w in speech_spans(job)] + [(f["start"] - 20, f["end"] + 100) for f in found]:
             calm[max(0, int(s / 10) - a) : max(0, int(e / 10) - a)] = False
         if calm.sum() < 50:
             continue
@@ -553,7 +557,7 @@ def run(job: Job) -> None:
         add("duck", a, b, 0.8, 250, "music level under the voice", depth=round(depth, 1))
     found = find_effects(job, sound)
     try:
-        name_effects(found, job.mono16, job.of("word"))
+        name_effects(found, job.mono16, speech_spans(job))
         for a, b, data in ambience(job, level, found):
             add("ambience", a, b, 0.7, 100, "level, sound names", **data)
     except models.Unavailable as error:

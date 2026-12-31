@@ -121,6 +121,8 @@ def tell(e: dict, link: str = "") -> str:
         parts += [d["role"]] if d.get("role") not in (None, "caption") else []
         parts += [f"enters by {d['enter']}"] if d.get("enter") not in (None, "cut") else []
         parts += [f"leaves by {d['exit']}"] if d.get("exit") not in (None, "cut") else []
+    elif kind == "voice_activity":
+        parts.append("voice detected, words unavailable")
     elif kind == "speech":
         parts.append(f"“{d['text']}”")
         parts += [str(d["tone"])] if d.get("tone") else []
