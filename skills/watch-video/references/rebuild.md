@@ -2,12 +2,38 @@
 
 Work from numbers, then check with your eyes. A copy that looks right usually moves wrong.
 
-1. **Take it all in.** Open every file in `sheets/` and the still of every shot. Run `pavfmt at PACK A-B` for each stretch you copy: it gives every box, frame number, colour and curve that the brief leaves out. See every frame of it with `pavfmt look PACK A-B --every`.
-2. **Write the plan before any code.** One line per shot: start, length, how it joins the last one, what is in frame, what moves, from where to where, how long, with which easing. One line per text: words, box, letter height, colour, how it enters and leaves. One line per sound: what, when, and the picture it belongs to.
-3. **Keep the gaps, not only the times.** "The hit comes 40 ms before the card stops" survives a change of length. "The hit is at 6.71" does not. The brief gives every gap.
-4. **Take curves as measured.** An easing in the brief was fitted to the frames. Do not replace it with a favourite one. If a move has no easing, look at every frame of it: `pavfmt look PACK 6.4-7.1 --every`.
-5. **Look at fine things in the original.** Fonts, edges, shadows, grain: `pavfmt look PACK 6.75 --box x,y,w,h`.
-6. **Sort what you copy.** The pace, the rhythm, the kind of caption and the way sounds sit on moves are style. The people, the words, the logo, the song and the footage are content: replace them unless the user owns them.
-7. **Check with the same tool.** Render, then run `pavfmt compare ORIGINAL RENDER`. It names each fault once, at its cause, with the time or number to change to. Work from the top, render and compare again. Stop when it says `same`, or when the number of things that fit no longer rises. It does not judge fonts, fine detail or what a sound is like: look at those yourself.
+## 1. Read little
+
+The brief, its sheets, and `pavfmt at PACK A-B` for each stretch you copy: every box, frame number, colour and curve. Stills and the sound picture repeat them. Open one only for a question that is still open.
+
+Then write the plan before any code. One line per shot: start, length, how it joins the last one, what is in frame. One per thing: box, from where to where, when, how long, which curve. One per text: words, box, colour, how it enters and leaves. One per sound: what, when, how loud, and the picture it belongs to.
+
+**Keep the gaps, not only the times.** "The hit comes 40 ms before the card stops" survives a change of length. "The hit is at 6.71" does not.
+
+**Sort what you copy.** The pace, the rhythm, the kind of caption and the way sounds sit on moves are style. The people, the words, the logo, the song and the footage are content: replace them unless the user owns them.
+
+## 2. Let a script measure and draw
+
+Put a copy of [../scripts/redraw.py](../scripts/redraw.py) beside your script. You do not have to read it. Run with `uv run --no-project --with av --with numpy --with opencv-python-headless --with pillow rebuild.py`.
+
+    from redraw import *
+    shown = frames(PACK, [0, 3.2, 3.23, 7.4])        {time: RGB array}, all in one call. You open nothing, so it costs no tokens
+    font(shown[7.4], box, "words", (249, 222, 103))  the installed fonts that fit best: error, file, size, x, y for ImageDraw.text
+    follow(shown, box, rest=7.4)                     where that thing is in the other frames: time, x, y, difference. Over 0.2: not there
+    ease("in", t, power=3)                           how far a move is at t from 0 to 1. Also linear, out, in-out, and overshoot, spring with over=10
+    samples, rate = sound(PACK, 3, 8)                the sound as an array
+    movie("copy.mp4", (1080, 1920), 30, 5, draw, samples)    draw(t) gives a Pillow picture
+    apart(draw, shown)                               how far your frames are from these, and the worst place side by side
+
+- **Background**: the frame from before the graphics come or after they go. A thing with fine edges, such as a pointer or a logo you may use, is cut out of a frame.
+- **Fonts**: one `font` call for each style of text, ten seconds each. Under 15 px letters are too small to tell: take the font of their neighbours. Several fonts share the same letters, so an equal error is no doubt.
+- **Moves**: take time and curve from the brief. `curve` in `timeline.json` names the power: 2 quad, 3 cubic, 4 quart. Cubic is the usual one. Then run `follow` over each move once. What slides in from outside keeps its full size and starts just outside, so its real start is a little before it is first seen.
+- **Measure what a line leaves open**: how a text comes in when the brief names no way, how long a fade takes, where a slide starts, letters a second, colours of a panel, corners. For sounds: pitch, how fast it dies away, how loud the background is.
+- **Footage that seems still** may sway by a few pixels. If `apart` is bad everywhere and not in one place, that is why.
+- **If the brief lets a thing go and a later cell still shows it**, the picture is right.
+
+## 3. Check
+
+Run `apart` on a frame before, in and after every move, and look at its one picture. Repair the worst place, then again. When it is even, render and run `pavfmt compare ORIGINAL RENDER`. It names each fault once, at its cause, with the time or number to change to. Stop when it says `same`, or when the number of things that fit no longer rises. It does not judge fonts, fine detail or what a sound is like: look at those yourself.
 
 Say in your answer what you could not match and why.

@@ -104,13 +104,13 @@ def test_a_long_busy_video_is_split_and_every_brief_fits():
 def test_a_dense_screen_keeps_what_a_viewer_reads_and_stays_one_brief():
     spots = [[i % 40 * 30, i // 40 * 20, 28, 6] for i in range(900)]
     small = [event("text", 10 * i, 10 * i + 400, "text", id=f"n{i}", text=f"node {i} alpha", role="ui", box=b, height=6) for i, b in enumerate(spots)]
-    lines = ["Jacques worked as a hatter", "when he married Marie. In 1681", "the census called him a carpenter."]
+    lines = ["Pavel kept bees on a hill", "when he met Irina. In 1903", "the map called him a farmer."]
     page = [event("text", 4000, 9000, "text", id=f"p{i}", text=line, role="ui", box=[900, 200 + 16 * i, 200, 11], height=11) for i, line in enumerate(lines)]
     count = [event("text", 9100 + 50 * i, 9150 + 50 * i, "text", id=f"c{i}", text=f"{19 + 10 * i}%", role="ui", box=[600, 600, 30, 9], height=9) for i in range(7)]
     made = timeline([event("shot", 0, 60_000, id="S01", n=1), *small, *page, *count], 60_000)
     assert brief.split(made) == []
     text = brief.render(made, [])
-    assert "4.00-9.00 off the right: “Jacques worked as a hatter when he married Marie. In 1681 the census called him a carpenter.”" in text
+    assert "4.00-9.00 off the right: “Pavel kept bees on a hill when he met Irina. In 1903 the map called him a farmer.”" in text
     assert "“19% → 79%”" in text and "more, small or brief" in text
     assert len(text) < 16_000 and "Times are seconds" in text
 
@@ -463,10 +463,10 @@ def test_scripts_without_spaces_keep_none_and_get_fewer_times():
 
 
 def test_a_long_text_is_read_once():
-    line = "the census called him a carpenter in 1681"
+    line = "the old map of 1903 called him a farmer of the valley"
     texts = [event("text", t, t + 400, "text", id=f"text{t}", text=line if t else line.replace("him", "hirn"), role="title") for t in (0, 1200)]
     text = brief.render(timeline(SHOTS + texts), [])
-    assert "“the census called hirn a carpenter in 1681”" in text and "“the census called him a…”" in text
+    assert "“the old map of 1903 called hirn a farmer of the valley”" in text and "“the old map of 1903 called…”" in text
 
 
 def test_a_nameless_thing_is_known_by_the_line_beside_it():
