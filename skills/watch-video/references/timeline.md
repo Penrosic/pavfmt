@@ -12,32 +12,34 @@ One clock: milliseconds from the first shown frame. `end` is when the thing is g
 
 Every event: `id`, `track`, `kind`, `start`, `end`, `conf` (0 to 1), `err` (plus or minus, ms), `by` (what measured it), `data`.
 Boxes are `[x, y, w, h]` in source pixels. Levels are dB. Pan runs from -1 (left) to 1 (right).
+`ease` is one of: linear, in (starts slowly), out (ends slowly), in-out, overshoot (once past the target and back), spring (swings several times).
+`style`, `enter` and `exit` are one of: cut (all at once), pop (grows from small), fade, slide, wipe, type (letter by letter, text only).
 
 | track | kind | data |
 |---|---|---|
-| picture | `shot` | `n`, `size` (close, medium, wide), `faces`, `colours`, `brightness`, `movement` |
-| picture | `cut` | `frame`, first frame of the new shot. `start` equals `end` |
+| picture | `shot` | `n`, `size` (close, medium, wide), `faces` (how many), `people`: `[{person, box, where, conf}]`, where the number `person` means the same face in every shot, `setup` (equal numbers: the same view), `colours`, `brightness` (0 to 100), `movement` |
+| picture | `cut` | `frame`, first frame of the new shot. `start` equals `end`. `same_framing` for a jump cut, `punch_in`: how much larger the picture is after it |
 | picture | `transition` | `type`: dissolve, wipe, push, whip, zoom, fade_in, fade_out. `direction` |
 | picture | `flash` | `colour` |
-| picture | `camera` | `move`: pan_left, pan_right, tilt_up, tilt_down, zoom_in, zoom_out, rotate, shake. `amount`, `ease`, `made_by`: camera, edit, unknown |
+| picture | `camera` | `move`: pan_left, pan_right, tilt_up, tilt_down, zoom_in, zoom_out, rotate, shake. `amount`: pixels for pans, tilts and shake, a ratio for zooms, degrees for rotate. `ease`, `made_by`: camera, edit, unknown |
 | picture | `move` | something travels, scales or turns inside the shot: `box_from`, `box_to`, `scale`, `rotate`, `ease`, `overshoot`, `peak` (ms of top speed), `what` |
-| picture | `appear`, `vanish`, `change` | `box`, `style`: pop, fade, slide, wipe |
+| picture | `appear`, `vanish`, `change` | `box`, `style`, `what` |
 | picture | `freeze` | nothing at all changes |
 | picture | `speed` | `from`, `to` playback speed |
 | text | `text` | `text`, `box`, `height` (letter height in px), `colour`, `role`: caption, title, ui, label, mark. `enter`, `exit`, `words`: `[{text, start, end}]` when they arrive one by one |
 | voice | `speech` | one sentence: `text`, `speaker`, `wpm`, `tone` |
-| voice | `word` | `text`, `speaker`, `pitch` (semitones from that speaker's norm), `level` (dB from norm), `stretch` (times norm), `stressed`, `filler` |
+| voice | `word` | `text`, `speaker`, `pitch` (semitones from that speaker's norm), `level` (dB from norm), `stretch` (times norm), `stressed`, `filler`, `sung`, `doubt` (may not have been said) |
 | voice | `pause`, `breath` | |
 | music | `music` | `tempo`, `key`, `character` |
 | music | `beat` | `down` (true on beat one of a bar), `bar` |
 | music | `section` | `label`: intro, build, drop, steady, break, outro. `level` |
-| sound | `effect` | `shape`: whoosh, riser, impact, click, pop, glitch, tone, other. `onset`, `peak`, `level` (dB above what surrounds it), `pan`, `labels` |
+| sound | `effect` | `shape`: whoosh, riser, impact, click, pop, glitch, tone, other. `onset`, `peak`, `level` (dB above what surrounds it), `pan`, `to_pan` (when it travels), `labels` |
 | sound | `ambience` | `labels` |
 | sound | `duck` | music pulled down: `depth` |
 | sound | `silence`, `fade_in`, `fade_out` | |
 | sound | `loudness` | whole clip: `lufs`, `peak` (dBTP), `range` (LU) |
 
-A link joins two events: `sound`, `picture`, `offset`, `point`, `conf`, `also`.
+A link joins a sound to a picture. The sound is an `effect`, or a `speech` that starts before or after its own shot: `sound`, `picture`, `offset`, `point`, `conf`, `also`.
 `offset` is sound time minus picture time. Negative means the sound comes first. `point` says which part of the sound was compared:
 `onset`, `peak` or `end`. `also` lists other pictures it could belong to.
 

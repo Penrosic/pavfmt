@@ -7,7 +7,9 @@ SET holds clips/, truth/ and questions/. One fresh reader answers every question
     nothing     no material at all, to measure what can be guessed
     frames      one picture a second, nothing else
     transcript  two pictures a second and the spoken words
-    agent       the video itself, with ffmpeg and ffprobe, and no other help
+    agent       the video itself, with ffmpeg and ffprobe, and the questions known from the start
+    notes       text only: what an agent with ffmpeg wrote about the video before any question was known
+    brief       text only: the pack's brief
     pack        the pavfmt pack and the pavfmt command
 """
 
@@ -22,6 +24,7 @@ import sys
 import tempfile
 import time
 from concurrent.futures import ThreadPoolExecutor
+from difflib import SequenceMatcher
 from pathlib import Path
 
 import av
@@ -35,13 +38,21 @@ know, give your best answer anyway and set "sure" to false. If the thing asked a
 {questions}
 
 Reply with only a JSON object: {{"q1": {{"answer": "...", "sure": true}}, ...}}. For a number give only the number, in the
-unit asked for. For a multiple choice question give only the letter."""
+unit asked for. For a list of times give only the numbers, separated by spaces. For a multiple choice question give only the letter."""
+
+STUDY = """The video is {box}/video.mp4. You may run ffmpeg and ffprobe and open pictures. Write only inside {box}.
+
+Study it, picture and sound, and write an account so complete and exact that someone who never sees or hears the video can
+answer any question about it: every shot and join, movement, words on screen and spoken, music, sound effects, silence, exact
+times in seconds, and how sound and picture line up. Reply with only the account."""
 
 MATERIAL = {
     "nothing": "You are not shown any of it.",
     "frames": "The folder {box} holds one picture per second, named by time in seconds.",
     "transcript": "The folder {box} holds two pictures per second, named by time in seconds, and words.txt, the timed transcript.",
     "agent": "The video is {box}/video.mp4. You may run ffmpeg and ffprobe and open pictures. Write only inside {box}.",
+    "notes": "All you get is this account of it, written by someone who studied it:\n\n{how}",
+    "brief": "All you get is this account of it, measured by a tool:\n\n{how}",
     "pack": "The folder {box} was made from the video by a tool. {how}",
 }
 TOOLS = {
@@ -49,6 +60,8 @@ TOOLS = {
     "frames": ["Read", "Glob"],
     "transcript": ["Read", "Glob"],
     "agent": ["Read", "Glob", "Write", "Bash(ffmpeg:*)", "Bash(ffprobe:*)", "Bash(ls:*)"],
+    "notes": [],
+    "brief": [],
     "pack": ["Read", "Glob", "Bash(pavfmt:*)"],
 }
 
@@ -77,19 +90,31 @@ def prepare(how: str, clip: str, data: Path, packs: Path | None, box: Path) -> s
         (box / "words.txt").write_text(
             "\n".join(f"{e['start'] / 1000:.2f} {e['data']['text']}" for e in words) or "(no speech)", "utf-8"
         )
-    elif how == "agent":
+    elif how in ("agent", "notes"):
         shutil.copy(video, box / "video.mp4")
+    elif how == "brief":
+        return MATERIAL[how].format(how=(packs / f"{video.name}.pavfmt" / "brief.md").read_text("utf-8"))
     else:
         name = f"{video.name}.pavfmt"
         shutil.copytree(packs / name, box / name)
         shutil.copy(video, box / video.name)
         shutil.copy(Path(__file__).parents[1] / "skills" / "watch-video" / "SKILL.md", box / "HOW-TO-READ.md")
         return MATERIAL[how].format(box=box / name, how=f"Start with {box}/HOW-TO-READ.md, then brief.md.")
-    return MATERIAL[how].format(box=box)
+    return MATERIAL[how].format(box=box, how="{how}")
 
 
 def right(check: dict, said: str) -> bool:
-    said = str(said).strip().lower()
+    """`times`: every one listed within `tol` and nothing extra. `words`: at most `errors` of the words wrong."""
+    said = (" ".join(map(str, said)) if isinstance(said, list) else str(said)).strip().lower()
+    if check["type"] == "times":
+        heard = sorted(float(n) for n in re.findall(r"\d+(?:\.\d+)?", said))
+        return len(heard) == len(check["values"]) and all(
+            abs(a - b) <= check["tol"] + 1e-9 for a, b in zip(heard, sorted(check["values"]))
+        )
+    if check["type"] == "words":
+        want, got = (re.sub(r"[^\w\s]", "", t.lower()).split() for t in (check["value"], said))
+        same = sum(m.size for m in SequenceMatcher(None, want, got, autojunk=False).get_matching_blocks())
+        return max(len(want), len(got)) - same <= check["errors"] * len(want)
     if check["type"] == "number":
         found = re.search(r"-?\d+(?:\.\d+)?", said.replace(",", ""))
         return bool(found) and abs(float(found.group()) - check["value"]) <= check["tol"] + 1e-9
@@ -121,10 +146,9 @@ def ask(command: str, model: str, effort: str, how: str, prompt: str, box: Path)
         for part in row["message"]["content"]
         if part["type"] == "tool_use"
     ]
-    found = re.search(r"\{.*\}", reply.get("result") or "", re.S)
     use = reply["usage"]
     return {
-        "answers": json.loads(found.group()) if found else {},
+        "text": reply.get("result") or "",
         "seconds": round(time.time() - start),
         "turns": reply["num_turns"],
         "tokens_in": use["input_tokens"] + use["cache_creation_input_tokens"],
@@ -168,15 +192,22 @@ def test(clip: str, a: argparse.Namespace) -> str:
     with tempfile.TemporaryDirectory(prefix="reader-") as tmp:
         box = Path(tmp)
         material = prepare(a.how, clip, a.data, a.packs, box)
+        spent = {}
+        if a.how == "notes":
+            spent = ask(a.command, a.model, a.effort, "agent", STUDY.format(box=box), box)
+            material = material.replace("{how}", spent["text"])
         sound = ", pictures only" if a.how == "frames" else ""
         prompt = ASK.format(sound=sound, material=material, questions=listed)
         reply = ask(a.command, a.model, a.effort, a.how, prompt, box)
+        reply = {k: spent.get(k, type(v)()) + v if k != "text" else v for k, v in reply.items()}
+        reply["account"] = spent.get("text", "")
+    found = re.search(r"\{.*\}", reply.pop("text"), re.S)
+    answers = json.loads(found.group()) if found else {}
     for q in questions:
-        said = reply["answers"].get(q["id"], {})
+        said = answers.get(q["id"], {})
         said = said if isinstance(said, dict) else {"answer": said}
         q["said"], q["sure"] = said.get("answer"), said.get("sure")
         q["right"] = right(q["check"], q["said"] if q["said"] is not None else "")
-    reply.pop("answers")
     target.write_text(json.dumps({"clip": clip, "how": a.how, **reply, "questions": questions}, indent=1), "utf-8")
     score = sum(q["right"] for q in questions)
     return f"{clip} {a.how}: {score}/{len(questions)} right, {reply['seconds']} s, {reply['tokens_in']} tokens"

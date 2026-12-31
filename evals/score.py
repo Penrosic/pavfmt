@@ -3,8 +3,9 @@
     uv run python evals/score.py SET/truth PREDICTIONS [--json OUT]
     uv run python evals/score.py --self-check
 
-PREDICTIONS holds NAME.json or NAME/timeline.json for each clip, in the form skills/pavfmt/references/timeline.md describes.
+PREDICTIONS holds NAME.json or the pack NAME.mp4.pavfmt/ for each clip, in the form skills/watch-video/references/timeline.md describes.
 A true event counts once at most, and so does a predicted one. An event marked `optional` in the truth is not missed when absent, and more of the same inside its span is no false alarm.
+A hand-labelled truth lists kinds it leaves out under `unscored`, and marks words whose time is only rough `approx`.
 """
 
 import argparse
@@ -118,7 +119,10 @@ def score(pairs):
     more = defaultdict(list)
     count = Counter()
     for truth, guess in pairs.values():
+        left_out = set(truth.get("unscored", ()))
         for kind in kinds:
+            if kind in left_out:
+                continue
             real = [e for e in truth["events"] if e["kind"] == kind]
             said = [{"data": {}, **e} for e in guess["events"] if e["kind"] == kind]
             found = pair(real, said, REACH[kind], unlike if kind not in ("beat", "word") else None)
@@ -148,7 +152,8 @@ def score(pairs):
                 missed = [t for i, t in enumerate(real) if i not in spare and i not in {a for a, _ in found}]
                 count["characters"] += sum(len(plain(t["data"]["text"])) for t in missed)
                 count["character edits"] += sum(len(plain(t["data"]["text"])) for t in missed)
-        words(truth, guess, more, count)
+        if "word" not in left_out:
+            words(truth, guess, more, count)
         links(truth, guess, count, more)
     report = {}
     for kind, row in tally.items():
@@ -178,7 +183,7 @@ def compare(kind, a, b, more, count):
             count["caption words"] += len(a["words"])
             count["caption words found"] += len(same)
             more["caption_word_ms"] += [mine[j][1] - a["words"][i]["start"] for i, j in same]
-        if b.get("box"):
+        if a.get("box") and b.get("box"):
             more["text_box_overlap"].append(overlap(a["box"], b["box"]))
     if kind == "move" and "ease" in a:
         count["eases"] += 1
@@ -193,13 +198,15 @@ def compare(kind, a, b, more, count):
         count["tempos right"] += abs(ratio - 1) <= 0.02
         count["tempos right or doubled or halved"] += min(abs(ratio / r - 1) for r in (0.5, 1, 2)) <= 0.02
         more["tempo_bpm"].append((b.get("tempo") or 0) - a["tempo"])
-        count["keys right"] += a["key"] == b.get("key")
-    if kind == "beat":
+        if "key" in a:
+            count["keys"] += 1
+            count["keys right"] += a["key"] == b.get("key")
+    if kind == "beat" and "down" in a:
         count["beats"] += 1
         count["downbeats right"] += bool(a["down"]) == bool(b.get("down"))
     if kind == "effect":
         for name, part in (("effect_peak_ms", "peak"), ("effect_pan", "pan"), ("effect_level_db", "level")):
-            if part in b:
+            if part in a and part in b:
                 more[name].append(b[part] - a[part])
     if kind == "duck" and "depth" in b:
         more["duck_depth_db"].append(abs(b["depth"]) - a["depth"])
@@ -220,10 +227,11 @@ def words(truth, guess, more, count):
     count["spoken words"] += len(real)
     count["word edits"] += edits
     for i, j in same:
+        count["fillers heard"] += bool(real[i]["data"].get("filler"))
+        if real[i]["data"].get("approx"):
+            continue
         more["word_start_ms"].append(said[j]["start"] - real[i]["start"])
         more["word_end_ms"].append(said[j]["end"] - real[i]["end"])
-        if real[i]["data"].get("filler"):
-            count["fillers heard"] += 1
     count["fillers"] += sum(bool(e["data"].get("filler")) for e in real)
 
 
@@ -269,7 +277,7 @@ def detail(more, count):
         ("fillers_heard", "fillers heard", "fillers"),
         ("tempo_right", "tempos right", "tempos"),
         ("tempo_right_or_octave", "tempos right or doubled or halved", "tempos"),
-        ("key_right", "keys right", "tempos"),
+        ("key_right", "keys right", "keys"),
         ("downbeat_right", "downbeats right", "beats"),
         ("link_recall", "links found", "links"),
         ("link_precision", "links found", "links said"),
@@ -285,7 +293,7 @@ def detail(more, count):
 def load(truths, predictions):
     pairs = {}
     for path in sorted(truths.glob("*.json")):
-        found = [p for p in (predictions / path.name, predictions / path.stem / "timeline.json") if p.exists()]
+        found = [p for p in (predictions / path.name, *predictions.glob(f"{path.stem}.*/timeline.json")) if p.exists()]
         guess = json.loads(found[0].read_text(encoding="utf-8")) if found else {"events": [], "links": []}
         if not found:
             print(f"{path.stem}: no prediction, everything in it counts as missed")

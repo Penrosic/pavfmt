@@ -37,3 +37,10 @@ def test_new_voice_before_the_cut_is_early_and_linked():
     links, sync = join([a, b, cut(6400, "c1")], 9000, 33.3)
     assert sync["voice_at_cuts"] == [{"cut": "c1", "voice": "early", "offset": -500, "speech": "v2", "between_words": True}]
     assert [(l["sound"], l["picture"], l["offset"]) for l in links] == [("v2", "c1", -500)]
+
+
+def test_each_cut_takes_the_nearest_change_of_voice():
+    talk = [(700, 2960, "A"), (3660, 5740, "B"), (6240, 8960, "A")]
+    lines = [Event("voice", "speech", a, b, data={"speaker": who}, id=f"v{i}") for i, (a, b, who) in enumerate(talk)]
+    _, sync = join([*lines, cut(4290, "c1"), cut(6080, "c2"), cut(8080, "c3")], 18000, 41.7)
+    assert [(r["cut"], r.get("offset")) for r in sync["voice_at_cuts"]] == [("c1", -630), ("c2", 160), ("c3", None)]

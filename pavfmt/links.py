@@ -16,6 +16,7 @@ import numpy as np
 from .core import Event
 
 REACH = 300.0  # ms, the furthest a sound may sit from the picture event it belongs to
+SPILL = 1500  # ms, the furthest a new voice may sit from its cut and still be a J-cut or an L-cut
 
 # The part of each sound that an editor lines up with the picture.
 POINT = {"whoosh": "peak", "riser": "end"}
@@ -137,13 +138,14 @@ def cuts_and_voice(events: list[Event]) -> list[dict]:
     """What the voice does at each cut: silent, crossing it, or a new speaker arriving early or late."""
     talk = sorted((e for e in events if e.kind == "speech"), key=lambda e: e.start)
     words = sorted((e for e in events if e.kind == "word"), key=lambda e: e.start)
+    turns = [after for before, after in zip(talk, talk[1:]) if before.data.get("speaker") != after.data.get("speaker")]
     rows = []
     for cut in (e for e in events if e.kind == "cut"):
         row = {"cut": cut.id}
-        for before, after in zip(talk, talk[1:]):
-            gap = after.start - cut.start
-            if before.data.get("speaker") != after.data.get("speaker") and 80 < abs(gap) < 2000 and before.start < cut.start < after.end:
-                row |= {"voice": "early" if gap < 0 else "late", "offset": round(gap), "speech": after.id}
+        turn = min(turns, key=lambda t: abs(t.start - cut.start), default=None)
+        if turn and 80 < abs(turn.start - cut.start) < SPILL:
+            offset = round(turn.start - cut.start)
+            row |= {"voice": "early" if offset < 0 else "late", "offset": offset, "speech": turn.id}
         said = next((w for w in words if w.start + 20 < cut.start < w.end - 20), None)
         if said:
             row["inside_word"] = said.data["text"]

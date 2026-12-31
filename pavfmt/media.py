@@ -8,7 +8,9 @@ from typing import NamedTuple
 
 import av
 import numpy as np
-from av.video.reformatter import Colorspace, Interpolation
+from av.video.reformatter import ColorTrc, Colorspace, Interpolation
+
+HDR = (ColorTrc.SMPTE2084, ColorTrc.ARIB_STD_B67)
 
 
 class Frame(NamedTuple):
@@ -21,22 +23,29 @@ class Media:
     def __init__(self, path: Path):
         self.path = Path(path)
         self.warnings: list[str] = []
-        with av.open(str(self.path)) as box:
+        try:
+            box = av.open(str(self.path))
+        except av.InvalidDataError:
+            raise ValueError(f"{self.path.name} is not a video file, or it is damaged") from None
+        with box:
             if not box.streams.video:
                 raise ValueError(f"{self.path.name} has no picture track")
             stream = box.streams.video[0]
+            self.stretch = float(stream.sample_aspect_ratio or 1)
             self.origin = 0.0
             self.times = self._frame_times(box, stream)
             self.has_audio = bool(box.streams.audio)
         self.origin = self.times[0]
         self.times = self.times - self.origin
-        gaps = np.diff(self.times)
-        self.frame_ms = float(np.median(gaps)) if len(gaps) else 1000 / 30
+        gaps = np.diff(self.times) if len(self.times) > 1 else np.array([1000 / 30])
+        middle = float(np.median(gaps))
+        steady = np.abs(gaps - middle) < 0.4 * middle
+        self.frame_ms = float(gaps[steady].mean())  # some boxes round times to whole ms, so one gap alone is off
         self.fps = 1000 / self.frame_ms
         self.duration_ms = float(self.times[-1] + self.frame_ms)
         first = next(self.frames())
         self.height, self.width = first.image.shape[:2]
-        if len(gaps) and np.ptp(gaps) > 0.5 * self.frame_ms:
+        if (~steady).mean() > 0.02:
             self.warnings.append(
                 f"Variable frame rate: gaps run from {gaps.min():.0f} to {gaps.max():.0f} ms. Times are the file's own."
             )
@@ -64,7 +73,7 @@ class Media:
         """
         with av.open(str(self.path)) as box:
             stream = box.streams.video[0]
-            stream.thread_type = "AUTO"
+            stream.codec_context.thread_type = "AUTO"
             tick = float(stream.time_base) * 1000
             if start > 0:
                 box.seek(int((start + self.origin) / tick), stream=stream, backward=True)
@@ -80,16 +89,21 @@ class Media:
                 if pick is None or index in pick:
                     yield Frame(index, ms, self._pixels(frame, width, fmt))
 
-    @staticmethod
-    def _pixels(frame, width: int | None, fmt: str) -> np.ndarray:
+    def _pixels(self, frame, width: int | None, fmt: str) -> np.ndarray:
         turned = frame.rotation % 180 != 0
-        w, h = frame.width, frame.height
+        w, h = round(frame.width * self.stretch), frame.height
         if width:
             shown = h if turned else w
             ratio = min(1, width / shown)
             w, h = round(w * ratio / 2) * 2, round(h * ratio / 2) * 2
         space = Colorspace.ITU709 if frame.colorspace == 2 and frame.height >= 720 else None
-        image = frame.reformat(w, h, fmt, src_colorspace=space, interpolation=Interpolation.AREA).to_ndarray()
+        hdr = frame.color_trc in HDR
+        small = frame.reformat(w, h, "rgb24" if hdr else fmt, src_colorspace=space, interpolation=Interpolation.AREA)
+        image = small.to_ndarray()
+        if hdr:
+            image = _to_sdr(image, frame.color_trc)
+            if fmt != "rgb24":
+                image = av.VideoFrame.from_ndarray(image, "rgb24").reformat(format=fmt).to_ndarray()
         return np.ascontiguousarray(np.rot90(image, frame.rotation // 90)) if frame.rotation else image
 
     def audio(self, rate: int, channels: int) -> np.ndarray:
@@ -113,3 +127,21 @@ class Media:
                         out[low:high] = block[low - at : high - at]
                     at += len(block)
         return out
+
+
+def _to_sdr(image: np.ndarray, curve: int) -> np.ndarray:
+    """HDR pixels as an ordinary screen shows them: paper white (203 nits) near white, highlights rolled off up to 1000 nits."""
+    v = np.arange(256) / 255
+    if curve == ColorTrc.SMPTE2084:
+        root = v ** (1 / 78.84375)
+        light = 10000 * (np.maximum(root - 0.8359375, 0) / (18.8515625 - 18.6875 * root)) ** (1 / 0.1593017578125)
+    else:
+        light = 1000 * np.where(v <= 0.5, v * v / 3, (np.exp((v - 0.55991073) / 0.17883277) + 0.28466892) / 12) ** 1.2
+    linear = (light / 203).astype(np.float32)[image]
+    linear = np.maximum(linear @ np.array([[1.6605, -0.1246, -0.0182], [-0.5876, 1.1329, -0.1006], [-0.0728, -0.0083, 1.1187]], np.float32), 0)
+    top, knee, peak = linear.max(-1, keepdims=True), 0.7, 1000 / 203
+    a = -knee * knee * (peak - 1) / (knee * knee - 2 * knee + peak)
+    b = (knee * knee - 2 * knee * peak + peak) / (peak - 1)
+    rolled = (b * b + 2 * b * knee + knee * knee) / (b - a) * (top + a) / (top + b)
+    linear *= np.where(top > knee, np.minimum(rolled, 1) / np.maximum(top, 1e-6), 1)
+    return (255 * np.where(linear < 0.0031308, 12.92 * linear, 1.055 * linear ** (1 / 2.4) - 0.055) + 0.5).clip(0, 255).astype(np.uint8)
