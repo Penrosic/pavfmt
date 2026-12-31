@@ -263,19 +263,20 @@ def named(text: str) -> str:
 NO_SPACES = re.compile(r"[\u3040-\u30ff\u3400-\u9fff]")
 
 
-def timed(words: list[tuple[float | None, str]], known: float | None = None, least: float = 100) -> str:
+def timed(words: list[tuple[float | None, str]], least: float = 100) -> str:
     """Words as one text, a number before each word that starts at least `least` ms after the last number.
 
-    `known` is a start the reader has already been told. Scripts without spaces get a number every few characters.
+    Scripts without spaces get a number every few characters.
     What has no start is a note between two words."""
-    text, last, before = "", known, ""
+    text, last, before = "", None, ""
     for start, word in words:
         if start is None:
             text, last, before = f"{text} {word}", None, ""
             continue
         joined = NO_SPACES.search(before) and NO_SPACES.search(word)
         if last is None or start - last >= (4 * least if joined else least):
-            text, last = f"{text} {clock(start)} ", start
+            number = re.match(r"\W*\d", word)  # told apart from the time before it
+            text, last = f"{text} ({clock(start)}) " if number else f"{text} {clock(start)} ", start
         elif not joined:
             text += " "
         text, before = text + word, word
@@ -349,7 +350,7 @@ class Brief:
         self.begins = [defaultdict(list) for _ in self.told_shots]
         self.goes_on = [defaultdict(list) for _ in self.told_shots]
         wide = {e["id"] for e in self.wide}
-        for kind, events in self.kinds.items():
+        for kind, events in (self.kinds | {"speech": self.whole_sentences()}).items():
             for e in events:
                 if e["id"] in wide or not self.shots:
                     continue
@@ -368,6 +369,17 @@ class Brief:
                 name, starts = f"{group[0]['id']}-{group[-1]['id']}", [s["start"] for s in group]
                 group = [{**group[0], "id": name, "end": group[-1]["end"], "data": {"starts": starts}}]
             found += group
+        return found
+
+    def whole_sentences(self) -> list[dict]:
+        """The sentences as they are told: one that a long pause has split is one again."""
+        found: list[dict] = []
+        for e in self.kinds["speech"]:
+            d, last = e["data"], found[-1] if found else None
+            if last and d.get("speaker") == last["data"].get("speaker") and last["data"]["text"].endswith(",") and d["text"][:1].islower() and e["start"] - last["end"] < 4000:
+                found[-1] = last | {"end": e["end"], "data": last["data"] | {"text": f"{last['data']['text']} {d['text']}", "wpm": None}}
+            else:
+                found.append(e)
         return found
 
     def where(self, b: list[float]) -> str:
@@ -558,7 +570,8 @@ class Brief:
         if abs(gap) > sync["within_ms"]:
             return ", off the beat" if sync["on_purpose"] else ""
         name = "beat" if not near["data"].get("down") or self.bars_unsure else "first beat of a bar"
-        return f", {abs(gap)} ms {'before' if gap > 0 else 'after'} a {name}" if gap else f", exactly on a {name}"
+        # a beat is no surer than that
+        return f", on a {name}" if abs(gap) <= 17 else f", {abs(gap)} ms {'before' if gap > 0 else 'after'} a {name}"
 
     @cached_property
     def bars_unsure(self) -> bool:
@@ -734,7 +747,11 @@ class Brief:
             for n, e in enumerate(group):
                 if n:
                     time = "with it " + (f"until {clock(e['end'])} " if abs(e["end"] - end) > 100 else "")
-                found.append(time + self.plain(self.word_by_word(e)) + self.look(e))
+                words = self.arrivals(e)
+                if words and words[0][0] - e["start"] < 50:  # each brings its time, the first one too
+                    time = ("with it " if n else "") + (f"until {clock(e['end'])} " if "-" in time or "until" in time else "")
+                text = timed(words) if words else self.once(e["data"]["text"])
+                found.append(time + self.plain({**e, "data": e["data"] | {"text": text}}) + self.look(e))
         printed = list({e["data"]["text"]: e for e in reversed(self.within(shot, "text")) if e["data"].get("role") == "scene"}.values())[::-1]
         most = 8 if self.detail >= 2 else 3
         if printed:
@@ -762,12 +779,10 @@ class Brief:
         self.read.append(bits)
         return text
 
-    def word_by_word(self, e: dict) -> dict:
-        """A text whose words come one by one gets their times, unless the voice says them."""
+    def arrivals(self, e: dict) -> list[tuple[float, str]]:
+        """The words of a text that come one by one, three or more, each with its start, unless the voice says them."""
         words = [(w["start"], w["text"]) for w in e["data"].get("words") or []]
-        if self.detail < FULL or self.spoken(e) or not words or words[-1][0] - words[0][0] <= 100:
-            return {**e, "data": e["data"] | {"text": self.once(e["data"]["text"])}}
-        return {**e, "data": e["data"] | {"text": timed(words, e["start"])}}
+        return [] if self.detail < FULL or self.spoken(e) or len(words) < 3 or words[-1][0] - words[0][0] <= 100 else words
 
     def laid_out(self, texts: list[tuple[list[float] | None, str]]) -> str:
         """Texts by the part of the picture they are in, each part from top to bottom."""
@@ -887,11 +902,12 @@ class Brief:
         here = self.place[shot["id"]]
         found = []
         for e in self.goes_on[here]["speech"]:
-            if e["end"] - shot["start"] > 60:
+            heard = [w for w in self.words(e["start"] - 1, shot["end"] - 1) if w["end"] > shot["start"] + 60]
+            if heard or not self.kinds["word"]:
                 begun = next(s["id"] for s, begins in zip(self.told_shots, self.begins) if e in begins["speech"])
                 found.append((e["start"], f"{self.who(e)}goes on from {begun}"))
         found += [(e["start"], self.sentence(e)) for e in self.within(shot, "speech")]
-        inside = [(e["start"], e["end"]) for e in self.of("speech")]
+        inside = [(e["start"], e["end"]) for begins in self.begins for e in begins["speech"]]
         found += [(e["start"], f"{span(e)} pause") for e in self.within(shot, "pause") if e["end"] - e["start"] >= 400 and not any(a <= e["start"] <= b + 60 for a, b in inside)]
         found += [(e["start"], f"{span(e)} {tell(e)}") for e in self.within(shot, "overlap")]
         return [line for _, line in sorted(found)]
@@ -904,12 +920,12 @@ class Brief:
         words = [w for w in self.words(e["start"] - 1, e["end"]) if self.detail >= FULL or not w["data"].get("doubt")]
         sung = sum(bool(w["data"].get("sung")) for w in words) > len(words) / 2
         row: list[tuple[float | None, str]] = [(w["start"], self.marked(w, sung)) for w in words]
-        shots = [(s["start"] - 1, None, f"[{s['id']}]") for s in self.told_shots if words and words[0]["start"] < s["start"] - 1 < words[-1]["start"]]
+        begins = {self.told_shots[max(0, bisect_right(self.edges, w["start"] + 1) - 1)]["id"]: w["start"] for w in reversed(words)}  # first word in each shot
+        shots = [(ms - 0.5, None, f"[{name}]") for name, ms in begins.items() if ms > words[0]["start"]]
         pauses = [p for p in self.kinds["pause"] if e["start"] <= p["start"] <= e["end"] + 60 and p["end"] - p["start"] >= 400]
-        gaps = [(p["end"] - 2, None, f"({self.pause(p)})") for p in pauses if words and p["end"] <= words[-1]["start"] + 60]
+        gaps = [(p["start"], None, f"({self.pause(p)})") for p in pauses if words and p["end"] <= words[-1]["start"] + 60]
         row = [item[-2:] for item in sorted([(start, start, word) for start, word in row] + shots + gaps, key=lambda item: item[0])]
-        text = timed(row, None, 100 if self.detail >= FULL else 1e9) or f"{clock(e['start'])} {e['data']['text']}"
-        text += "…" if text.endswith(",") else ""  # the recogniser starts a new sentence at every long pause
+        text = timed(row, 100 if self.detail >= FULL else 1e9) or f"{clock(e['start'])} {e['data']['text']}"
         after = [self.pause(p) for p in pauses if not words or p["end"] > words[-1]["start"] + 60]
         how = [str(e["data"]["tone"])] if e["data"].get("tone") else []
         return ", ".join([f"{self.who(e)}{'sings ' if sung else ''}“{text}”{doubt(e)} to {clock(e['end'])}", *how, *self.pace(e), *after])

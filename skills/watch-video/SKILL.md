@@ -16,9 +16,9 @@ If the command is missing, install it once: `uv tool install git+https://github.
 
 This prints the brief and saves everything in the folder `VIDEO.pavfmt`, called PACK below. Read the whole print, uncut by `head` or `tail`. `PACK/brief.md` is the same text, for when you cannot run commands. A new video takes minutes: give the command ten, or run it in the background. If it is cut off, run it again: it goes on where it stopped.
 
-Then open every file in `PACK/sheets/`, all in one step. Each cell shows its time and shot above, and under it what is said until the next cell. A yellow bar marks the first cell of a shot. If PACK is there already, open `PACK/brief.md` and `PACK/sheets/01.webp` in one step, and the other sheets the brief names in the next.
+Then open every file in `PACK/sheets/`, all in one step, also when the brief seems to be enough: it has no words for who and what is in the picture. Each cell shows its time and shot above, and under it what is said until the next cell. A yellow bar marks the first cell of a shot. If PACK is there already, open `PACK/brief.md` and `PACK/sheets/01.webp` in one step, and the other sheets the brief names in the next.
 
-**Now answer.** The brief has every word, time, count, cut, beat and sound. The sheets show who and what. What the brief says without a `?` was measured on every frame: do not check it again, except the spelling of small print. A question about words, times or sounds alone needs no sheet.
+**Now answer.** The brief has every word, time, count, cut, beat and sound. The sheets show who and what. What the brief says without a `?` was measured on every frame: do not check it again, except the spelling of small print.
 
 ## 2. Look closer only for what is still open
 

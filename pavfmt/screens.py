@@ -7,7 +7,7 @@ from bisect import bisect_left, bisect_right
 
 from .words import tokens
 
-DENSE = 12  # texts in a shot from which they are told as screens
+DENSE = 8  # texts in a shot from which they are told as screens
 LEAST = 3  # weight from which a block is worth a word
 TOGETHER = 180  # ms between texts that come or go as one
 

@@ -528,12 +528,18 @@ def test_pauses_stand_where_they_are_heard():
     lines = (("speech", 100, 1500, "wait for it,"), ("speech", 2100, 2500, "go"), ("pause", 500, 1000, ""), ("pause", 1500, 2100, ""))
     said = [event(kind, a, b, "voice", id=f"{kind}{a}", text=text, speaker="V1") for kind, a, b, text in lines]
     said += [event("word", a, a + 200, "voice", id=f"w{a}", text=w) for a, w in ((100, "wait"), (1000, "for"), (1200, "it,"), (2100, "go"))]
-    text = brief.render(timeline([event("shot", 0, 3000, id="S01", n=1), *said]), [])
-    assert "said: “0.10 wait (pause 0.50 s) 1.00 for 1.20 it,…” to 1.50, pause 0.60 s · “2.10 go” to 2.50\n" in text
+    shots = [event("shot", a, b, id=f"S0{n}", n=n) for n, (a, b) in enumerate(((0, 1600), (1600, 1800), (1800, 3000)), 1)]
+    text = brief.render(timeline([*shots, *said]), [])
+    assert "S02 1.60-1.80\nS03 1.80-3.00\n  said: goes on from S01\n" in text  # in S02 nobody speaks
+    assert "said: “0.10 wait (pause 0.50 s) 1.00 for 1.20 it, (pause 0.60 s) [S03] 2.10 go” to 2.50\n" in text
 
 
 def test_scripts_without_spaces_keep_none_and_get_fewer_times():
-    assert brief.timed([(160.0 * i, c) for i, c in enumerate("前提是你得自己")], 0) == "前提是 0.48 你得自 0.96 己"
+    assert brief.timed([(160.0 * i, c) for i, c in enumerate("前提是你得自己")]) == "0.00 前提是 0.48 你得自 0.96 己"
+
+
+def test_a_number_that_is_said_is_told_apart_from_its_time():
+    assert brief.timed([(5400, "Eyes"), (5880, "13,"), (6810, "and"), (6970, "$5")]) == "5.40 Eyes (5.88) 13, 6.81 and (6.97) $5"
 
 
 def test_a_long_text_is_read_once():
@@ -636,6 +642,12 @@ def test_many_short_silences_are_one_line():
     text = brief.render(timeline([*SHOTS, *gaps, event("silence", 2300, 2900, "sound")]), [])
     assert "Short silences, 0.20 to 0.21 s each, from: 0.00, 0.30, 0.60, 0.90, 1.20, 1.50, 1.80.\n" in text
     assert text.count("silence") == 3 and "2.30-2.90 silence" in text and "longest silence 0.60 s, from 2.30" in text
+
+
+def test_words_that_arrive_one_by_one_all_have_their_time_inside_the_quotes():
+    words = [{"text": w, "start": t, "end": 2000} for w, t in (("It", 1200), ("feels", 1400), ("twice", 1800))]
+    title = event("text", 1200, 2000, "text", text="It feels twice", role="title", words=words)
+    assert "text: until 2.00 “1.20 It 1.40 feels 1.80 twice”, title" in brief.render(timeline([*SHOTS, title]), [])
 
 
 def test_a_page_of_text_stands_where_it_comes_in_time():
@@ -743,7 +755,7 @@ def test_a_misquoted_phrase_is_found_and_called_near():
 def test_a_bar_is_named_only_when_its_first_beat_is_sure():
     beats = [event("beat", 250 * k, track="music", down=k % 4 == 0) for k in range(12)]
     sync = {"beats": {"cuts": 1, "on_beat": 1, "within_ms": 50, "luck": 0.01, "on_purpose": False}}
-    for unsure, says in ((False, ("exactly on a first beat of a bar", "Bars start at 0.00, 1.00, 2.00")), (True, ("exactly on a beat", "Bars may start at"))):
+    for unsure, says in ((False, ("on a first beat of a bar", "Bars start at 0.00, 1.00, 2.00")), (True, ("on a beat", "Bars may start at"))):
         song = event("music", 0, 3000, "music", tempo=120, bars_unsure=unsure)
         text = brief.render(timeline([*SHOTS, song, *beats]) | {"sync": sync}, [])
         assert all(line in text for line in says), text
