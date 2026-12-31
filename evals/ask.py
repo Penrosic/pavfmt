@@ -112,7 +112,8 @@ def right(check: dict, said: str) -> bool:
             abs(a - b) <= check["tol"] + 1e-9 for a, b in zip(heard, sorted(check["values"]))
         )
     if check["type"] == "words":
-        want, got = (re.sub(r"[^\w\s]", "", t.lower()).split() for t in (check["value"], said))
+        # Chinese and Japanese have no spaces: there every character counts as a word
+        want, got = (re.findall(r"[\u3040-\u9fff]|[^\W\u3040-\u9fff]+", re.sub(r"[^\w\s]", "", t.lower())) for t in (check["value"], said))
         same = sum(m.size for m in SequenceMatcher(None, want, got, autojunk=False).get_matching_blocks())
         return max(len(want), len(got)) - same <= check["errors"] * len(want)
     if check["type"] == "number":
