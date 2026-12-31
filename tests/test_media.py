@@ -83,6 +83,18 @@ def test_a_file_that_breaks_off_says_so(tmp_path):
     assert "breaks off: it should last 3.0 s" in Media(tmp_path / "b.mp4").warnings[0]
 
 
+def test_sound_after_the_last_picture_is_mentioned(tmp_path):
+    with av.open(str(tmp_path / "a.mp4"), "w") as box:
+        v, a = box.add_stream("libx264", 25, width=64, height=48, pix_fmt="yuv420p"), box.add_stream("aac", 48000)
+        for i in range(25):
+            box.mux(v.encode(av.VideoFrame.from_ndarray(np.full((48, 64, 3), i, np.uint8), "rgb24")))
+        tone = av.AudioFrame.from_ndarray(np.zeros((1, 3 * 48000), np.float32), "fltp", "mono")
+        tone.sample_rate = 48000
+        box.mux(a.encode(tone))
+        box.mux([*v.encode(None), *a.encode(None)])
+    assert "goes on for 2.0 s after the last picture" in Media(tmp_path / "a.mp4").warnings[0]
+
+
 def test_wide_pixels_are_shown_wide(tmp_path):
     media = film(tmp_path / "a.mkv", [0, 40, 80], stretch=2, codec="libx264")
     assert (media.width, media.height) == (128, 48)

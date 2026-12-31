@@ -39,6 +39,8 @@ class Media:
             if len(box.streams.audio) > 1:
                 self.warnings.append(f"The file has {len(box.streams.audio)} sound tracks. Only the first was measured.")
             stated = float(stream.average_rate or 0)
+            sound = box.streams.audio[0] if self.has_audio else None
+            heard_until = float(((sound.start_time or 0) + sound.duration) * sound.time_base) * 1000 if sound and sound.duration else 0
             promised = float(stream.duration * stream.time_base) * 1000 if stream.duration else 0
         self.origin = self.times[0]
         self.times, self.keys = self.times - self.origin, self.keys - self.origin
@@ -52,6 +54,8 @@ class Media:
         self.duration_ms = float(self.times[-1] + self.frame_ms)
         if promised > 1.05 * self.duration_ms + 200:
             self.warnings.append(f"The file breaks off: it should last {promised / 1000:.1f} s, only {self.duration_ms / 1000:.1f} s can be read.")
+        if (rest := heard_until - self.origin - self.duration_ms) > 500:
+            self.warnings.append(f"The sound goes on for {rest / 1000:.1f} s after the last picture. That part was not measured.")
         first = next(self.frames())
         self.height, self.width = first.image.shape[:2]
         if (~steady).mean() > 0.02:
