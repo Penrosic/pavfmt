@@ -494,14 +494,14 @@ dependencies = [
     { name = "opencv-python-headless" },
     { name = "pillow" },
     { name = "pyyaml" },
-    { name = "scipy", version = "1.17.1", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.12'" },
-    { name = "scipy", version = "1.18.1", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.12'" },
     { name = "swift-f0" },
 ]
 
 [package.dev-dependencies]
 dev = [
     { name = "pytest" },
+    { name = "scipy", version = "1.17.1", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.12'" },
+    { name = "scipy", version = "1.18.1", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.12'" },
 ]
 
 [package.metadata]
@@ -514,12 +514,14 @@ requires-dist = [
     { name = "opencv-python-headless", specifier = ">=5.1,<6" },
     { name = "pillow", specifier = ">=11" },
     { name = "pyyaml", specifier = ">=6" },
-    { name = "scipy", specifier = ">=1.13" },
     { name = "swift-f0", specifier = ">=0.1" },
 ]
 
 [package.metadata.requires-dev]
-dev = [{ name = "pytest" }]
+dev = [
+    { name = "pytest" },
+    { name = "scipy", specifier = ">=1.13" },
+]
 
 [[package]]
 name = "pillow"

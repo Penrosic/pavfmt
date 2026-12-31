@@ -13,7 +13,6 @@ dependencies = [
     "opencv-python-headless>=5.1,<6",
     "pillow>=11",
     "pyyaml>=6",
-    "scipy>=1.13",
     "swift-f0>=0.1",
 ]
 
@@ -21,7 +20,7 @@ dependencies = [
 pavfmt = "pavfmt.cli:main"
 
 [dependency-groups]
-dev = ["pytest"]
+dev = ["pytest", "scipy>=1.13"]
 
 [build-system]
 requires = ["uv_build"]

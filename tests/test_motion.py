@@ -5,6 +5,7 @@ import cv2
 import numpy as np
 import pytest
 
+from pavfmt import motion
 from pavfmt.core import Job
 from pavfmt.motion import fit_ease, run
 
@@ -93,3 +94,79 @@ def test_footage_that_stops_dead_is_a_freeze(tmp_path):
 def test_a_still_picture_says_nothing(tmp_path):
     job = moved(tmp_path / "a.mp4", [view(textured(4))] * 30)
     assert not job.events
+
+
+def test_a_wide_card_is_one_thing_though_its_two_sides_come_in_apart(tmp_path):
+    ground = view(textured(5))
+    frames = [card(ground, -160 + 400 * ease_out((k - 10) / 24), 300, 300, 90) if k > 10 else ground for k in range(50)]
+    job = moved(tmp_path / "a.mp4", frames)
+    assert [e.kind for e in job.of("move", "appear", "vanish", "change")] in (["move", "appear"], ["appear", "move"])
+
+
+def test_something_small_that_leaps_from_frame_to_frame_is_followed_all_the_way(tmp_path):
+    ground = view(textured(6))
+    way = [0, 2, 8, 22, 60, 130, 210, 290, 330, 345, 353, 356]
+    job = moved(tmp_path / "a.mp4", [card(ground, 60 + way[min(max(k - 12, 0), 11)], 200, 26, 34) for k in range(40)])
+    (move,) = job.of("move", "appear", "vanish", "change")
+    assert move.data["box_from"] == pytest.approx([47, 183, 26, 34], abs=6) and move.data["box_to"] == pytest.approx([403, 183, 26, 34], abs=6)
+
+
+def test_a_thing_that_starts_where_and_when_another_lands_is_not_one_with_it(tmp_path):
+    ground = view(textured(7))
+    first, second = (lambda k: 300 + 400 * (1 - ease_out((k - 8) / 14))), (lambda k: 300 + 400 * (1 - ease_out((k - 11) / 14)))
+    frames = [card(card(ground, 120, first(k), 110, 90), 290, second(k), 110, 90) for k in range(50)]
+    job = moved(tmp_path / "a.mp4", frames)
+    assert sorted(m.data["box_to"][0] for m in job.of("move")) == pytest.approx([65, 235], abs=8)
+
+
+def test_faint_dark_cards_that_fade_in_over_each_other_are_told_apart(tmp_path):
+    def layers(k):
+        frame = np.full((H, W), 12, np.uint8)
+        for start, (x, y, w, h), level in ((10, (60, 120, 260, 240), 24), (30, (180, 220, 240, 260), 34)):
+            at = np.clip((k - start) / 10, 0, 1)
+            frame[y : y + h, x : x + w] = np.round(frame[y : y + h, x : x + w] * (1 - at) + level * at)
+        return frame
+
+    job = moved(tmp_path / "a.mp4", [layers(k) for k in range(60)])
+    one, two = job.of("move", "appear", "vanish", "change")
+    assert (one.kind, one.data["style"], two.kind, two.data["style"]) == ("appear", "fade") * 2
+    assert one.start == pytest.approx(333, abs=70) and two.start == pytest.approx(1000, abs=70)
+    assert one.data["box"] == pytest.approx([60, 120, 260, 240], abs=8) and two.data["box"] == pytest.approx([180, 220, 240, 260], abs=8)
+
+
+def test_what_opens_is_found_while_the_page_behind_it_dims(tmp_path):
+    page = view(textured(8))
+
+    def opened(k):
+        at = np.clip((k - 15) / 9, 0, 1)
+        dim = page * (1 - 0.6 * at)
+        sheet = slice(180, 460), slice(90, 390)
+        dim[sheet] = dim[sheet] * (1 - at) + 235 * at
+        return dim.astype(np.uint8)
+
+    job = moved(tmp_path / "a.mp4", [opened(k) for k in range(45)])
+    (sheet,) = job.of("move", "appear", "vanish")
+    assert sheet.data["box"] == pytest.approx([90, 180, 300, 280], abs=10) and sheet.data["style"] == "fade"
+    assert sheet.start == pytest.approx(500, abs=70)
+
+
+def test_cells_that_touch_in_space_or_time_are_one_patch():
+    mask = np.zeros((4, 6, 8), bool)
+    mask[0, 0, 7] = mask[1, 1, 6] = mask[2, 0, 5] = True  # moves on by a corner each frame
+    mask[0, 5, 0] = mask[1, 5, 7] = mask[2, 0, 0] = True  # the ends of rows and frames do not touch
+    mask[3, 3, 2:5] = True
+    numbers = motion._patches(mask)
+    assert [int(numbers[at]) for at in ((0, 0, 7), (1, 1, 6), (2, 0, 5), (0, 5, 0), (1, 5, 7), (2, 0, 0), (3, 3, 4))] == [1, 1, 1, 2, 3, 4, 5]
+    assert ((numbers > 0) == mask).all()
+    places = motion._places(numbers * (numbers != 4))
+    assert places[0] == (slice(0, 3), slice(0, 2), slice(5, 8)) and places[3] is None and places[4] == (slice(3, 4), slice(3, 4), slice(2, 5))
+
+
+def test_holes_are_filled_and_bays_stay_open():
+    ring = np.zeros((20, 20), bool)
+    ring[2:18, 2:18] = True
+    ring[6:12, 6:12] = False
+    assert motion._solid(ring)[8, 8]
+    ring[8:10, 12:] = False
+    ring[6:12, 12:] = False
+    assert not motion._solid(ring)[8, 8]

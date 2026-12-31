@@ -21,7 +21,7 @@ def run(job: Job) -> None:
     joins = film.fades(flashes)
     joins += film.rushes(flashes + joins)
     cuts = film.cuts(flashes + joins)
-    joins += film.blends(sorted(flashes + joins + [(t, t) for t in cuts]))
+    joins += film.blends(sorted(flashes + joins + film.arrivals + [(t, t) for t in cuts], key=lambda j: j[:2]))
     joins.sort(key=lambda j: j[0])
     found = [film.event("flash", a, b, conf, **data) for a, b, conf, data in flashes]
     found += [film.event("transition", a, b, conf, **data) for a, b, conf, data in joins]
@@ -52,6 +52,7 @@ class Film:
         self.alien = np.minimum(self.jump, 1 - scan.trust)  # what no camera move explains
         shown = 1 - self.bars.reshape(self.n, 2, 2).sum(2) / scan.luma.shape[1:]
         self.x, self.y = scan.step[:, 0] / (self.w * shown[:, 1]), scan.step[:, 1] / (self.h * shown[:, 0])
+        self.arrivals: list[tuple] = []  # what fades in or out on an empty page, which is no join between pictures
         self.leap = np.maximum.reduce([np.abs(self.x), np.abs(self.y), np.abs(scan.step[:, 2])])
 
     @staticmethod
@@ -161,8 +162,18 @@ class Film:
                         break
                 middle = (k + start) // 2
                 if abs(k - start) > 2 and self.unlike(np.array([k]), np.array([middle]))[0] < 0.6:
-                    found.append((*sorted((k + 1, start) if way < 0 else (start + 1, k)), 0.95, {"type": name}))
+                    span = sorted((k + 1, start) if way < 0 else (start + 1, k))
+                    if self.on_a_page(start, k):
+                        self.arrivals.append(tuple(span))
+                    else:
+                        found.append((*span, 0.95, {"type": name}))
         return found
+
+    def on_a_page(self, a: int, b: int) -> bool:
+        """Most of the picture stays just as it is: a card or a title comes or goes on an empty page, and no picture fades."""
+        rows, cols = np.minimum(self.bars[a], self.bars[b]).reshape(2, 2).any(1)
+        live = self.live(np.array([a]), np.array([b]))[0] | (rows and cols)  # what is empty on all four sides is no bar but the page
+        return bool((np.abs(self.tone[a] - self.tone[b])[live] < 1).mean() > 0.5)
 
     def rushes(self, taken: list[tuple]) -> list[tuple]:
         """Pushes, whips and zooms: the picture hurries for a few frames and another one is there."""
@@ -325,14 +336,13 @@ class Film:
 
     def mixed(self, a: int, b: int, low: int, high: int) -> tuple | None:
         """The whole change that frames a to b are part of, if the frames inside are mixtures of its two ends."""
-        small = self.scan.luma[:, ::2, ::2]
         tries = []
         for _ in range(8):  # until the change sits in the middle of the frames compared
             room, before = (b - a) // 2 + 2, (a, b)
             start, stop = max(low, a - room), min(high, b + room)
-            frames = small[start : stop + 1].astype(np.float32).reshape(stop - start + 1, -1)
-            gap = frames[-1] - frames[0]
-            i, j, off = ramp((frames - frames[0]) @ gap / max(float(gap @ gap), 1))
+            frames, one, two, _ = self.moving(start, stop, a, b, low, high)
+            gap = two - one
+            i, j, off = ramp(((frames - one) * gap).sum(1) / np.maximum((gap * gap).sum(1), 1))
             a, b = start + i, start + j
             loose = [np.abs(frames[x] - frames[y]).mean() for x, y in ((max(0, i - 3), i), (j, min(len(frames) - 1, j + 3)))]
             tries.append((off + sum(loose) / max(np.abs(frames[j] - frames[i]).mean(), 1), off, a, b))
@@ -342,15 +352,15 @@ class Film:
         if off > 0.12 or b - a < 3:
             return None
         a, b = self.widen(a, b, low, high)
-        frames = small[a : b + 1].astype(np.float32).reshape(b - a + 1, -1)
-        one, two, inside = frames[0], frames[-1], frames[1:-1]
-        gap, size = two - one, np.abs(two - one).mean()
-        ends = np.array([a]), np.array([b])
+        inside, one, two, seen = (x[1:-1] for x in self.moving(a, b, a, b, low, high))
+        gap, ends = two - one, (np.array([a]), np.array([b]))
+        whole = np.maximum(np.abs(gap).sum(1), 1)
+        size = np.median(whole / np.maximum(seen.sum(1), 1))
         if size < 6 or (b - a) * self.frame_ms > 4000 or self.changed(*ends)[0] < 0.5 or self.unlike(*ends)[0] < 0.4:
             return None
-        share = ((inside - one) @ gap / max(float(gap @ gap), 1))[:, None]
-        blend = np.median(np.abs(inside - one - share * gap).mean(1)) / size
-        cover = np.median(np.minimum(np.abs(inside - one), np.abs(inside - two)).mean(1)) / size
+        share = (((inside - one) * gap).sum(1) / np.maximum((gap * gap).sum(1), 1))[:, None]
+        blend = np.median(np.abs(inside - one - share * gap).sum(1) / whole)
+        cover = np.median(np.minimum(np.abs(inside - one), np.abs(inside - two)).sum(1) / whole)
         if min(blend, cover) > 0.25:
             return None
         conf = float(np.clip(1 - min(blend, cover), 0.5, 0.95))
@@ -361,8 +371,29 @@ class Film:
         zoomed = np.abs(self.scan.step[a + 1 : b + 1, 2]).sum() > 0.15
         if zoomed or self.jump[a + 1 : b + 1].max() > 0.35 or self.changed(*ends)[0] < 0.65:
             return None  # the edge of a wipe crosses the whole picture and leaves most of it alone at any one moment
-        way = self.sweep(inside, one, two)
+        way = self.sweep(inside, one[0], two[-1])
         return (a + 1, b, conf, {"type": "wipe", "direction": way}) if way else None
+
+    def moving(self, start: int, stop: int, a: int, b: int, low: int, high: int) -> tuple[np.ndarray, ...]:
+        """Frames start to stop, what the first and the last of them would show meanwhile, and where both are in sight.
+
+        From a to b, where a mixture hides every step, each keeps moving as it does beside it. Small and flat, one row per frame, 0 out of sight.
+        """
+        steps, near = self.scan.step, max(3, round(130 / self.frame_ms))
+        frames = self.scan.luma[start : stop + 1, ::2, ::2].astype(np.float32)
+        scale, (h, w) = frames.shape[2] / self.w, frames.shape[1:]
+        ends, seen = [], np.ones(frames.shape, bool)
+        for at, hidden, beside in ((0, slice(a - start, None), steps[max(low, a - near) + 1 : a + 1]), (-1, slice(0, b - start), steps[b + 1 : min(high, b + near) + 1])):
+            path = np.vstack([np.zeros(4), steps[start + 1 : stop + 1]])
+            path[1:][hidden] = np.median(beside, 0) if len(beside) else 0
+            path = np.cumsum(path, 0)
+            path = (path - path[at]) * (scale, scale, 1, 1)
+            if (np.abs(path) @ (1, 1, w / 2, w / 2)).max() < 0.5:
+                ends.append(np.broadcast_to(frames[at], frames.shape))
+                continue
+            ends.append(np.stack([warp(frames[at], step) for step in path]))
+            seen &= np.stack([warp(np.ones((h, w), np.float32), step, cv2.BORDER_CONSTANT) for step in path]) > 0.99
+        return *((x * seen).reshape(len(frames), -1) for x in (frames, *ends)), seen.reshape(len(frames), -1)
 
     def widen(self, a: int, b: int, low: int, high: int) -> tuple[int, int]:
         """A slow start or end is too faint for the straight climb: follow it while more changes than in the still picture beyond."""

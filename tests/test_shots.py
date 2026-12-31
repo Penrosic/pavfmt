@@ -66,3 +66,38 @@ def test_a_wipe_has_an_edge_that_travels():
     for turn, way in ((across, "right"), (1 - across, "left"), (np.random.default_rng(1).permutation(across), None)):
         inside = np.stack([np.where(turn < k / 12, 200.0, 50.0) for k in range(1, 12)])
         assert shots.Film.sweep(film, inside, np.full(rows * cols, 50.0), np.full(rows * cols, 200.0)) == way
+
+
+def test_a_dissolve_is_found_while_both_pictures_move(tmp_path):
+    a, b = (lambda k: view(textured(12), 1.2, dx=5 * k - 80)), (lambda k: view(textured(13), 1.2, dy=60 - 4 * k))
+    mix = [cv2.addWeighted(a(k), 1 - (k - 19) / 16, b(k), (k - 19) / 16, 0) for k in range(20, 35)]
+    events, _ = found(tmp_path / "a.mp4", [a(k) for k in range(20)] + mix + [b(k) for k in range(35, 56)])
+    ((kind, start, end, data),) = [e for e in events if e[0] != "shot"]
+    assert (kind, data["type"]) == ("transition", "dissolve") and abs(start - 20) <= 2 and abs(end - 35) <= 2
+
+
+def test_one_moving_shot_is_no_dissolve(tmp_path):
+    events, _ = found(tmp_path / "a.mp4", [view(textured(14), 1.4, dx=9 * k - 200, dy=3 * k - 60) for k in range(45)])
+    assert [e[0] for e in events] == ["shot"]
+
+
+def fading(picture):
+    still, dark = [picture] * 20, [np.zeros_like(picture)] * 8
+    return [(picture * (k / 12)).astype(np.uint8) for k in range(12)] + still + [(picture * (1 - k / 12)).astype(np.uint8) for k in range(1, 12)] + dark
+
+
+def test_a_picture_between_bars_and_a_dark_one_with_a_lit_face_fade(tmp_path):
+    barred, night = np.zeros((640, 360), np.uint8), (view(textured(10)) * 0.03).astype(np.uint8)
+    barred[219:421] = cv2.resize(view(textured(10)), (360, 202), interpolation=cv2.INTER_AREA)
+    night[200:380, 180:300] = view(textured(11))[200:380, 180:300]
+    for name, picture in (("a.mp4", barred), ("b.mp4", night)):
+        events, _ = found(tmp_path / name, fading(picture))
+        assert [e[3]["type"] for e in events if e[0] == "transition"] == ["fade_in", "fade_out"]
+
+
+def test_a_card_that_fades_in_on_an_empty_page_joins_no_pictures(tmp_path):
+    page = np.full((640, 480), 14, np.uint8)
+    full = page.copy()
+    full[200:420, 90:390] = cv2.resize(textured(12), (300, 220))
+    events, _ = found(tmp_path / "a.mp4", [page] * 15 + [cv2.addWeighted(page, 1 - k / 10, full, k / 10, 0) for k in range(1, 10)] + [full] * 20)
+    assert [e[0] for e in events] == ["shot"]
