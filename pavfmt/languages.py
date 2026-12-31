@@ -17,6 +17,7 @@ import onnxruntime as ort
 from huggingface_hub import constants
 
 from . import models, voices
+from .graphs import float_convolutions
 from .hearing import runs
 
 RATE = 16000
@@ -64,12 +65,12 @@ def plainly(heard) -> str | None:
     return next((name for name, script in SCRIPTS.items() if len(signs) >= 10 and sum(bool(script.match(c)) for c in signs) >= len(signs) / 4), None)
 
 
-def recogniser(source: tuple[str, str], kind: str, files: list[str], main: bool = False):
-    """A recogniser from pinned files. The main one keeps its prepared graphs on disk, which halves its loading time."""
+def recogniser(source: tuple[str, str], kind: str, files: list[str], keep: bool = False):
+    """A recogniser from pinned files. With `keep` its prepared graphs stay on disk, which halves the loading time."""
     names = ["config.json", "vocab.txt", *files]
     folder = [models.fetch(source[0], f, source[1]) for f in names][0].parent
     encoder, decoder = models.options(4), models.options(1)  # a decoder's steps, one word piece each, are too small to share out
-    if main and (ready := prepared(folder, names, source[1])):
+    if keep and (ready := prepared(folder, names, source[1])):
         folder = ready
         encoder.graph_optimization_level = decoder.graph_optimization_level = ort.GraphOptimizationLevel.ORT_DISABLE_ALL
     return onnx_asr.load_model(kind, folder, quantization="int8", sess_options=encoder, decoder_config={"sess_options": decoder}).with_timestamps()
@@ -91,7 +92,9 @@ def prepared(folder: Path, names: list[str], revision: str) -> Path | None:
             if name.endswith(".onnx"):
                 how = models.options(4)
                 how.optimized_model_filepath = str(making / name)
-                ort.InferenceSession(str(folder / name), how, providers=["CPUExecutionProvider"])
+                model = (folder / name).read_bytes()
+                model = float_convolutions(model) if b"ConvInteger" in model else str(folder / name)
+                ort.InferenceSession(model, how, providers=["CPUExecutionProvider"])
             else:
                 shutil.copyfile(folder / name, making / name)
         return making.rename(ready)
@@ -110,7 +113,7 @@ def other_words(sound: np.ndarray, chance: np.ndarray, parts: list[tuple[float, 
     read = [model.recognize(sound[int(a * RATE) : int(b * RATE)], sample_rate=RATE) for a, b, _ in parts]
     del model
     gc.collect()
-    guide = recogniser(HINDI, "nemo-conformer-ctc", ["model.int8.onnx"]) if any(name == "hi" for *_, name in parts) else None
+    guide = recogniser(HINDI, "nemo-conformer-ctc", ["model.int8.onnx"], keep=True) if any(name == "hi" for *_, name in parts) else None
     found = []
     for (a, b, name), heard in zip(parts, read):
         words, places = scored(heard), []

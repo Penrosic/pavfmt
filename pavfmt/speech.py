@@ -164,7 +164,7 @@ def recognise(sound: np.ndarray, parts: list[tuple[float, float]], chance: np.nd
     if not parts:
         return words, unknown
     language = before = None
-    model = languages.recogniser(WORDS, "cohere-transcribe-2", ["encoder-model.int8.onnx", "decoder-model.int8.onnx", "alignment.json"], main=True)
+    model = languages.recogniser(WORDS, "cohere-transcribe-2", ["encoder-model.int8.onnx", "decoder-model.int8.onnx", "alignment.json"], keep=True)
 
     def read(a: float, b: float, least: float = 0) -> None:
         nonlocal language, before
