@@ -5,6 +5,7 @@ from __future__ import annotations
 import gc
 import re
 from collections.abc import Iterator
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 
 import numpy as np
@@ -41,10 +42,16 @@ def run(job: Job) -> None:
         job.absent.append("Voice: the file has no sound.")
         return
     sound = job.mono16
+    if len(sound) < RATE:
+        job.absent.append(f"Voice: {len(sound) / RATE:.1f} s of sound is too short to tell.")
+        return
     chance = voice_chance(sound)
     heard = lambda a, b: chance[int(a * RATE / STEP) : int(b * RATE / STEP) + 1].max(initial=0) >= 0.3
-    parts = [(a, b) for a, b in chunks(chance, len(sound) / RATE) if b - a >= 0.3 and heard(a, b)]
-    words, unknown = recognise(sound, parts, chance)
+    parts = [(a, b) for a, b in chunks(chance, len(sound) / RATE) if heard(a, b)]
+    with ThreadPoolExecutor(1) as aside:
+        curve = aside.submit(prosody.Curve, sound, parts)
+        words, unknown = recognise(sound, parts, chance)
+        curve = curve.result()
     words = backed(words, chance)
     hold(words, chance)
     prosody.read_numbers(words)
@@ -58,7 +65,6 @@ def run(job: Job) -> None:
     voices.assign(sound, words)
     lines = list(sentences(words))
     mark_sung(sound, lines)
-    curve = prosody.Curve(sound, parts)
     prosody.describe(words, curve)
     tones = prosody.tones(lines, curve)
     names = {v: f"V{i + 1}" for i, v in enumerate(dict.fromkeys(w.speaker for w in words))}
@@ -92,7 +98,7 @@ def clock(spans: list[tuple[float, float]]) -> str:
 
 def voice_chance(sound: np.ndarray) -> np.ndarray:
     """Chance of a voice for every 32 ms. Reads many 30 s rows at once, each with a second of run-up."""
-    run = models.session(models.fetch(VOICE[0], "silero_vad_16k_op15.onnx", VOICE[1]), 2).run
+    run = models.session(models.fetch(VOICE[0], "silero_vad_16k_op15.onnx", VOICE[1]), 1).run
     steps, size, lead = -(-len(sound) // STEP), 938, 31
     rows = -(-steps // size)
     padded = np.zeros(64 + (lead + rows * size) * STEP, np.float32)
@@ -126,15 +132,19 @@ def recognise(sound: np.ndarray, parts: list[tuple[float, float]], chance: np.nd
     words, other, unknown = [], [], {}
     if not parts:
         return words, unknown
-    language = languages.Language()
-    model = languages.recogniser(WORDS, "cohere-transcribe-2", ["encoder-model.int8.onnx", "decoder-model.int8.onnx", "alignment.json"])
+    language = None
+    model = languages.recogniser(WORDS, "cohere-transcribe-2", ["encoder-model.int8.onnx", "decoder-model.int8.onnx", "alignment.json"], main=True)
     for a, b in parts:
         clip = sound[int(a * RATE) : int(b * RATE)]
+        heard = model.recognize(clip, sample_rate=RATE)
+        if languages.plainly_english(heard):
+            words += timed(heard, a, b, "en")
+            continue
+        language = language or languages.Language()
         name, sure = language(clip)
         if name == "hi" and sure >= 0.4:  # mixed Hindi and English reads as fluent nonsense in the main recogniser
             other.append((a, b, name))
             continue
-        heard = model.recognize(clip, sample_rate=RATE)
         fluent = bool(heard.logprobs) and np.mean(heard.logprobs) > -0.1
         if name in languages.KNOWN or sure < 0.4 or fluent:
             words += timed(heard, a, b, name if name in languages.KNOWN else "en")

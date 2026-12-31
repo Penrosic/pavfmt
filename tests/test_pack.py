@@ -41,7 +41,7 @@ def event(kind, start, end=None, track="picture", id="", **data) -> dict:
 
 def timeline(events, length=3000, **more) -> dict:
     source = {"file": "a.mp4", "path": "../a.mp4", "width": 180, "height": 320, "fps": 25, "frames": length // 40, "duration": length, "sound": True}
-    return {"version": 1, "source": source | {"measured": list(brief.STAGES)}, "events": events, "links": [], "sync": {}, "absent": []} | more
+    return {"version": 1, "source": source | {"measured": list(brief.STAGES)}, "events": events, "links": [], "sync": {}, "absent": [], "warnings": []} | more
 
 
 SHOTS = [event("shot", 0, 1000, id="S01", n=1), event("shot", 1000, 3000, id="S02", n=2), event("cut", 1000, frame=25)]
@@ -97,6 +97,43 @@ def test_a_long_busy_video_is_split_and_every_brief_fits():
     texts = [brief.render(made, []), *(brief.render(made, [], n) for n in range(len(made["parts"])))]
     assert max(map(len, texts)) <= brief.LIMIT
     assert all(s["id"] + " " in "".join(texts) for s in shots)
+
+
+def test_a_dense_screen_keeps_what_a_viewer_reads_and_stays_one_brief():
+    spots = [[i % 40 * 30, i // 40 * 20, 28, 6] for i in range(900)]
+    small = [event("text", 10 * i, 10 * i + 400, "text", id=f"n{i}", text=f"node {i} alpha", role="ui", box=b, height=6) for i, b in enumerate(spots)]
+    lines = ["Jacques worked as a hatter", "when he married Marie. In 1681", "the census called him a carpenter."]
+    page = [event("text", 4000, 9000, "text", id=f"p{i}", text=line, role="ui", box=[900, 200 + 16 * i, 200, 11], height=11) for i, line in enumerate(lines)]
+    count = [event("text", 9100 + 50 * i, 9150 + 50 * i, "text", id=f"c{i}", text=f"{19 + 10 * i}%", role="ui", box=[600, 600, 30, 9], height=9) for i in range(7)]
+    made = timeline([event("shot", 0, 60_000, id="S01", n=1), *small, *page, *count], 60_000)
+    assert brief.split(made) == []
+    text = brief.render(made, [])
+    assert "4.00-9.00 “Jacques worked as a hatter when he married Marie. In 1681 the census called him a carpenter.”" in text
+    assert "“19% → 79%”" in text and "more, small or brief" in text
+    assert len(text) < 16_000 and "Times are seconds" in text
+
+
+def test_the_overview_finds_any_sentence_title_or_sudden_thing():
+    shots = [event("shot", t, t + 6000, id=f"S{t // 6000 + 1:02d}", n=t // 6000 + 1) for t in range(0, 720_000, 6000)]
+    shots[50]["data"]["insert"], shots[50]["end"] = True, 300_120
+    talk = [event("speech", t, t + 3000, "voice", id=f"speech{t}", text=f"sentence number {t // 6000}", speaker="V1") for t in range(0, 720_000, 6000)]
+    title = event("text", 431_250, 435_000, "text", text="NO LIMITS", role="title")
+    made = timeline([*shots, *talk, title], 720_000)
+    made["parts"] = brief.split(made)
+    overview = brief.render(made, [{"target": "P2W1", "start": 180_000, "end": 200_000, "from": "", "text": "A cook talks"}])
+    assert len(made["parts"]) == 4 and len(overview) <= brief.LIMIT
+    third = overview.split("parts/03.md")[1].split("parts/04.md")[0]
+    assert "  431.25 shows “NO LIMITS”" in third and "  300.00 3-frame insert S51" in overview
+    assert all(f"  {t}.00 V1: “sentence number {t // 6}”" in overview for t in range(0, 720, 6))
+    assert "saw: A cook talks" in overview
+
+
+def test_print_on_things_is_told_apart_from_added_text():
+    texts = [event("text", 1100, 2000, "text", id="text1", text="ALMOND", role="scene", box=[9, 9, 9, 9])]
+    texts += [event("text", 1200, 1900, "text", id="text2", text="Step 2", role="title")]
+    text = brief.render(timeline(SHOTS + texts), [])
+    assert "1 added text and 1 in the scene" in text
+    assert "text: 1.20-1.90 “Step 2”, title · in the scene: “ALMOND” 1.10-2.00" in text
 
 
 def test_a_moment_lists_what_is_there_and_how_far_the_neighbours_are():
@@ -250,6 +287,25 @@ def test_many_short_stretches_share_sheets(pack, capsys):
     look.look(pack, "0.9-1.1 2.5-2.7", fps=5)
 
 
+def test_notes_in_other_encodings_and_folders_that_cannot_be_written(pack, tmp_path, video, monkeypatch, capsys):
+    file = tmp_path / "notes.txt"
+    file.write_text("0.5 | sheets/01.webp | grey, naïve\n", "utf-16")
+    assert notes.note(pack, file).startswith("1 saved")
+    file.write_bytes(b"\xe9\x80 | x")
+    with pytest.raises(SystemExit, match="is not UTF-8 text"):
+        notes.note(pack, file)
+
+    def denied(path, *_, **__):
+        raise PermissionError(13, "Access is denied", str(path))
+
+    monkeypatch.setattr("pavfmt.pack.write", denied)
+    main([str(pack.folder)])
+    assert capsys.readouterr().out.startswith("# two shots.mp4")
+    monkeypatch.setattr(Path, "mkdir", denied)
+    with pytest.raises(SystemExit, match="Cannot write"):
+        main([str(video), "--out", str(tmp_path / "new")])
+
+
 def test_a_second_run_reuses_the_pack(pack, video, capsys):
     for given in (video, pack.folder):
         main([str(given)])
@@ -274,14 +330,42 @@ def test_a_failing_analyser_leaves_a_warning_and_the_rest_goes_on(tmp_path, monk
 
     parts = {".shots": shots, ".motion": broken, ".people": people}
     monkeypatch.setattr(cli, "import_module", lambda name, _: SimpleNamespace(run=parts[name]))
-    side, done = SimpleNamespace(events=[], absent=[], warnings=[]), []
+    side, done = SimpleNamespace(events=[], absent=[], warnings=[], scan=None), []
     cli.run_chain(side, ("shots", "motion", "people"), tmp_path, "mark", done)
     assert side.events[0].data == {"n": 1, "faces": 2} and done == ["shots", "people"]
     assert side.warnings == ["Measuring camera and motion failed: RuntimeError: no luck"]
     monkeypatch.setattr(cli, "import_module", lambda *_: pytest.fail("finished work was done again"))
-    again, done = SimpleNamespace(events=[], absent=[], warnings=[]), []
+    again, done = SimpleNamespace(events=[], absent=[], warnings=[], scan=None), []
     cli.run_chain(again, ("shots", "motion", "people"), tmp_path, "mark", done)
     assert again.events[0].data == {"n": 1, "faces": 2} and done == ["shots", "people"]
+
+
+def test_unreadable_pictures_are_said_once_and_leave_a_brief(tmp_path, monkeypatch, video):
+    from pavfmt import cli
+    from pavfmt.core import Job
+
+    class Broken(Job):
+        scan = property(lambda self: 1 / 0)
+
+    side = Broken(video, tmp_path)
+    cli.run_chain(side, ("shots", "motion", "text", "people"), tmp_path, "mark", done := [])
+    assert not done and side.warnings == ["The pictures could not be read: ZeroDivisionError: division by zero"]
+    made = cli.finish(timeline(SHOTS) | {"warnings": side.warnings}, side, tmp_path)
+    assert made["pictures"] == [] and "The pictures could not be drawn" in brief.render(made, [])
+    side.media.warnings.append("Part of the video data is damaged and was skipped.")
+    assert cli.finish(made, side, tmp_path)["warnings"][0].startswith("Part of the video data")
+
+
+def test_no_speech_is_said_only_when_nobody_speaks():
+    short = brief.render(timeline(SHOTS, absent=["Voice: 0.5 s of sound is too short to tell."]), [])
+    assert "no speech" not in short and "no clear words" in short
+    assert "no speech" in brief.render(timeline(SHOTS, absent=["Voice: nobody speaks or sings words."]), [])
+
+
+def test_a_silent_file_is_not_called_unmeasured():
+    made = timeline(SHOTS, absent=["a sound track"])
+    made["source"] |= {"sound": False, "measured": ["shots", "motion", "text", "people"]}
+    assert "Not measured" not in brief.render(made, []) and "no sound track" in brief.render(made, [])
 
 
 def test_brief_knows_a_face_again_and_quotes_only_sure_words():

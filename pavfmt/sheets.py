@@ -333,7 +333,7 @@ def visit(timeline: dict, start: float, end: float) -> list[tuple[int, float, fl
         last = max(e["start"], e["end"] - frame)
         if kind == "text":  # once it is complete
             ready = max([w["start"] for w in d.get("words") or []] + [e["start"] + d.get("enter_ms", 0)])
-            found.append((3 if d.get("role") == "caption" else 2, min(ready + frame, last), last))
+            found.append(({"caption": 3, "scene": 4}.get(d.get("role"), 2), min(ready + frame, last), last))
         elif kind == "flash":
             found.append((2, e["start"], last))
         elif kind in ("appear", "change"):
@@ -431,7 +431,7 @@ def draw(timeline: dict, job: Job, folder: Path, samples: np.ndarray, rate: int)
         if part is not None or not parts:  # outside an overview every shot is shown
             most = max(most, ceil(int(((starts >= start - 1) & (starts < end - 1)).sum()) / per))
         picked = choose(timeline, media.times, looks, job.scan.sharp, start, end, most * per)
-        head = "sheets/" if part is None else f"sheets/p{part + 1:02d}-"
+        head = "sheets/" if part is None else f"parts/{part + 1:02d}-"
         pages += [("sheets", f"{head}{n + 1:02d}.webp", stop, part, page) for n, (page, stop) in enumerate(split_pages(picked, per, media, end))]
         if part is None and len(shots) <= 60:
             for k, s in enumerate(shots):

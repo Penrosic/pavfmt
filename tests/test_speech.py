@@ -1,3 +1,5 @@
+from types import SimpleNamespace
+
 import numpy as np
 import pytest
 
@@ -105,8 +107,6 @@ def test_words_without_a_guide_fill_the_voiced_time():
 
 
 def test_chinese_tokens_are_words_and_keep_their_stops():
-    from types import SimpleNamespace
-
     heard = SimpleNamespace(tokens=["今天", "很", "好", "。", "走"], timestamps=[0, 0.4, 0.6, 0.6, 1], end_timestamps=[0.4, 0.6, 0.9, 0.9, 1.3], logprobs=[0.0] * 5)
     assert [w.text for w in speech.timed(heard, 0, 2, "zh")] == ["今天", "很", "好。", "走"]
     heard.tokens = [" Good", " mor", "ning", "."," Go"]
@@ -122,3 +122,17 @@ def test_hum_and_octave_slips_are_not_the_voice():
     curve.keep(said)
     assert set(curve.pitches(0, 4)) == {200}
     assert not curve.sure(0, 4)
+
+
+def test_only_sure_plain_english_skips_the_language_check():
+    heard = lambda text, sure: SimpleNamespace(text=text, logprobs=[sure])
+    assert languages.plainly_english(heard("The new camera is in the box that you gave me.", -0.01))
+    assert not languages.plainly_english(heard("If you have a file document, important mark here.", -0.4))
+    assert not languages.plainly_english(heard("Agla page memory size hai, yaha virtual machine ke liye", -0.05))
+    assert not languages.plainly_english(heard("Yes, of course.", -0.01))
+
+
+def test_sound_too_short_to_judge_is_said_to_be():
+    job = SimpleNamespace(media=SimpleNamespace(has_audio=True), mono16=np.zeros(4800, np.float32), absent=[], events=[], warnings=[])
+    speech.run(job)
+    assert job.absent == ["Voice: 0.3 s of sound is too short to tell."] and not job.events

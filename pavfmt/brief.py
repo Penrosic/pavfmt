@@ -12,9 +12,12 @@ from collections import Counter, defaultdict
 from functools import cached_property
 from statistics import median
 
+from . import screens
+
 LIMIT = 28_000  # characters. The tightest reader cuts what a command prints at about 10,000 tokens
-LONG = 600_000  # ms. Longer videos get an overview and parts
-PART = 330_000
+SHORT = 180_000  # ms. Up to here one brief always holds the video
+LONG = 600_000  # Longer videos get an overview and parts
+PART = 180_000  # short enough that one question costs one small brief
 SEEN = 0.05  # how noticeable a movement must be to be told at all, as a share of the picture's width it takes up
 CLEAR = 0.15  # from here on nobody misses it
 FULL = 3  # detail levels: 3 word times, 2 every event, 1 events merged, 0 one line per lane
@@ -305,21 +308,23 @@ class Brief:
         s, has = self.source, self.measured
         shape = "portrait" if s["height"] > s["width"] else "landscape" if s["width"] > s["height"] else "square"
         length = f"{s['duration'] / 1000:.2f} s"
-        lines = [f"{length} · {s['width']}x{s['height']} {shape} · {s['fps']:g} fps · {s['frames']} frames"]
+        lines = [f"{length} · {s['width']}x{s['height']} {shape} · {s['fps']:g} fps · {many(s['frames'], 'frame')}"]
         counts = []
         if "shots" in has:
             cuts, joins = len(self.of("cut")), len(self.of("transition"))
             counts.append(f"{many(len(self.shots), 'shot')} ({many(cuts, 'hard cut')}, {many(joins, 'other join')})")
             counts.append(many(len(self.of("flash")), "flash", "flashes"))
         if "text" in has:
-            counts.append(many(len(self.of("text")), "text on screen", "texts on screen"))
+            scene = sum(e["data"].get("role") == "scene" for e in self.of("text"))
+            counts.append(many(len(self.of("text")) - scene, "added text", "added texts") + (f" and {scene} in the scene" if scene else ""))
         if not s["sound"]:
             counts.append("no sound track")
         if "speech" in has and s["sound"]:
             voices = {e["data"].get("speaker") for e in self.of("speech")}
             sung = sum(bool(w["data"].get("sung")) for w in self.of("word"))
             said = many(sum(map(clear, self.of("word"))), "spoken word") + (f" and {many(sung, 'sung word')}" if sung else "")
-            counts.append(f"{said} by {many(len(voices), 'voice')}" if voices else "no speech")
+            nobody = any(line == "speech" or "nobody speaks" in line for line in self.timeline.get("absent", []))
+            counts.append(f"{said} by {many(len(voices), 'voice')}" if voices else "no speech" if nobody else "no clear words")
         if "music" in has and s["sound"]:
             tempos = [f"{e['data']['tempo']:g}" for e in self.of("music") if e["data"].get("tempo")]
             counts.append("no music" if not self.of("music") else "music" + (f" at {' then '.join(tempos[:4])} BPM" if tempos else ""))
@@ -516,13 +521,16 @@ class Brief:
 
     def text(self, shot: dict) -> list[str]:
         found = []
-        for e in self.goes_on[self.place[shot["id"]]]["text"]:
+        if screen := self.screens.get(shot["id"]):
+            rows, left = screens.told(screen, screens.shares(self.screens, self.text_room)[shot["id"]], clock)
+            return rows + ([f"and {left} more, small or brief"] if left else [])
+        for e in (e for e in self.goes_on[self.place[shot["id"]]]["text"] if e["data"].get("role") != "scene"):
             stays = e["end"] - shot["start"]
             if stays < 4 * 1000 / self.source["fps"]:
                 found.append(f"“{e['data']['text']}” stays {many(round(stays * self.source['fps'] / 1000), 'frame')} past the cut")
             elif self.detail >= 2:
                 found.append(f"“{e['data']['text']}” still up to {clock(e['end'])}")
-        texts = self.within(shot, "text")
+        texts = [e for e in self.within(shot, "text") if e["data"].get("role") != "scene"]
         if self.detail <= 1 and len(texts) > 3:
             return found + [f"{clock(texts[0]['start'])}-{clock(texts[-1]['end'])} " + " / ".join(f"“{e['data']['text']}”" for e in texts)]
         for page in self.pages:
@@ -539,6 +547,24 @@ class Brief:
             if self.detail >= FULL and not self.in_step(e) and len(words) > 1 and len({w["start"] for w in words}) > 1:
                 line += " (" + ", ".join(f"{w['text']} {clock(w['start'])}" for w in words) + ")"
             found.append(line)
+        printed = list({e["data"]["text"]: e for e in reversed(self.within(shot, "text")) if e["data"].get("role") == "scene"}.values())[::-1]
+        most = 8 if self.detail >= 2 else 3
+        if printed:
+            told = ", ".join(f"“{e['data']['text']}” {span(e)}" for e in printed[:most])
+            found.append(f"in the scene: {told}" + (f" and {len(printed) - most} more" if len(printed) > most else ""))
+        return found
+
+    text_room = 12_000  # characters for all dense screens together
+
+    @cached_property
+    def screens(self) -> dict[str, list[dict]]:
+        """Shots with more texts than a viewer reads one by one, as blocks."""
+        found = {}
+        for shot, begins in zip(self.shots, self.begins):
+            texts = [e for e in begins["text"] if e["data"].get("role") not in ("caption", "scene") and "box" in e["data"]]
+            if len(texts) > screens.DENSE:
+                captions = [e for e in begins["text"] if e["data"].get("role") == "caption" and "box" in e["data"]]
+                found[shot["id"]] = screens.blocks(texts + captions, min(self.source["width"], self.source["height"]))
         return found
 
     @cached_property
@@ -783,9 +809,9 @@ def all_items(timeline: dict) -> list[dict]:
 def split(timeline: dict) -> list[list[float]]:
     """Stretches of a few minutes that end at a cut in a pause, or nothing when one brief can hold it all."""
     length, shots = timeline["source"]["duration"], shots_of(timeline)
-    if length <= LONG and len(_write(timeline, [], 1)) <= LIMIT:
+    if length <= SHORT or length <= LONG and len(_write(timeline, [], 1, room=2000)) <= LIMIT:
         return []
-    size = min(PART, length / 2)
+    size = min(max(PART, length / 16), length / 2)
     while True:
         count = max(2, round(length / size))
         talk = [(e["start"], e["end"]) for e in timeline["events"] if e["kind"] == "speech"]
@@ -795,45 +821,51 @@ def split(timeline: dict) -> list[list[float]]:
             near = [s["start"] for s in shots if abs(s["start"] - goal) < length / count / 3 and s["start"] > edges[-1]]
             edges.append(min(near, key=lambda ms: abs(ms - goal) + 60_000 * any(a < ms < b for a, b in talk), default=goal))
         parts = [list(p) for p in zip(edges, [*edges[1:], length])]
-        if size < 30_000 or all(len(_write(timeline, [], 1, n, parts)) <= LIMIT for n in range(len(parts))):
+        if size < 30_000 or all(len(_write(timeline, [], FULL, n, parts)) <= LIMIT for n in range(len(parts))):
             return parts
-        size /= 2
+        size /= 1.5
 
 
 def render(timeline: dict, findings: list[dict], part: int | None = None) -> str:
     for detail in range(FULL, -1, -1):
-        text = _write(timeline, findings, detail, part)
-        if len(text) <= LIMIT:
-            return text
+        for room in (12_000, 7_000, 4_000, 2_000):
+            text = _write(timeline, findings, detail, part, room=room)
+            if len(text) <= LIMIT:
+                return text
     cut = text[: LIMIT - 200].rsplit("\n", 1)[0]
     return f"{cut}\n\nCut here to fit. `pavfmt at PACK A-B` prints the rest.\n"
 
 
-def _write(timeline: dict, findings: list[dict], detail: int, part: int | None = None, parts: list | None = None) -> str:
+def _write(timeline: dict, findings: list[dict], detail: int, part: int | None = None, parts: list | None = None, room: int = 12_000) -> str:
     parts = parts or timeline.get("parts") or []
     length = timeline["source"]["duration"]
     start, end = parts[part] if part is not None else (0, length)
     b = Brief(timeline, findings, detail, start, end)
-    b.is_part = part is not None
+    b.is_part, b.text_room = part is not None, room
     todo = items(timeline, start, end, f"P{part + 1}W", part) if b.is_part else items(timeline)
     title = f"# {b.source['file']} · pavfmt brief"
     if b.is_part:
         title += f" · part {part + 1} of {len(parts)}, {clock(start)}-{clock(end)}"
     everything = todo if b.is_part else all_items(timeline)
-    out = [title, "\n".join([*b.facts(), b.reading(everything)]), "## How to read this\n" + b.how()]
+    overview = bool(parts) and not b.is_part
+    how = b.how() + ("\n- This is the overview. Find the moment under Parts, then open that part, or ask `pavfmt at PACK A-B`." if overview else "")
+    out = [title, "\n".join([*b.facts(), b.reading(everything)]), "## How to read this\n" + how]
     out += [f"## Files\n{files}"] if (files := b.files()) else []
     out += ["## Across shots\n" + "\n".join(w)] if (w := b.whole()) else []
-    if parts and not b.is_part:
-        out.append("## Parts\nEach part has its own brief with everything in it.\n\n" + "\n".join(_summary(timeline, findings, n, p) for n, p in enumerate(parts)))
-    else:
+    place = len(out)
+    if not overview:
         out.append("## Timeline\n" + "\n".join(b.block(s) for s in b.shots))
     out += ["## Patterns\n" + "\n".join(p)] if (p := b.patterns()) else []
     out += [f"## To settle\nOpen the picture, answer in your own words, save with `pavfmt note`.\n{t}"] if (t := b.settle(todo)) else []
     out += ["## Looked for, not found\n" + _absent(timeline["absent"])] if timeline.get("absent") else []
-    missing = [name for stage, name in STAGES.items() if stage not in b.measured]
+    silent = () if b.source["sound"] else ("speech", "music", "sound")
+    missing = [name for stage, name in STAGES.items() if stage not in b.measured and stage not in silent]
     limits = [f"- Not measured: {', '.join(missing)}. Nothing here says whether the video has them."] if missing else []
     limits += [f"- {w}" for w in timeline.get("warnings", [])]
     out += ["## Limits\n" + "\n".join(limits)] if limits else []
+    if overview:
+        room = (LIMIT - sum(len(x) + 2 for x in out) - 200) // len(parts)
+        out.insert(place, "## Parts\nTimes are of the whole video.\n\n" + "\n".join(_index(timeline, findings, n, p, room) for n, p in enumerate(parts)))
     return "\n\n".join(out) + "\n"
 
 
@@ -843,17 +875,37 @@ def _absent(lines: list[str]) -> str:
     return "\n".join(([", ".join(names)] if names else []) + [f"- {line}" for line in lines if ":" in line])
 
 
-def _summary(timeline: dict, findings: list[dict], n: int, part: list[float]) -> str:
-    b = Brief(timeline, findings, 0, *part)
-    talk = b.of("speech")
-    titles = [e["data"]["text"] for e in b.of("text") if e["data"].get("role") == "title"]
-    effects = f" · {many(len(b.of('effect')), 'sound effect')}" if "sound" in b.measured else ""
-    lines = [f"parts/{n + 1:02d}.md {clock(part[0])}-{clock(part[1])} · {many(len(b.shots), 'shot')}{effects}"]
-    if talk:
-        lines.append(f"  said: starts “{talk[0]['data']['text'][:160]}” · ends “{talk[-1]['data']['text'][-160:]}”")
-    lines += ["  titles: " + " / ".join(f"“{t[:60]}”" for t in titles[:6])] if titles else []
-    lines += [f"  saw: {f['text']}" for t, f in b.findings.items() if t.startswith(f"P{n + 1}W")][:4]
-    return "\n".join(lines)
+def _index(timeline: dict, findings: list[dict], n: int, part: list[float], room: int) -> str:
+    """What to find in a part and when: titles, names, every sentence, sudden things. As full as the room allows."""
+    b = Brief(timeline, findings, FULL, *part)
+    head = f"parts/{n + 1:02d}.md {clock(part[0])}-{clock(part[1])}"
+    head += f" · {b.shots[0]['id']}-{b.shots[-1]['id']}" if b.shots else ""
+    head += f" · {many(len(b.of('effect')), 'sound effect')}" if "sound" in b.measured else ""
+    head += " · " + ", ".join(f"{tell(e)} {span(e)}" for e in b.of("music")[:4]) if b.of("music") else ""
+    lines, shown = [], set()
+    for e in b.of("text"):
+        d, plain = e["data"], e["data"]["text"].lower()
+        if plain in shown or d.get("role") == "caption" and b.words(e["start"] - 500, e["end"]):
+            continue
+        shown.add(plain)
+        rank = {"title": 0, "label": 0, "scene": 3, "ui": 2}.get(d.get("role"), 1)
+        lines.append((rank, e["start"], f"shows “{d['text']}”" + (" in the scene" if d.get("role") == "scene" else "")))
+    lines += [(1, e["start"], f"{e['data'].get('speaker', 'voice')}: “{e['data']['text']}”") for e in b.of("speech")]
+    lines += [(1, s["start"], f"{round((s['end'] - s['start']) * b.source['fps'] / 1000)}-frame insert {s['id']}") for s in b.shots if s["data"].get("insert")]
+    lines += [(1, e["start"], f"{tell(e)} until {clock(e['end'])}") for e in b.of("flash", "freeze", "speed")]
+    lines += [(3, e["start"], tell(e).split(",")[0]) for e in b.of("effect")]
+    saw = [f"  saw: {f['text']}" for target, f in b.findings.items() if target.startswith(f"P{n + 1}W")][:4]
+    for most, words in ((3, 99), (3, 20), (2, 20), (2, 10), (1, 10), (1, 6), (0, 6)):
+        rows = [f"  {clock(ms)} {_first(text, words)}" for rank, ms, text in sorted(lines, key=lambda x: x[1]) if rank <= most]
+        text = "\n".join([head, *rows, *saw])
+        if len(text) <= room:
+            return text
+    return text[: max(0, room - 40)].rsplit("\n", 1)[0] + "\n  and more in the part"
+
+
+def _first(text: str, words: int) -> str:
+    row = text.split()
+    return text if len(row) <= words else " ".join(row[:words]) + "…”"
 
 
 def around(timeline: dict, start: float, end: float) -> str:

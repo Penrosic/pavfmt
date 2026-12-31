@@ -3,11 +3,18 @@
 from __future__ import annotations
 
 import os
+import sys
 from pathlib import Path
 
-import onnxruntime as ort
-from huggingface_hub import hf_hub_download
+os.environ.setdefault("HF_HUB_DISABLE_SYMLINKS_WARNING", "1")
+if not sys.stderr.isatty():  # an agent would read every step of the bar
+    os.environ.setdefault("HF_HUB_DISABLE_PROGRESS_BARS", "1")
 
+import onnxruntime as ort  # noqa: E402
+from huggingface_hub import hf_hub_download  # noqa: E402
+from huggingface_hub.utils import logging  # noqa: E402
+
+logging.set_verbosity_error()  # no advice about accounts: none is needed
 THREADS = max(1, (os.cpu_count() or 4) // 2)
 
 
@@ -15,6 +22,9 @@ def fetch(repo: str, file: str, revision: str) -> Path:
     try:
         return Path(hf_hub_download(repo, file, revision=revision, local_files_only=True))
     except FileNotFoundError:
+        size = hf_hub_download(repo, file, revision=revision, dry_run=True).file_size / 1e6
+        if size > 1:
+            print(f"  downloading {repo.split('/')[1]}: {size:,.0f} MB, only this once", file=sys.stderr, flush=True)
         return Path(hf_hub_download(repo, file, revision=revision))
 
 

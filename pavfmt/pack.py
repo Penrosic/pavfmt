@@ -124,7 +124,7 @@ class Pack:
             except (FileExistsError, PermissionError):
                 time.sleep(0.05)
         else:
-            raise SystemExit(f"Another command is still saving. If none is, delete {path}.")
+            raise SystemExit(f"Cannot save in {self.folder}: it is read-only, or another command is still saving. If none is, delete {path}.")
         try:
             yield
         finally:

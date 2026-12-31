@@ -5,10 +5,9 @@ from __future__ import annotations
 import re
 
 import numpy as np
-from scipy import signal
 from swift_f0 import SwiftF0
 
-from .hearing import db, runs
+from .hearing import butterworth, db, filtered, runs
 
 RATE = 16000
 PITCH_STEP, LEVEL_STEP = 0.016, 0.01  # s
@@ -24,7 +23,7 @@ class Curve:
         self.pitch = np.full(int(len(sound) / RATE / PITCH_STEP) + 2, np.nan, np.float32)
         self.any, self.clear = self.pitch, np.zeros(len(self.pitch), bool)
         self.level = np.full(int(len(sound) / RATE / LEVEL_STEP) + 2, -120, np.float32)
-        voice, band = SwiftF0(threads=4), signal.butter(4, [100, 5000], "band", fs=RATE, output="sos")
+        voice, band = SwiftF0(threads=2, spin=False), butterworth(100, 5000, 4, RATE)
         for start, end in parts:
             a = int(start / 0.08) * 1280  # a whole number of steps of both curves
             clip = sound[a : int(end * RATE)]
@@ -35,7 +34,7 @@ class Curve:
             at = a // 256
             self.pitch[at : at + len(heard.pitch_hz)] = np.where(heard.confidence >= 0.5, heard.pitch_hz, np.nan)[: len(self.pitch) - at]
             self.clear[at : at + len(heard.pitch_hz)] = (heard.confidence >= 0.8)[: len(self.pitch) - at]
-            low = signal.sosfilt(band, clip)
+            low = filtered(clip, band, RATE)
             steps = db(np.square(low[: len(low) // 160 * 160]).reshape(-1, 160).mean(1))
             self.level[a // 160 : a // 160 + len(steps)] = steps[: len(self.level) - a // 160]
 

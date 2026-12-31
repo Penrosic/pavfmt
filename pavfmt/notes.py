@@ -45,7 +45,12 @@ def at(pack: Pack, given: str) -> str:
 
 def note(pack: Pack, file: Path) -> str:
     """Lines of `target | picture | what was seen`. A bad line stops nothing: the good ones are kept."""
-    lines = [line.strip() for line in file.read_text("utf-8-sig").splitlines() if line.strip()]
+    data = file.read_bytes()
+    try:  # PowerShell likes to write UTF-16
+        text = data.decode("utf-16" if data[:2] in (b"\xff\xfe", b"\xfe\xff") else "utf-8-sig")
+    except UnicodeDecodeError:
+        raise SystemExit(f"{file} is not UTF-8 text.") from None
+    lines = [line.strip() for line in text.splitlines() if line.strip()]
     rows, wrong = [], []
     for line in lines:
         try:

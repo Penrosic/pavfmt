@@ -21,7 +21,7 @@ Then give your agent the skill:
 
 Now give it a video: "Break down reel.mp4", "What is said at 0:12?", "Rebuild this intro".
 
-The first run downloads the models. After that it works offline. Your video is not uploaded by pavfmt; your agent sends what it reads to its own model.
+The first run downloads its models and says so: about 100 MB, and 720 MB more the first time a video has voices in it. A language outside the main speech model, such as Hindi or Russian, adds up to 940 MB. After that it works offline. Your video is not uploaded by pavfmt; your agent sends what it reads to its own model.
 
 ## Use it yourself
 
@@ -75,6 +75,9 @@ They run on your computer and are fetched from Hugging Face on first use. Licenc
 | Where there is speech | [Silero VAD](https://huggingface.co/istupakov/silero-vad-onnx) | MIT |
 | Who speaks | [Nemotron 3 Diarization](https://huggingface.co/onnx-community/Nemotron-3-Diarization-ONNX) | OpenMDW-1.1 |
 | Telling voices apart | [WeSpeaker ResNet34-LM](https://huggingface.co/onnx-community/wespeaker-voxceleb-resnet34-LM) | CC BY 4.0 |
+| Speech in other languages | [Qwen3-ASR 0.6B](https://huggingface.co/istupakov/qwen3-asr-0.6b-onnx), and [IndicConformer](https://huggingface.co/OpenVoiceOS-Model-Exports/ai4bharat-indicconformer-hi-onnx) for word times in Hindi | Apache-2.0, MIT |
 | Words on screen | [PP-OCRv6](https://huggingface.co/PaddlePaddle/PP-OCRv6_small_rec_onnx), [PP-OCRv5 Devanagari](https://huggingface.co/PaddlePaddle/devanagari_PP-OCRv5_mobile_rec_onnx) | Apache-2.0 |
+| Faces | [YuNet](https://huggingface.co/opencv/face_detection_yunet), [SFace](https://huggingface.co/opencv/face_recognition_sface) | MIT, Apache-2.0 |
+| Taking the voice out to hear what is under it | [DPDFNet](https://huggingface.co/Ceva-IP/DPDFNet) | Apache-2.0 |
 | Names for sounds | [CED small](https://huggingface.co/mispeech/ced-small) | Apache-2.0 |
 | Beats (comes with pavfmt) | [Beat This!](https://github.com/CPJKU/beat_this) | MIT |

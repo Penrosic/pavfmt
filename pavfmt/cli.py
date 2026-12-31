@@ -21,6 +21,7 @@ if TYPE_CHECKING:  # so that `at` and `note` answer at once
     from .core import Event, Job
 
 CHAINS = (("shots", "motion", "text", "people"), ("speech", "music", "sound"))
+NEEDS = {"shots": ("scan", "pictures"), "speech": ("mono16", "sound")}  # what a whole chain reads first
 
 HELP = """pavfmt VIDEO [--out DIR] [--again]        make the pack and print its brief
 pavfmt at PACK 6.75                       every event at a moment, or in a range such as 6-9
@@ -61,6 +62,14 @@ def run_chain(job: Job, names: tuple[str, ...], saved: Path, mark: str, done: li
             restore()
             say(f"  kept from the last run: {', '.join(brief.STAGES[n] for n in state['done'])}")
             break
+    if names and names[0] in NEEDS:
+        needed, what = NEEDS[names[0]]
+        try:
+            getattr(job, needed)
+        except Exception as problem:  # said once, not by every stage after another long try
+            job.warnings.append(f"The {what} could not be read: {type(problem).__name__}: {problem}"[:300])
+            say(f"  the {what} could not be read: {problem}"[:200])
+            return
     for name in names:
         begun = time.time()
         try:
@@ -125,28 +134,46 @@ def measure(job: Job, video: Path, folder: Path) -> dict:
 
 def finish(timeline: dict, job: Job, folder: Path) -> dict:
     """Split a long video and draw the pictures."""
+    import numpy as np
+
     from . import sheets
 
     begun = time.time()
     if parts := brief.split(timeline):
         timeline["parts"] = parts
     short = job.media.duration_ms <= sheets.SHORT
-    samples, rate = (job.audio.mean(1), 48000) if short else (job.mono16, 16000)
+    try:
+        samples, rate = (job.audio.mean(1), 48000) if short else (job.mono16, 16000)
+    except Exception:  # the sound chain has said so already
+        samples, rate = np.zeros(1, np.float32), 16000
     for kind in ("sheets", "film", "sound", "stills", "parts"):
         shutil.rmtree(folder / kind, ignore_errors=True)
-    timeline["pictures"] = sheets.draw(timeline, job, folder, samples, rate)
+    try:
+        timeline["pictures"] = sheets.draw(timeline, job, folder, samples, rate)
+    except Exception as problem:  # a brief without pictures is worth more than none
+        timeline["pictures"] = []
+        timeline["warnings"].append(f"The pictures could not be drawn: {type(problem).__name__}: {problem}"[:300])
+    # damage shows only while frames and sound are decoded, so this comes last
+    timeline["warnings"] = list(dict.fromkeys([*job.media.warnings, *timeline["warnings"]]))
     say(f"  pictures: {time.time() - begun:.1f} s")
     return timeline
 
 
+def show(pack: Pack) -> str:
+    try:
+        return pack.render()
+    except PermissionError:  # a pack someone shared read-only
+        return (pack.folder / "brief.md").read_text("utf-8")
+
+
 def make(video: Path, out: Path | None, again: bool) -> str:
     if (video / "timeline.json").is_file():
-        return Pack(video).render()
+        return show(Pack(video))
     if not video.is_file():
         raise SystemExit(f"There is no file {video}.")
     folder = folder_for(video, out)
     if (folder / "timeline.json").is_file() and not again and Pack(folder).fits(video):
-        return Pack(folder).render()
+        return show(Pack(folder))
     if again:
         shutil.rmtree(folder / ".work", ignore_errors=True)
     from .core import Job
@@ -210,11 +237,16 @@ def main(args: list[str] | None = None) -> None:
         return print(HELP)
     if args[0] == "--version":
         return print(tool())
-    if args[0] in ("at", "listen", "look", "note"):
-        return print(closer(args))
+    try:
+        print(closer(args) if args[0] in ("at", "listen", "look", "note") else analyse(args))
+    except PermissionError as problem:
+        raise SystemExit(f"Cannot write {problem.filename}. Use a folder that can be written: --out DIR for a new pack, or a copy of this one.") from None
+
+
+def analyse(args: list[str]) -> str:
     p = argparse.ArgumentParser(prog="pavfmt", usage=HELP, add_help=False)
     p.add_argument("video", type=Path)
     p.add_argument("--out", type=Path)
     p.add_argument("--again", action="store_true")
     a = p.parse_args(args)
-    print(make(a.video, a.out, a.again))
+    return make(a.video, a.out, a.again)

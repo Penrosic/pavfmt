@@ -6,7 +6,6 @@ import gc
 from functools import cache
 
 import numpy as np
-from scipy.cluster import hierarchy
 
 from . import models
 
@@ -38,7 +37,7 @@ class Turns:
     def __init__(self):
         get = lambda f: models.fetch(TURNS[0], f, TURNS[1])
         get("onnx/model_quantized.onnx_data")
-        self.run = models.session(get("onnx/model_quantized.onnx"), 4).run
+        self.run = models.session(get("onnx/model_quantized.onnx"), 2).run
 
     def __call__(self, clip: np.ndarray) -> np.ndarray:
         sharp = np.append(clip[:1], clip[1:] - 0.97 * clip[:-1])
@@ -51,7 +50,7 @@ class Turns:
 
 class Fingerprint:
     def __init__(self):
-        self.run = models.session(models.fetch(PRINT[0], "onnx/model.onnx", PRINT[1]), 4).run
+        self.run = models.session(models.fetch(PRINT[0], "onnx/model.onnx", PRINT[1]), 2).run
         mel = lambda f: 1127 * np.log1p(np.asarray(f) / 700)
         edges, at = np.linspace(mel(20), mel(8000), 82), mel(np.arange(257) * RATE / 512)
         self.bank = np.maximum(0, np.minimum(at - edges[:-2, None], edges[2:, None] - at) / (edges[1] - edges[0])).astype(np.float32)
@@ -68,14 +67,25 @@ class Fingerprint:
 
 def assign(sound: np.ndarray, words: list) -> None:
     """Sets `speaker` on every word."""
-    stretch, local, sure = local_speakers(sound, words)
-    pieces = one_voice(words, stretch, local, sure)
     print_of = Fingerprint()
-    length = np.maximum([words[p[-1]].end - words[p[0]].start for p in pieces], 0.2)
-    begin = np.clip([words[p[0]].start for p in pieces], 0, np.maximum(len(sound) / RATE - length, 0))
-    prints = np.stack([print_of(sound[int(a * RATE) : int((a + min(n, 10)) * RATE)]) for a, n in zip(begin, length)])
-    busiest = np.array([np.bincount(local[p], sure[p]).argmax() for p in pieces])
-    likeness = same_voice(prints @ prints.T, length, stretch[[p[0] for p in pieces]], busiest, np.array([sure[p].mean() for p in pieces]))
+
+    @cache
+    def heard(first: int, last: int) -> np.ndarray:
+        length = max(words[last].end - words[first].start, 0.2)
+        begin = min(words[first].start, max(len(sound) / RATE - length, 0))
+        return print_of(sound[int(begin * RATE) : int((begin + min(length, 10)) * RATE)])
+
+    def compare(stretch: np.ndarray, local: np.ndarray, sure: np.ndarray, trust: float) -> tuple[list[list[int]], np.ndarray]:
+        pieces = one_voice(words, stretch, local, sure)
+        length = np.maximum([words[p[-1]].end - words[p[0]].start for p in pieces], 0.2)
+        prints = np.stack([heard(p[0], p[-1]) for p in pieces])
+        busiest = np.array([np.bincount(local[p], sure[p]).argmax() for p in pieces])
+        return pieces, same_voice(prints @ prints.T, length, stretch[[p[0] for p in pieces]], busiest, trust * np.array([sure[p].mean() for p in pieces]))
+
+    same = np.zeros(len(words), int)
+    pieces, likeness = compare(same, same, np.ones(len(words)), 0)
+    if len(pieces) == 1 or likeness.min() < 2:  # otherwise every sentence is clearly one and the same person
+        pieces, likeness = compare(*local_speakers(sound, words), 1)
     for piece, who in zip(pieces, group(likeness)):
         for i in piece:
             words[i].speaker = int(who)
@@ -130,8 +140,13 @@ def same_voice(alike: np.ndarray, length: np.ndarray, stretch: np.ndarray, local
 
 
 def group(odds: np.ndarray) -> np.ndarray:
-    """One number per voice, joining pieces while they are more likely one person than two."""
-    if len(odds) == 1:
-        return np.ones(1, int)
-    far = 50 - np.clip((odds + odds.T) / 2, -50, 50)
-    return hierarchy.fcluster(hierarchy.linkage(far[np.triu_indices(len(far), 1)], "average"), 50, "distance")
+    """One number per voice, joining the likeliest pair, by the average over its pieces, while one person is likelier than two."""
+    link, size, names = np.clip((odds + odds.T) / 2, -50, 50), np.ones(len(odds)), np.arange(len(odds))
+    np.fill_diagonal(link, -np.inf)
+    while link.max() > 0:
+        a, b = np.unravel_index(link.argmax(), link.shape)
+        link[a] = link[:, a] = (link[a] * size[a] + link[b] * size[b]) / (size[a] + size[b])
+        link[b] = link[:, b] = link[a, a] = -np.inf
+        size[a] += size[b]
+        names[names == b] = a
+    return names

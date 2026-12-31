@@ -71,7 +71,9 @@ The first part is a shot, an item from **To settle**, or a time. The second is t
 
 ## Long videos
 
-Over 10 minutes, the brief is an overview, and `PACK/parts/01.md`, `02.md` and so on hold everything. Read the brief, then only the parts you need. To cover all of it, give each part to a helper: "Read PACK/parts/03.md, open the sheets it lists, settle its list, save with `pavfmt note`, answer in 10 lines." Then read the brief again.
+Over 10 minutes the brief is an overview: every title, name and sentence with its time, by part. For one question, find the moment there, then open only `PACK/parts/03.md`, or run `pavfmt at PACK A-B` for a short stretch. Its pictures are listed in that part.
+
+To cover all of it, give each part to a helper: "Read PACK/parts/03.md, open the sheets it lists, settle its list, save with `pavfmt note`, answer in 10 lines." Then read the overview again: it holds what they found.
 
 ## Copying or rebuilding a video
 

@@ -4,10 +4,16 @@ from __future__ import annotations
 
 import gc
 import json
+import platform
+import shutil
+import tempfile
 from difflib import SequenceMatcher
+from pathlib import Path
 
 import numpy as np
 import onnx_asr
+import onnxruntime as ort
+from huggingface_hub import constants
 
 from . import models, voices
 from .hearing import runs
@@ -18,6 +24,7 @@ OTHER = ("istupakov/qwen3-asr-0.6b-onnx", "03725e0c15add5ec3431d837ddb72394cab1e
 HINDI = ("OpenVoiceOS-Model-Exports/ai4bharat-indicconformer-hi-onnx", "8960b8611af5b8c375d442d52907360176410c8b")
 KNOWN = set("ar de el en es fr it ja ko nl pl pt vi zh".split())
 KNOWN_TO_OTHER = set("cs da fa fi hi hu id mk ms ro ru sv th tl tr".split())
+COMMON = set("the a an and of to in is it that you for with this are was be we i at have not but they from as so my your our what".split())
 NAMES = {"hi": "Hindi", "ta": "Tamil", "te": "Telugu", "bn": "Bengali", "mr": "Marathi", "ur": "Urdu", "pa": "Punjabi", "gu": "Gujarati", "kn": "Kannada", "ml": "Malayalam", "uk": "Ukrainian", "he": "Hebrew"}
 
 
@@ -26,8 +33,8 @@ class Language:
 
     def __init__(self):
         get = lambda f: models.fetch(TONGUE[0], f, TONGUE[1])
-        self.hear = models.session(get("onnx/encoder_model_quantized.onnx"), 4).run
-        self.name = models.session(get("onnx/decoder_model_quantized.onnx"), 4).run
+        self.hear = models.session(get("onnx/encoder_model_quantized.onnx"), 2).run
+        self.name = models.session(get("onnx/decoder_model_quantized.onnx"), 1).run
         self.ids = {k.strip("<|>"): v for k, v in json.loads(get("generation_config.json").read_text())["lang_to_id"].items()}
 
     def __call__(self, clip: np.ndarray) -> tuple[str, float]:
@@ -42,10 +49,47 @@ class Language:
         return list(self.ids)[score.argmax()], float(score.max() / score.sum())
 
 
-def recogniser(source: tuple[str, str], kind: str, files: list[str]):
-    """A recogniser from pinned files."""
-    folder = [models.fetch(source[0], f, source[1]) for f in ["config.json", "vocab.txt", *files]][0].parent
-    return onnx_asr.load_model(kind, folder, quantization="int8", sess_options=models.options(4)).with_timestamps()
+def plainly_english(heard) -> bool:
+    """Sure words, a quarter of them the commonest of English. Hindi heard as English fails one or the other."""
+    words = [w.strip(".,!?").lower() for w in heard.text.split()]
+    return len(words) >= 5 and bool(heard.logprobs) and np.mean(heard.logprobs) > -0.07 and sum(w in COMMON for w in words) >= len(words) / 4
+
+
+def recogniser(source: tuple[str, str], kind: str, files: list[str], main: bool = False):
+    """A recogniser from pinned files. The main one keeps its prepared graphs on disk, which halves its loading time."""
+    names = ["config.json", "vocab.txt", *files]
+    folder = [models.fetch(source[0], f, source[1]) for f in names][0].parent
+    encoder, decoder = models.options(4), models.options(1 if main else 4)  # the main decoder's steps are too small to share out
+    if main and (ready := prepared(folder, names, source[1])):
+        folder = ready
+        encoder.graph_optimization_level = decoder.graph_optimization_level = ort.GraphOptimizationLevel.ORT_DISABLE_ALL
+    return onnx_asr.load_model(kind, folder, quantization="int8", sess_options=encoder, decoder_config={"sess_options": decoder}).with_timestamps()
+
+
+def prepared(folder: Path, names: list[str], revision: str) -> Path | None:
+    """The model with its graphs already optimised for this processor and runtime. Made on first use, None when it cannot be."""
+    machine = "".join(c for c in platform.processor() if c.isalnum())
+    ready = Path(constants.HF_HUB_CACHE).parent / "pavfmt" / f"{revision[:12]}-{ort.__version__}-{machine}"
+    if ready.exists():
+        return ready
+    making = None
+    try:
+        ready.parent.mkdir(parents=True, exist_ok=True)
+        if shutil.disk_usage(ready.parent).free < 3e9:
+            return None
+        making = Path(tempfile.mkdtemp(dir=ready.parent))
+        for name in names:
+            if name.endswith(".onnx"):
+                how = models.options(4)
+                how.optimized_model_filepath = str(making / name)
+                ort.InferenceSession(str(folder / name), how, providers=["CPUExecutionProvider"])
+            else:
+                shutil.copyfile(folder / name, making / name)
+        return making.rename(ready)
+    except Exception:  # a read-only disk or a second run doing the same must not stop the analysis
+        if making:
+            shutil.rmtree(making, ignore_errors=True)
+        return None
 
 
 def other_words(sound: np.ndarray, chance: np.ndarray, parts: list[tuple[float, float, str]]) -> list[tuple[str, float, float, float, float, str]]:
