@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import asdict, dataclass, field
-from functools import cached_property
 from pathlib import Path
+from threading import Lock
+from typing import Any
 
 import numpy as np
 
@@ -42,21 +44,42 @@ class Job:
         self.events: list[Event] = []
         self.absent: list[str] = []
         self.warnings: list[str] = list(self.media.warnings)
+        self.made: dict[Callable, Any] = {}
+        self.locks: dict[Callable, Lock] = {}
 
     def of(self, *kinds: str) -> list[Event]:
         return sorted((e for e in self.events if e.kind in kinds), key=lambda e: e.start)
 
-    @cached_property
+    def once(self, work: Callable[[Job], Any]) -> Any:
+        """What `work` makes of this job. Whoever asks first works it out, others wait for it, and copies of the job share it."""
+        with self.locks.setdefault(work, Lock()):
+            if work not in self.made:
+                self.made[work] = work(self)
+            return self.made[work]
+
+    @property
     def scan(self) -> Scan:
         """Small copies and camera steps of every frame, from one decode."""
-        return Scan(self.media)
+        return self.once(_scan)
 
-    @cached_property
+    @property
     def audio(self) -> np.ndarray:
         """Stereo float32 at 48 kHz, shape (n, 2). Sample 0 plays with the first shown frame."""
-        return self.media.audio(48000, 2)
+        return self.once(_audio)
 
-    @cached_property
+    @property
     def mono16(self) -> np.ndarray:
         """Mono float32 at 16 kHz on the same clock, for speech models."""
-        return self.media.audio(16000, 1)[:, 0]
+        return self.once(_mono16)
+
+
+def _scan(job: Job) -> Scan:
+    return Scan(job.media)
+
+
+def _audio(job: Job) -> np.ndarray:
+    return job.media.audio(48000, 2)
+
+
+def _mono16(job: Job) -> np.ndarray:
+    return job.media.audio(16000, 1)[:, 0]

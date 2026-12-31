@@ -730,3 +730,25 @@ def test_a_dense_screen_says_when_and_where_most_of_it_changes():
     panel = [event("text", 20_000 + i, 40_000, "text", id=f"p{i}", text=f"detail {i} line", role="ui", box=[110, 20 * i, 60, 11], height=11) for i in range(6)]
     text = brief.render(timeline([event("shot", 0, 60_000, id="S01", n=1), *left, *panel], 60_000), [])
     assert "text: the screen changes most at 20.00 on the right (“detail 0 line”), 40.00 on the right · " in text
+
+
+def test_copies_of_a_job_share_what_one_of_them_worked_out(video, tmp_path):
+    import copy
+    from concurrent.futures import ThreadPoolExecutor
+    from time import sleep
+
+    from pavfmt.core import Job
+
+    job, asked = Job(video, tmp_path), []
+
+    def work(job):
+        asked.append(job)
+        sleep(0.05)
+        return len(asked)
+
+    with ThreadPoolExecutor(4) as pool:
+        assert list(pool.map(lambda side: side.once(work), [copy.copy(job) for _ in range(4)])) == [1, 1, 1, 1]
+    broken = lambda job: 1 / 0
+    for _ in range(2):  # a failure is told to everyone who asks
+        with pytest.raises(ZeroDivisionError):
+            job.once(broken)

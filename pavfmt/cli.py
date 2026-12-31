@@ -18,6 +18,7 @@ if TYPE_CHECKING:  # so that `at` and `note` answer at once
     from .core import Event, Job
 
 NEXT = {"shots": ("motion", "text", "people"), "speech": ("music",), "music": ("sound",)}  # analysers that build on another
+AHEAD = ("music", "sound")  # analysers with a part `ahead` that needs no other: worked out while the words are being recognised
 NEEDS = {"shots": ("scan", "pictures"), "speech": ("mono16", "sound")}  # what they all read first
 
 HELP = """pavfmt VIDEO [--out DIR] [--again]        make the pack and print its brief
@@ -72,8 +73,6 @@ def run(job: Job, names: tuple[str, ...], saved: Path, mark: str, done: list[str
         job.events += side.events[known:]
         job.absent += side.absent
         job.warnings += side.warnings
-        # what one has read is not read again by the next
-        vars(job).update({k: v for k, v in vars(side).items() if k in ("scan", "audio", "mono16")})
 
 
 def run_one(job: Job, name: str, saved: Path, mark: str, done: list[str]) -> bool:
@@ -124,15 +123,24 @@ def plain(value):
 
 def measure(job: Job, video: Path, folder: Path) -> dict:
     """Run every analyser and join the results into one timeline."""
+    from concurrent.futures import ThreadPoolExecutor
+
     import cv2
 
     from .links import join
     from .things import tint
 
+    # a thread waits this long to go on after every call into cv2 or numpy while another works in Python: with the usual 5 ms small pictures take 70 times longer
+    sys.setswitchinterval(0.0002)
     cv2.setNumThreads(1)  # analysers work on several pictures at once, which is faster than several threads on one
     say(f"{video.name}: {job.media.duration_ms / 1000:.1f} s, {len(job.media.times)} frames")
     mark, saved, done = f"{SCHEMA} {tool()} {fingerprint(video)} {job.media.track}", folder / ".work", []
-    run(job, ("shots", "speech") if job.media.has_audio else ("shots",), saved, mark, done)
+    names = ("shots", "speech") if job.media.has_audio else ("shots",)
+    with ThreadPoolExecutor(len(AHEAD)) as early:
+        for name in AHEAD:
+            if "speech" in names and not (saved / f"{name}.json").is_file():
+                early.submit(lambda name=name: job.once(import_module(f".{name}", __package__).ahead))  # what fails here fails again in its stage, which says so
+        run(job, names, saved, mark, done)
     from . import captions, finish as shots_made, text  # not before the pictures are being read: text loads a lot
 
     for what, step in (
@@ -145,7 +153,7 @@ def measure(job: Job, video: Path, folder: Path) -> dict:
         except Exception as problem:  # the rest stands without it
             job.warnings.append(f"{what} failed: {type(problem).__name__}: {problem}"[:300])
     events = number(job.events)
-    if "scan" in vars(job):
+    if "shots" in done:
         tint(events, job.scan, (job.media.width, job.media.height))
     links, sync = join(events, job.media.duration_ms, job.media.frame_ms)
     timeline = {

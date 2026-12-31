@@ -110,10 +110,7 @@ def write(draw: ImageDraw.ImageDraw, at: tuple[float, float], text: str, size: i
     return face.getlength(text)
 
 
-_quality: dict[str, int] = {}
-
-
-def save(image: Image.Image, path: Path, kind: str = "") -> int:
+def save(image: Image.Image, path: Path) -> int:
     """Write WebP under the size limit. Returns its tokens."""
     path.parent.mkdir(parents=True, exist_ok=True)
 
@@ -122,7 +119,7 @@ def save(image: Image.Image, path: Path, kind: str = "") -> int:
         image.save(out, "webp", method=2, quality=quality)
         return out.getvalue()
 
-    quality = _quality.get(kind, 90)
+    quality = 90
     data = pack(quality)
     while len(data) > BYTES:
         if quality > 30:
@@ -130,7 +127,6 @@ def save(image: Image.Image, path: Path, kind: str = "") -> int:
         else:  # heavy grain: a smoother picture beats a blocky one
             image = image.filter(ImageFilter.GaussianBlur(1.5))
         data = pack(quality)
-    _quality[kind] = min(92, quality + 3)
     path.write_bytes(data)
     return tokens(*image.size)
 
@@ -408,7 +404,7 @@ def draw(timeline: dict, job: Job, folder: Path, samples: np.ndarray, rate: int)
         row |= {"part": part} if part is not None else {}
         row |= {"times": [round(float(t), 1) for t in times]} if len(times) else {}
         index.append(row)
-        work.append(pool.submit(lambda: row.update(tokens=save(image(), folder / file, kind))))
+        work.append(pool.submit(lambda: row.update(tokens=save(image(), folder / file))))
 
     # What goes where: (file, end, part, frame indexes) for every page
     w, h = slot(ratio, 144)

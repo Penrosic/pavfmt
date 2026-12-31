@@ -142,6 +142,7 @@ def test_key_is_named_with_its_relative():
 
 def test_silence_has_no_beats():
     job = SimpleNamespace(audio=np.zeros((RATE * 5, 2), np.float32), mono16=np.zeros(80000, np.float32), events=[], absent=[], of=lambda *k: [])
+    job.once = lambda work: work(job)
     music.run(job)
     assert not job.events and "music" in job.absent[0]
 

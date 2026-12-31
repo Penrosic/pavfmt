@@ -422,23 +422,31 @@ def describe(power: np.ndarray, centres: np.ndarray) -> str:
     return ", ".join(words)
 
 
-def run(job: Job) -> None:
+def ahead(job: Job) -> tuple | None:
+    """All that needs no words and so can be worked out before they are known. None in silence."""
     mono = job.audio.mean(1)
     if not len(mono) or np.abs(mono).max() < 1e-4:
+        return None
+    spans, scores = music_spans(job.mono16)
+    spans = [trim(s, job.audio) for s in spans]
+    return spans, scores, *((*hearing.mel(mono, 2048, 480, 40), *chroma(mono), track_beats(mono, spans)) if spans else ())
+
+
+def run(job: Job) -> None:
+    heard = job.once(ahead)
+    if not heard:
         job.absent.append("music: the sound track is silent")
         return
-    spans, scores = music_spans(job.mono16)
+    spans, scores, *more = heard
     if not spans:
         job.absent.append("music, and so beats, tempo and key")
         return
-    power, centres = hearing.mel(mono, 2048, 480, 40)
-    notes, bass = chroma(mono)
+    mono, (power, centres, notes, bass, parts) = job.audio.mean(1), more
+    notes = notes.copy()
     for e in job.of("word"):  # a voice sings its own notes
         notes[int(e.start / 100) : int(e.end / 100) + 1] *= 0.1
-    heard = sorted(((float(scores[hearing.names().index(n)]), n) for n in INSTRUMENTS if n in hearing.names()), reverse=True)
-    names = [[n, round(s, 2)] for s, n in heard[:3] if s > 0.08]
-    spans = [trim(s, job.audio) for s in spans]
-    parts = track_beats(mono, spans)
+    likely = sorted(((float(scores[hearing.names().index(n)]), n) for n in INSTRUMENTS if n in hearing.names()), reverse=True)
+    names = [[n, round(s, 2)] for s, n in likely[:3] if s > 0.08]
     spans = [s for s in spans if is_music(mono[int(s[0] * hearing.RATE) : int(s[1] * hearing.RATE)], [b[0] - s[0] for p in parts if p["span"] == s for b in p["beats"]])]
     if not spans:
         job.absent.append("music, and so beats, tempo and key")

@@ -568,6 +568,11 @@ def ambience(job: Job, level: np.ndarray, found: list[dict]) -> list[tuple[float
     return out
 
 
+def ahead(job: Job) -> dict:
+    """What needs no words and so can be worked out before they are known."""
+    return loudness(job.audio)
+
+
 def run(job: Job) -> None:
     sound = job.audio
     level = levels(sound)
@@ -576,7 +581,7 @@ def run(job: Job) -> None:
     def add(kind: str, start: float, end: float, conf: float, err: float, by: str, **data) -> None:
         job.events.append(Event("sound", kind, float(start), min(float(end), length), conf, err, by, data))
 
-    add("loudness", 0, length, 1.0, 0, "EBU R 128", **loudness(sound))
+    add("loudness", 0, length, 1.0, 0, "EBU R 128", **job.once(ahead))
     for a, b in silences(level):
         add("silence", a, b, 1.0, 10, "level")
     if level.max(initial=-120) < -60:
