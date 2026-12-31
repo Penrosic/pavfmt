@@ -170,6 +170,12 @@ def test_check_says_where_a_video_leaves_and_by_how_much():
     assert text.splitlines()[2].startswith("- tempo") and "words in a caption" not in text
 
 
+def test_check_says_when_there_is_no_style_to_leave():
+    told = "That says little"
+    assert told in check([made(1), made(2, other=True), made(3, habit=0.9, on_beat=True, length=9000)], video(9, OTHER | {"zooms": 0.9}))
+    assert told not in check(many(5), made(20))
+
+
 def test_check_compares_with_the_closer_of_two_styles():
     text = check([*many(3), *many(3, 10, other=True)], made(20, other=True))
     assert "the closer of two styles (v10.mp4, v11.mp4, v12.mp4)" in text and "tempo" not in text

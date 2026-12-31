@@ -34,7 +34,7 @@ Go on only if a part of the answer is still missing or marked `?`: print too sma
 
 `at` costs almost nothing and gives the boxes for `--box`. `look` and `listen` write a picture and print where it is. Open it: you have seen nothing until you do. Times are seconds, boxes are x,y,width,height in pixels of the video.
 
-The brief names the pictures, so do not list the folder. `PACK/stills/` has one full-size frame per shot. `PACK/sound/` draws the whole sound: open it only for what a sound is like, its times are in the brief. `timeline.json` is for programs: `at` says the same in words.
+The brief names the pictures, so do not list the folder. `PACK/stills/` has one full-size frame per shot, in videos of up to 60 shots. `PACK/sound/` draws the whole sound of a video of up to a minute: open it only for what a sound is like, its times are in the brief. `timeline.json` is for programs: `at` says the same in words.
 
 ## Rules
 
@@ -47,7 +47,7 @@ The brief names the pictures, so do not list the folder. `PACK/stills/` has one 
 
 ## Long videos
 
-Over 10 minutes the brief is an overview: every title, name and sentence with its time, by part. Its sheets are only for what the whole video looks like. For a question, find the moment in the overview. Then open its part and the picture that shows the moment, such as `PACK/parts/03.md` and `PACK/parts/03-02.webp`, in one step.
+Over 10 minutes, or over 3 when a lot happens, the brief is an overview: every title, name and sentence with its time, by part. Its sheets are only for what the whole video looks like. For a question, find the moment in the overview. Then open its part and the picture that shows the moment, such as `PACK/parts/03.md` and `PACK/parts/03-02.webp`, in one step.
 
 To cover all of it, give each part to a helper: "Read PACK/parts/03.md, open the pictures it names, answer what `pavfmt note PACK P3` lists, save it with `pavfmt note`, tell me the rest in 10 lines." Then read the overview again: it holds what they found.
 

@@ -18,23 +18,23 @@ FILM = 24, 25, 30, 50, 60, *(Fraction(n * 1000, 1001) for n in (24, 30, 60))
 CUTS = 7, 31, 32, 60
 
 
-def film(path, rate, times=None, sound=None, code=None):
-    """70 frames of 32x32, each shot in its own grey. `times` moves the frames off the steady rate, in thousandths of a frame."""
+def film(path, rate, times=None, sound=None, code=None, seconds=1):
+    """70 frames of 32x32, each shot in its own grey. `times` moves the frames off the steady rate, in thousandths of a frame. `sound` may be several tracks."""
     rate = Fraction(rate)
     with av.open(str(path), "w") as box:
         if code:
             box.metadata["timecode"] = code
         v = box.add_stream("mpeg4", rate=rate, width=32, height=32, pix_fmt="yuv420p")
         v.codec_context.time_base = 1 / rate / 1000 if times else 1 / rate
-        a = box.add_stream("aac", rate=48000, layout=sound) if sound else None
+        tracks = [(box.add_stream("aac", rate=48000, layout=layout), layout) for layout in (sound or "").split()]
         for i, at in enumerate(times or range(70)):
             shade = 50 + 60 * (sum(i >= c for c in CUTS) % 3)
             picture = av.VideoFrame.from_ndarray(np.full((32, 32, 3), shade, np.uint8), "rgb24")
             picture.pts, picture.time_base = at, v.codec_context.time_base
             box.mux(v.encode(picture))
         box.mux(v.encode(None))
-        if a:
-            quiet = av.AudioFrame.from_ndarray(np.zeros((a.codec_context.channels, 48000), np.float32), "fltp", sound)
+        for a, layout in tracks:
+            quiet = av.AudioFrame.from_ndarray(np.zeros((a.codec_context.channels, 48000 * seconds), np.float32), "fltp", layout)
             quiet.rate, quiet.pts = 48000, 0
             box.mux([*a.encode(quiet), *a.encode(None)])
     return Media(path)
@@ -118,6 +118,16 @@ def test_uneven_frames_cut_where_a_steady_copy_would(tmp_path):
     assert "steady frame rate" in export.export(str(pack.folder))
 
 
+@pytest.mark.parametrize("rate, program", [("25/2", 25), ("15/2", 30), ("50/3", 50), (1, 24)])
+def test_the_rates_of_gifs_are_steady_too(tmp_path, rate, program):
+    media = film(tmp_path / "a.mp4", rate)
+    pack = pack_of(media, shots(media))
+    for found in read(pack):
+        assert found["rate"] == program and [c[1] for c in found["clips"]] == [c * program / Fraction(rate) for c in (*CUTS, 70)]
+        assert all((start, end) == (into * program, out * program) for start, end, into, out in found["clips"])
+    assert "steady" not in export.export(str(pack.folder))
+
+
 def test_a_missing_frame_does_not_make_a_file_uneven():
     assert export.rates(24, np.delete(np.arange(100), 40) * 1000 / 24) == (24, 1, True)
 
@@ -188,6 +198,23 @@ def test_each_channel_has_its_track_and_moves_with_the_picture(tmp_path, sound, 
     assert new["root"].find(".//asset").get("audioChannels") == (str(channels) if channels else None)
 
 
+def test_sound_that_outlasts_the_picture_stays_in_the_edit(tmp_path):
+    media = film(tmp_path / "a.mp4", 25, sound="mono", seconds=5)
+    for program in read(pack_of(media, [*shots(media), event("effect", 4000, 4100, "sound", shape="click")])):
+        assert program["clips"][-1][:2] == (60, 125) and program["markers"][0][0] == 100
+
+
+def test_the_sound_track_that_was_measured_is_the_one_in_the_edit(tmp_path):
+    film(tmp_path / "a.mp4", 25, sound="mono stereo")
+    media = Media(tmp_path / "a.mp4", 2)
+    pack = pack_of(media, shots(media))
+    pack.timeline["source"]["track"] = 2
+    pack.save()
+    old, new = read(pack)
+    assert [t.find("clipitem/sourcetrack/trackindex").text for t in old["root"].findall("sequence/media/audio/track")] == ["2", "3"]
+    assert new["root"].find(".//asset").get("audioChannels") == "2"
+
+
 def said(text, start, step=300, **data) -> list[dict]:
     parts, who = data.pop("parts", text.split()), data.pop("speaker", "V1")
     words = [event("word", start + i * step, start + i * step + step - 50, "voice", text=w, speaker=who) for i, w in enumerate(parts)]
@@ -225,3 +252,12 @@ def test_the_command_writes_the_files_and_says_what_is_in_them(tmp_path, capsys)
     out = capsys.readouterr().out
     assert "5 clips at 30 frames a second. 1 marker for 1 sentence." in out and len(out) < 1500
     assert {p.name for p in tmp_path.glob("reel.mp4.pavfmt/export/*")} == {"reel.xml", "reel.fcpxml", "reel.srt", "reel.words.srt"}
+
+
+def test_a_short_answer_inside_a_long_sentence_breaks_no_subtitle():
+    events = said("one two three four five six", 0, 1000) + said("Yes", 2500, speaker="V2")
+    assert cues(export.subtitles(events, 42, 14)) == [
+        ("00:00:00,000", "00:00:02,500", "one two three"),
+        ("00:00:02,500", "00:00:02,750", "Yes"),
+        ("00:00:03,000", "00:00:05,950", "four five six"),
+    ]

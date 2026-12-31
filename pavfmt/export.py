@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import re
 import textwrap
-from bisect import bisect_right
+from bisect import bisect_left, bisect_right
 from collections import Counter, defaultdict
 from fractions import Fraction
 from math import floor
@@ -34,10 +34,16 @@ def frame(ms: float, rate: Fraction) -> int:
 
 def rates(fps: float, times: np.ndarray) -> tuple[Fraction, int, bool]:
     """Frames a second of the file, how many frames of the timeline each of them fills, and whether the file's frames fit that rate."""
+
+    def off(rate: Fraction) -> float:
+        places = times / 1000 * float(rate)
+        return float(np.abs(places - np.rint(places)).max())
+
     own = min(Fraction(round(fps)), round(fps * 1.001) * NTSC, key=lambda rate: abs(rate - Fraction(fps)))
-    places = times / 1000 * float(own)
-    if own and np.abs(places - np.rint(places)).max() < 0.25:
-        return own, next((k for k in range(1, 11) if own * k in TIMELINES), 1), True
+    if own and off(own) < 0.25:
+        return own, next((k for k in range(1, 61) if own * k in TIMELINES), 1), True
+    if off(best := min(TIMELINES, key=off)) < 0.25:  # a gif at 12.5, which no file can say, is every other frame of 25
+        return best, 1, True
     return min(TIMELINES, key=lambda rate: abs(rate - Fraction(fps))), 1, False
 
 
@@ -57,11 +63,12 @@ class Edit:
         self.path, self.name, self.size = media.path.resolve(), media.path.stem, (media.width, media.height)
         self.own, self.fill, self.steady = rates(media.fps, media.times)
         self.rate = self.own * self.fill
-        self.length = (frame(media.times[-1], self.own) + 1) * self.fill
+        self.length = max(frame(media.times[-1], self.own) + 1, frame(media.duration_ms, self.own)) * self.fill  # the last picture may stand, or sound go on
         with av.open(str(self.path)) as box:
-            self.code = box.streams.video[0].metadata.get("timecode") or box.metadata.get("timecode") or "00:00:00:00"
-            sound = box.streams.audio[0].codec_context if box.streams.audio else None
+            self.code = box.streams[media.picture].metadata.get("timecode") or box.metadata.get("timecode") or "00:00:00:00"
+            sound = box.streams[media.sound].codec_context if media.has_audio else None
             self.channels, self.hertz = (sound.channels, sound.sample_rate) if sound else (0, 0)
+            self.before = sum(s.codec_context.channels for s in box.streams.audio if sound and s.index < media.sound)  # channels of the tracks ahead of it
         middles = {e["start"]: (e["start"] + e["end"]) / 2 for e in timeline["events"] if e["kind"] == "transition" and "fade" not in e["data"]["type"]}
         shots = shots_of(timeline)
         edges = [0, *(frame(middles.get(s["start"], s["start"]), self.own) * self.fill for s in shots[1:]), self.length]
@@ -164,7 +171,7 @@ def premiere(edit: Edit) -> str:
             if kind == "audio":
                 source = put(clip, "sourcetrack")
                 put(source, "mediatype", "audio")
-                put(source, "trackindex", lane)
+                put(source, "trackindex", edit.before + lane)
             for other, index in lanes if len(lanes) > 1 else []:
                 link = put(clip, "link")
                 put(link, "linkclipref", f"{other}{index}-{n}")
@@ -221,10 +228,11 @@ def final_cut(edit: Edit) -> str:
 
 def subtitles(events: list[dict], line: int, most: int) -> str:
     """The spoken words in pieces of up to `most` characters, in lines of `line`. A piece lasts from its first word to its last."""
-    pieces, spoken = [], [e for e in events if e["kind"] == "word"]
+    pieces, spoken = [], sorted((e for e in events if e["kind"] == "word"), key=lambda e: e["start"])
+    starts = [e["start"] for e in spoken]
     for said in (e for e in events if e["kind"] == "speech"):
         own = lambda e: e["data"].get("speaker") == said["data"].get("speaker")
-        words = [e for e in spoken if said["start"] <= e["start"] < said["end"] and own(e)]
+        words = list(filter(own, spoken[bisect_left(starts, said["start"]) : bisect_left(starts, said["end"])]))
         glue = "" if "".join(w["data"]["text"] for w in words) == said["data"]["text"] else " "
         text = lambda some: glue.join(w["data"]["text"] for w in some)
         left = [w for w in words if not w["data"].get("doubt")]
@@ -236,6 +244,7 @@ def subtitles(events: list[dict], line: int, most: int) -> str:
                 n = next((k for k in range(n, n // 2, -1) if re.search(r"[^\w\s'’-]$", left[k - 1]["data"]["text"])), n)
             pieces.append((left[0]["start"], left[n - 1]["end"], textwrap.fill(text(left[:n]), line)))
             left = left[n:]
+    pieces.sort()
     ends = [min(end, after[0]) for (_, end, _), after in zip(pieces, [*pieces[1:], (float("inf"),)])]  # two voices may overlap
     return "\n".join(f"{n}\n{_clock(start)} --> {_clock(end)}\n{text}\n" for n, ((start, _, text), end) in enumerate(zip(pieces, ends), 1))
 
@@ -269,6 +278,6 @@ def export(given: str) -> str:
     if edit.counts["transition"] or edit.counts["speed"]:
         lines.append("Joins and speed changes are in the picture already, so they are markers and not effects. A join that takes time is cut in its middle.")
     if not edit.steady:
-        lines.append("The video does not keep a steady frame rate. Each cut is on the closest frame, and a program may still show one frame of the shot before.")
+        lines.append("The video has no steady frame rate that the programs know. Each cut is on the closest frame, and a program may still show one frame of the shot before.")
     lines.append(f"The files point to {edit.path}. If it moves, link it again in the program.")
     return "\n".join(lines)

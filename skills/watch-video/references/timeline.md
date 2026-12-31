@@ -13,30 +13,30 @@ One clock: milliseconds from the first shown frame, or from the first sound wher
 
 Every event: `id`, `track`, `kind`, `start`, `end`, `conf` (0 to 1), `err` (plus or minus, ms), `by` (what measured it), `data`.
 Boxes are `[x, y, w, h]` in source pixels. Levels are dB. Pan runs from -1 (left) to 1 (right).
-`ease` is one of: linear, in (starts slowly), out (ends slowly), in-out, overshoot (once past the target and back), spring (swings several times).
+`ease` is one of: too short to tell, linear, in (starts slowly), out (ends slowly), in-out, overshoot (once past the target and back), spring (swings several times). `curve` lists every one that fits as well.
 `style`, `enter` and `exit` are one of: cut (all at once), pop (grows from small), fade, slide, wipe, type (letter by letter, text only).
 
 | track | kind | data |
 |---|---|---|
-| picture | `shot` | `n`, `size` (from the largest face and where the frame cuts the body: extreme close-up, close-up, medium close-up, medium shot, medium long shot, long shot, extreme long shot), `faces` (how many), `people`: `[{person, box, where, conf}]`, where the number `person` means the same face in every shot, `setup` (equal numbers: the same view), `colours`, `brightness` (0 to 100), `movement` (still, some, much), `insert` (5 frames or fewer), `made`: graphics (pages, titles, flat animation), still (one photo or drawing, held or moved), scene (filmed, or drawn like film), missing when unsure. `grey`: plain (black and white) or tinted (one tint over all, as old film). `area`: the box the picture fills when plain bars stand beside it |
+| picture | `shot` | `n`, `size` (from the largest face and where the frame cuts the body: extreme close-up, close-up, medium close-up, medium shot, medium long shot, long shot, extreme long shot), `faces` (how many), `people`: `[{person, box, where, conf}]`, where the number `person` means the same face in every shot, `setup` (equal numbers: the same view), `colours`, `brightness` (0 to 100), `movement` (still, some, much), `camera`: still, when it does not move, `insert` (5 frames or fewer), `made`: graphics (pages, titles, flat animation), still (one photo or drawing, held or moved), scene (filmed, or drawn like film), missing when unsure. `grey`: plain (black and white) or tinted (one tint over all, as old film). `area`: the box the picture fills when plain bars stand beside it |
 | picture | `cut` | `frame`, first frame of the new shot. `start` equals `end`. `jump_cut`: the same scene goes on, frames were taken out. `punch_in`: how much larger the picture is after it |
 | picture | `transition` | `type`: dissolve, wipe, push, whip, zoom, fade_in, fade_out. `direction` |
 | picture | `flash` | `colour` |
-| picture | `camera` | `move`: pan_left, pan_right, tilt_up, tilt_down, zoom_in, zoom_out, rotate, shake. `amount`: pixels for pans, tilts and shake, a ratio for zooms, degrees for rotate. `ease`, `made_by`: camera, edit, unknown. `evidence`: why. `fixed`: a box that stays put while the page slides |
-| picture | `move` | something travels, scales or turns inside the shot: `box_from`, `box_to`, `scale`, `rotate`, `ease`, `overshoot`, `peak` (ms of top speed), `what`, `cut_off`: the shot ends before the move does, `colour`: its main colour, when it has one |
+| picture | `camera` | `move`: pan_left, pan_right, tilt_up, tilt_down, zoom_in, zoom_out, rotate, shake. `amount`: pixels for pans, tilts and shake, a ratio for zooms, degrees for rotate. `centre`: [x, y] a zoom goes towards. `ease`, `curve`, `made_by`: camera, edit, unknown. `evidence`: why. `fixed`: a box that stays put while the page slides |
+| picture | `move` | something travels, scales or turns inside the shot: `box_from`, `box_to`, `scale`, `rotate`, `ease`, `curve`, `overshoot`, `peak` (ms of top speed), `what`, `cut_off`: the shot ends before the move does, `colour`: its main colour, when it has one |
 | picture | `appear`, `vanish`, `change` | `box`, `style`, `what`, `colour`. `light`: the whole picture is this many times as bright afterwards, as when a page dims behind a window that opens, or when the sun comes out |
 | picture | `freeze` | nothing at all changes |
 | picture | `ending` | how the video stops, from where its last picture stands still: `still_for` (ms), `loops` (the last frame leads into the first), `cut_off` (speech: the last sentence breaks off) |
 | picture | `speed` | `from`, `to` playback speed |
 | text | `text` | `text`, `box`, `height` (letter height in px), `colour`, `highlight` (colour of the newest or active word, when it has its own), `role`: caption, title, ui, label, mark, scene. `scene` is print that was filmed, such as a sign or a package; level print in front of a still camera can still be called title or label. `enter`, `exit`, `words`: `[{text, start, end}]` when they arrive one by one |
-| voice | `speech` | one sentence: `text`, `speaker`, `wpm`, `tone`, `language` |
+| voice | `speech` | one sentence: `text`, `speaker`, `wpm`, `tone`, `language`, `sung` |
 | voice | `word` | `text`, `speaker`, `pitch` (semitones from that speaker's norm), `level` (dB from norm), `stretch` (times norm), `stressed`, `filler`, `sung`, `doubt` (may not have been said), `said` (a number as it was spoken) |
 | voice | `pause`, `breath` | |
-| music | `music` | `tempo` (a low `conf` means the beat is hard to hear), `tempo_or`: some would count it so, at half or double. `tempo_range`: it drifts between these. `jumps`: ms where the beat starts anew at the same tempo, so the music was cut or held there. `beats_per_bar`, `bars_unsure`, `key`, `character` |
+| music | `music` | `tempo` (a low `conf` means the beat is hard to hear), `tempo_or`: some would count it so, at half or double. `tempo_range`: it drifts between these. `jumps`: ms where the beat starts anew at the same tempo, so the music was cut or held there. `beats_per_bar`, `bars_unsure`, `steady` (the tempo does not drift), `key`, `or_key` (the one with the same notes), `character`, `labels` |
 | music | `beat` | `down` (true on beat one of a bar), `bar` |
-| music | `section` | `label`: intro, build, drop, steady, break, outro. `level` |
+| music | `section` | `label`: intro, build, drop, steady, break, outro. `level`, `bass` (has it) |
 | sound | `effect` | `shape`: whoosh, riser, impact, click, pop, glitch, tone, other. `onset`, `peak`, `level` (dB above what surrounds it), `pan`, `to_pan` (when it travels), `labels` |
-| sound | `ambience` | `labels` |
+| sound | `ambience` | `labels`, `level` (dBFS) |
 | sound | `duck` | music pulled down: `depth` |
 | sound | `silence`, `fade_in`, `fade_out` | |
 | sound | `loudness` | whole clip: `lufs`, `peak` (dBTP), `range` (LU) |

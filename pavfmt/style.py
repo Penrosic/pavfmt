@@ -114,6 +114,12 @@ def gaps(times: list[float], others: list[float], reach: float) -> list[float]:
     return found
 
 
+def runs_at(t: float, events: list[dict], edge: float = 0) -> bool:
+    """Is one of these, sorted by their start, going on at this moment, and for longer than `edge` on both sides?"""
+    i = bisect_left(events, t - edge, key=lambda e: e["start"])
+    return any(t + edge < e["end"] for e in events[max(0, i - 9) : i])
+
+
 def accident(times: list[float], others: list[float], reach: float, length: float) -> float:
     """How likely one of the times meets the others by luck, judged by the room they take up and by moving the times a little."""
     covered = last = 0.0
@@ -238,10 +244,10 @@ class Video:
             if times and others:
                 found = gaps(times, others, reach)
                 self.meetings[name] = Meeting(len(times), len(found), accident(times, others, reach, self.length), median(found or [0]))
-        inside = [t for t in cuts if any(s["start"] < t < s["end"] for s in self.events["speech"])]
+        inside = [t for t in cuts if runs_at(t, self.events["speech"])]
         if inside and self.events["word"]:
             spoken = sum(max(0, w["end"] - w["start"] - 40) for w in self.events["word"]) / 1000 / sum(self.last("speech"))
-            cut_off = sum(any(w["start"] + 20 < t < w["end"] - 20 for w in self.events["word"]) for t in inside)
+            cut_off = sum(runs_at(t, self.events["word"], 20) for t in inside)
             self.meetings["cuts between words, not inside one"] = Meeting(len(inside), len(inside) - cut_off, max(0, 1 - spoken))
         moments, shapes = defaultdict(list), defaultdict(dict)
         for at, what, _ in anchors([Event(**e) for e in timeline["events"]]):
@@ -467,6 +473,9 @@ def check(videos: list[Video], one: Video) -> str:
     lines += [f"- only here: {', '.join(new[:8])}"] if new else []
     if len(lines) == 2:
         lines.append("Nothing leaves the style.")
+    own = [t.steady for t in traits(group) if not t.absent]
+    if 2 * sum(own) < len(own):
+        lines.insert(2, f"That says little: only {sum(own)} of {len(own)} numbers stay close together in the {len(group)} videos themselves.")
     if one.length < 20_000:
         lines.append("It is short: one shot more or less moves these numbers a lot.")
     return "\n".join(lines)

@@ -48,8 +48,8 @@ A folder `reel.mp4.pavfmt` beside the video:
 | `brief.md` | everything that was measured, shot by shot, short enough to read in one go |
 | `sheets/` | the frames that tell the video, about a page a minute, with their times and the words said meanwhile |
 | `sound/` | the sound as a picture, with frames and words (videos up to a minute) |
-| `stills/` | one full-size frame per shot |
-| `parts/` | a brief for each stretch of a video over ten minutes |
+| `stills/` | one full-size frame per shot (up to 60 shots) |
+| `parts/` | a brief for each stretch of a video over ten minutes, or over three when a lot happens |
 | `timeline.json` | every event with start, end, error and source, for programs |
 
 A few lines of a brief:
