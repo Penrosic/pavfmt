@@ -1,0 +1,137 @@
+"""Whose voice: turns from a speaker-activity model, identity from voice fingerprints."""
+
+from __future__ import annotations
+
+import gc
+from functools import cache
+
+import numpy as np
+from scipy.cluster import hierarchy
+
+from . import models
+
+RATE = 16000
+TURNS = ("onnx-community/Nemotron-3-Diarization-ONNX", "353b6f8ad2cac3580e982d7fbdf0a010786b0406")
+PRINT = ("onnx-community/wespeaker-voxceleb-resnet34-LM", "6a61a1833ff2583aabeba044f5c8221f00b67ceb")
+
+
+def power(sound: np.ndarray, window: np.ndarray, size: int, hop: int) -> np.ndarray:
+    """Power spectrum of every window, first window at sample 0."""
+    frames = np.lib.stride_tricks.sliding_window_view(sound, len(window))[::hop]
+    return np.concatenate([np.square(np.abs(np.fft.rfft(frames[i : i + 2048] * window, size))).astype(np.float32) for i in range(0, len(frames), 2048)])
+
+
+@cache
+def slaney(bands: int, size: int) -> np.ndarray:
+    """Mel bands, linear up to 1 kHz and logarithmic above, each of unit area."""
+    top = 15 + np.log(8) * 27 / np.log(6.4)
+    grid = np.linspace(0, top, bands + 2)
+    edges = np.where(grid < 15, grid * 200 / 3, 1000 * np.exp((grid - 15) * np.log(6.4) / 27))
+    f, gap = np.linspace(0, RATE / 2, size // 2 + 1), np.diff(edges)
+    rise, fall = (f - edges[:-2, None]) / gap[:-1, None], (edges[2:, None] - f) / gap[1:, None]
+    return (np.maximum(0, np.minimum(rise, fall)) * (2 / (edges[2:] - edges[:-2]))[:, None]).astype(np.float32)
+
+
+class Turns:
+    """Who of up to eight local speakers is active, every 10 ms, for a clip of up to about a minute."""
+
+    def __init__(self):
+        get = lambda f: models.fetch(TURNS[0], f, TURNS[1])
+        get("onnx/model_quantized.onnx_data")
+        self.run = models.session(get("onnx/model_quantized.onnx"), 4).run
+
+    def __call__(self, clip: np.ndarray) -> np.ndarray:
+        sharp = np.append(clip[:1], clip[1:] - 0.97 * clip[:-1])
+        level = np.log(power(np.pad(sharp, 256), np.pad(np.hanning(400), 56), 512, 160) @ slaney(128, 512).T + 2**-24)
+        count = -(-len(level) // 8)
+        level = np.pad(level, ((0, count * 8 - len(level)), (0, 0)), constant_values=np.log(2**-24)).astype(np.float32)
+        given = {"input_features": level[None], "cached_embeds": np.zeros((1, 0, 512), np.float32), "attention_mask": np.ones((1, count), np.int64)}
+        return 1 / (1 + np.exp(-self.run(["logits"], given)[0][0]))
+
+
+class Fingerprint:
+    def __init__(self):
+        self.run = models.session(models.fetch(PRINT[0], "onnx/model.onnx", PRINT[1]), 4).run
+        mel = lambda f: 1127 * np.log1p(np.asarray(f) / 700)
+        edges, at = np.linspace(mel(20), mel(8000), 82), mel(np.arange(257) * RATE / 512)
+        self.bank = np.maximum(0, np.minimum(at - edges[:-2, None], edges[2:, None] - at) / (edges[1] - edges[0])).astype(np.float32)
+
+    def __call__(self, clip: np.ndarray) -> np.ndarray:
+        frames = np.lib.stride_tricks.sliding_window_view(clip * 32768, 400)[::160]
+        frames = frames - frames.mean(1, keepdims=True)
+        frames = np.concatenate([frames[:, :1] * 0.03, frames[:, 1:] - 0.97 * frames[:, :-1]], 1) * np.hamming(400)
+        level = np.log(np.maximum(np.square(np.abs(np.fft.rfft(frames, 512))) @ self.bank.T, 1.2e-7))
+        given = {"input_features": (level - level.mean(0))[None].astype(np.float32)}
+        found = self.run(None, given)[0][0]
+        return found / np.linalg.norm(found)
+
+
+def assign(sound: np.ndarray, words: list) -> None:
+    """Sets `speaker` on every word."""
+    stretch, local, sure = local_speakers(sound, words)
+    pieces = one_voice(words, stretch, local, sure)
+    print_of = Fingerprint()
+    length = np.maximum([words[p[-1]].end - words[p[0]].start for p in pieces], 0.2)
+    begin = np.clip([words[p[0]].start for p in pieces], 0, np.maximum(len(sound) / RATE - length, 0))
+    prints = np.stack([print_of(sound[int(a * RATE) : int((a + min(n, 10)) * RATE)]) for a, n in zip(begin, length)])
+    busiest = np.array([np.bincount(local[p], sure[p]).argmax() for p in pieces])
+    likeness = same_voice(prints @ prints.T, length, stretch[[p[0] for p in pieces]], busiest, np.array([sure[p].mean() for p in pieces]))
+    for piece, who in zip(pieces, group(likeness)):
+        for i in piece:
+            words[i].speaker = int(who)
+    del print_of
+    gc.collect()
+
+
+def one_voice(words: list, stretch: np.ndarray, local: np.ndarray, sure: np.ndarray) -> list[list[int]]:
+    """Cuts the words into runs that one person surely says. Where the speaker model is lost, as in a fast montage, every small gap may hide a new voice."""
+    from .speech import ends
+
+    pieces = [[0]]
+    for i, (a, b) in enumerate(zip(words, words[1:]), 1):
+        gap = b.start - a.end
+        lost = max(sure[i - 1], sure[i]) < 0.5
+        turn = (gap >= 0.03 and a.end - words[pieces[-1][0]].start >= 0.3) if lost else (stretch[i], local[i]) != (stretch[i - 1], local[i - 1])
+        if ends(a.text) or gap >= 0.5 or turn:
+            pieces.append([])
+        pieces[-1].append(i)
+    return pieces
+
+
+def local_speakers(sound: np.ndarray, words: list) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """For each word: the 40 s stretch it was judged in, the busiest speaker there, and how sure that is."""
+    turns, found = Turns(), []
+    at = stretch = 0
+    while at < len(words):
+        begin = max(words[at].start - 0.3, 0)
+        last = at
+        while last + 1 < len(words) and words[last + 1].end - begin < 40:
+            last += 1
+        active = turns(sound[int(begin * RATE) : int((words[last].end + 0.3) * RATE)])
+        for w in words[at : last + 1]:
+            a = min(int((w.start - begin) * 100), len(active) - 1)
+            mean = active[a : max(a + 1, int((w.end - begin) * 100))].mean(0)
+            found.append((stretch, int(mean.argmax()), float(mean.max())))
+        at, stretch = last + 1, stretch + 1
+    del turns
+    gc.collect()
+    a, b, c = zip(*found)
+    return np.array(a), np.array(b), np.array(c)
+
+
+def same_voice(alike: np.ndarray, length: np.ndarray, stretch: np.ndarray, local: np.ndarray, sure: np.ndarray) -> np.ndarray:
+    """Log odds that two pieces are one person: likeness of the fingerprints for pieces that short, and the speaker model's own view."""
+    short = np.minimum.outer(length, length)
+    expect, spread = 0.85 * short / (short + 1.1), np.interp(short, [2, 3], [0.17, 0.07])
+    odds = np.square((alike - 0.08) / 0.13) / 2 - np.square(np.minimum(alike - expect, 0) / spread) / 2 + np.log(0.13 / spread)
+    odds = np.where(alike < 0.08, np.minimum(odds, 0), odds)
+    view = np.multiply.outer(sure, sure) * np.where(np.equal.outer(local, local), 1.5, -2.5)
+    return odds + np.where(np.equal.outer(stretch, stretch), view, 0) - 0.5
+
+
+def group(odds: np.ndarray) -> np.ndarray:
+    """One number per voice, joining pieces while they are more likely one person than two."""
+    if len(odds) == 1:
+        return np.ones(1, int)
+    far = 50 - np.clip((odds + odds.T) / 2, -50, 50)
+    return hierarchy.fcluster(hierarchy.linkage(far[np.triu_indices(len(far), 1)], "average"), 50, "distance")
