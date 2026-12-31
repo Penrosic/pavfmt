@@ -1,4 +1,6 @@
+import json
 import re
+import shutil
 import wave
 from pathlib import Path
 
@@ -10,7 +12,7 @@ from PIL import Image
 
 from pavfmt import brief, look, notes, sheets
 from pavfmt.cli import main
-from pavfmt.pack import Pack, folder_for
+from pavfmt.pack import SCHEMA, Pack, folder_for
 
 FPS, SIZE = 25, (180, 320)
 
@@ -43,7 +45,7 @@ def event(kind, start, end=None, track="picture", id="", **data) -> dict:
 
 def timeline(events, length=3000, **more) -> dict:
     source = {"file": "a.mp4", "path": "../a.mp4", "width": 180, "height": 320, "fps": 25, "frames": length // 40, "duration": length, "sound": True}
-    return {"version": 1, "source": source | {"measured": list(brief.STAGES)}, "events": events, "links": [], "sync": {}, "absent": [], "warnings": []} | more
+    return {"version": SCHEMA, "source": source | {"measured": list(brief.STAGES)}, "events": events, "links": [], "sync": {}, "absent": [], "warnings": []} | more
 
 
 SHOTS = [event("shot", 0, 1000, id="S01", n=1), event("shot", 1000, 3000, id="S02", n=2), event("cut", 1000, frame=25)]
@@ -99,6 +101,20 @@ def test_a_long_busy_video_is_split_and_every_brief_fits():
     texts = [brief.render(made, []), *(brief.render(made, [], n) for n in range(len(made["parts"])))]
     assert max(map(len, texts)) <= brief.LIMIT
     assert all(s["id"] + " " in "".join(texts) for s in shots)
+
+
+def test_a_shot_longer_than_a_part_is_told_in_every_part_it_runs_through():
+    said = [event(kind, t, t + 3000, "voice", id=f"{kind}{t}", text=f"now{t // 1000}", speaker="V1") for t in range(0, 900_000, 10_000) for kind in ("speech", "word")]
+    made = timeline([event("shot", 0, 900_000, id="S01", n=1), *said], 900_000)
+    made["parts"] = brief.split(made)
+    made["pictures"] = [{"kind": "sheets", "file": f"parts/{n + 1:02d}-01.webp", "start": a, "end": b, "part": n, "tokens": 9} for n, (a, b) in enumerate(made["parts"])]
+    assert len(made["parts"]) > 2 and "parts/03.md" in brief.render(made, [])
+    third = brief.render(made, [], 2)
+    a, b = (round(ms / 1000, -1) for ms in made["parts"][2])
+    assert f"now{a + 10:.0f}”" in third and f"now{b + 20:.0f}" not in third
+    item = next(i for i in brief.all_items(made) if i["id"] == "P3W1")
+    assert [item["start"], item["end"]] == made["parts"][2] and "S01" in item["ask"]
+    assert item in brief.left(made, [{"target": "S01"}])  # who saw the first part has not seen this one
 
 
 def test_a_dense_screen_keeps_what_a_viewer_reads_and_stays_one_brief():
@@ -263,6 +279,12 @@ def test_look_says_which_frames_are_damaged(pack, monkeypatch):
         look.look(pack, "0.9-1.1")
 
 
+def test_listen_leaves_out_pictures_and_beats_but_no_word_that_is_said():
+    events = [event("speech", 1000, 2000, "voice", text="Now beat the eggs"), event("beat", 1500, 1500, "music", down=True), event("camera", 1000, 2000, move="rotate", amount=7)]
+    heard = brief.around(timeline([*SHOTS, *events]), 1000, 2000, heard=True)
+    assert "Now beat the eggs" in heard and "first of its bar" not in heard and "turns" not in heard and "cut" not in heard
+
+
 def test_listen_cuts_the_sound_on_the_picture_clock(pack):
     look.listen(pack, "0.9-1.4")
     with wave.open(str(pack.folder / "look/sound_0.90-1.40.wav")) as f:
@@ -339,6 +361,15 @@ def test_notes_in_other_encodings_and_folders_that_cannot_be_written(pack, tmp_p
     monkeypatch.setattr(Path, "mkdir", denied)
     with pytest.raises(SystemExit, match="Cannot write"):
         main([str(video), "--out", str(tmp_path / "new")])
+
+
+def test_a_pack_of_an_older_version_is_measured_again_and_can_still_be_read(pack, video, tmp_path, capsys):
+    old = Pack(pack.folder, pack.timeline | {"version": SCHEMA - 1, "pictures": [*pack.timeline["pictures"], {"kind": "film", "file": "film/01.webp", "start": 0, "end": 3000, "tokens": 9}]})
+    assert pack.fits(video) and not old.fits(video)
+    assert "film/" not in old.render() and "S02" in old.render()
+    shutil.copytree(pack.folder, tmp_path / "a.pavfmt")
+    (tmp_path / "a.pavfmt" / "timeline.json").write_text(json.dumps(old.timeline), "utf-8")
+    assert "S02" in notes.at(Pack.open(str(tmp_path / "a.pavfmt")), "1.5") and "made by an older pavfmt" in capsys.readouterr().err
 
 
 def test_a_second_run_reuses_the_pack(pack, video, capsys):
@@ -483,6 +514,11 @@ def test_what_most_shots_share_is_told_once():
     assert text.count("camera still") == 1 and "S02 1.00-2.00\n  picture: much movement\n" in text
 
 
+def test_orange_is_not_brown():
+    names = {"#cc6600": "orange", "#d35400": "orange", "#e07000": "orange", "#8b4513": "brown", "#a0522d": "brown", "#6b4a2f": "brown", "#a05050": "red"}
+    assert {code: brief.colour(code) for code in names} == names
+
+
 def test_moving_things_are_told_apart_by_colour():
     from types import SimpleNamespace
 
@@ -602,6 +638,7 @@ def test_times_and_phrases_may_be_asked_together(tmp_path):
     pack = Pack(tmp_path, timeline(SHOTS + words))
     assert notes.asked(pack, ["1.2,2", "0.5-1", "blue", "door"]) == ["1.2", "2", "0.5-1", "blue door"]
     assert notes.asked(pack, ["door", "lock", "3"]) == ["door", "lock", "3"]
+    assert "the video is only 3.00 s long" in notes.at(pack, "99")
     assert "not said or shown" in notes.at(pack, "banana") and notes.at(pack, "99.0").startswith("3.00 · S02")
 
 
@@ -625,6 +662,29 @@ def test_a_card_that_fades_while_it_moves_has_its_own_colour(arrives):
     assert brief.colour(card.data["colour"]) == "orange"
 
 
+def test_a_thing_after_a_cut_does_not_take_the_colour_of_what_stood_there_before():
+    from types import SimpleNamespace
+
+    from pavfmt.core import Event
+    from pavfmt.things import tint
+
+    rgb = np.array([(220, 20, 20)] * 30 + [(20, 20, 220)] * 30, np.uint8)[:, None, None].repeat(96, 1).repeat(54, 2)
+    yuv = np.stack([cv2.cvtColor(f, cv2.COLOR_RGB2YUV) for f in rgb])
+    scan, place = SimpleNamespace(ms=np.arange(60) * 40.0, luma=yuv[..., 0], chroma=yuv[:, ::2, ::2, 1:]), [120, 440, 300, 200]
+    comes, goes = Event("picture", "move", 200, 400, data={"box_from": [0, 440, 300, 200], "box_to": place}), Event("picture", "vanish", 2300, 2300, data={"box": place})
+    tint([comes, Event("picture", "cut", 1200, 1200), goes], scan, (540, 960))
+    assert [brief.colour(e.data["colour"]) for e in (comes, goes)] == ["red", "blue"]
+
+
+def test_words_keep_their_vowel_signs():
+    line = "यह हिन्दी में एक छोटा वाक्य है और की बात".split()
+    said = [event("word", 100 * k, 100 * k + 90, "voice", id=f"w{k}", text=w) for k, w in enumerate([*line, "كِتَابٌ", "cafe\u0301"])]
+    made = timeline([*SHOTS, event("speech", 0, 1500, "voice", text=" ".join(line)), *said])
+    found = lambda phrase: brief.find(made, [], phrase, near=False)
+    assert found("की") and found("हिन्दी") and not found("का") and not found("न") and not found("हन्द")
+    assert found("كتاب") and found("caf\u00e9") and not found("cafe")
+
+
 def test_a_misquoted_phrase_is_found_and_called_near():
     said = "we brought nine green umbrellas to the ferry before the mill".split()
     words = [event("word", 200 * i, 200 * i + 150, "voice", id=f"word{i}", text=w, speaker="V1") for i, w in enumerate(said)]
@@ -645,6 +705,14 @@ def test_a_bar_is_named_only_when_its_first_beat_is_sure():
         text = brief.render(timeline([*SHOTS, song, *beats]) | {"sync": sync}, [])
         assert all(line in text for line in says), text
         assert "`saw`" not in text and "a word is its start" not in text  # nobody speaks and nobody wrote
+
+
+def test_the_only_one_of_a_part_is_not_called_the_only_one_of_the_video():
+    shots = [event("shot", t, t + 100_000, id=f"S{t // 100_000 + 1:02d}", n=t // 100_000 + 1) for t in range(0, 800_000, 100_000)]
+    flashes = [event("flash", 50_000, 50_100, id="f1", colour="white") | {"conf": 0.5}, event("flash", 650_000, 650_100, id="f2", colour="white")]
+    made = timeline([*shots, *flashes], 800_000, parts=[[0, 400_000], [400_000, 800_000]])
+    assert "50.00 flash?, the only one in this part" in brief.render(made, [], 0)
+    assert "50.00 and 650.00 flash?, the only two\n" in brief.render(made, [])
 
 
 def test_what_is_unlike_the_rest_is_pointed_out_and_nothing_else():

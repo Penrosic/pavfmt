@@ -3,6 +3,9 @@
 from __future__ import annotations
 
 import re
+from bisect import bisect_left, bisect_right
+
+from .words import tokens
 
 DENSE = 12  # texts in a shot from which they are told as screens
 LEAST = 3  # weight from which a block is worth a word
@@ -10,7 +13,7 @@ TOGETHER = 180  # ms between texts that come or go as one
 
 
 def _plain(text: str) -> str:
-    return re.sub(r"\W+", "", text.lower())
+    return "".join(tokens(text))
 
 
 def _place(b: list[float]) -> tuple[float, float]:
@@ -90,7 +93,7 @@ def blocks(texts: list[dict], side: float) -> list[dict]:
     rows = _counters(_seen_again(rows))
     starts = [r["start"] for r in rows]
     for r in rows:
-        r["alone"] = sum(abs(s - r["start"]) < TOGETHER for s in starts) <= 3
+        r["alone"] = bisect_left(starts, r["start"] + TOGETHER) - bisect_right(starts, r["start"] - TOGETHER) <= 3
     found = _paragraphs(rows)
     for b in found:
         words = len(b["text"].split())
@@ -111,21 +114,3 @@ def shares(screens: dict[str, list[dict]], room: int) -> dict[str, int]:
         found[k] = min(need, room // left)
         room -= found[k]
     return found
-
-
-def told(found: list[dict], room: int, clock) -> tuple[list[str], int]:
-    """The weightiest blocks as lines in time order, within `room` characters, and how many are left out."""
-    kept, used = [], 0
-    for b in sorted(found, key=lambda b: -b["weight"] / cost(b) ** 0.5):  # so that one long page does not push out ten counters
-        if b["weight"] < LEAST or used + cost(b) > room:
-            continue
-        kept.append(b)
-        used += cost(b)
-    lines: list[tuple[list[dict], float, float]] = []
-    for b in sorted(kept, key=lambda b: (round(b["start"] / TOGETHER), round(b["end"] / TOGETHER), b["box"][1], b["box"][0])):
-        if lines and abs(lines[-1][1] - b["start"]) <= TOGETHER and abs(lines[-1][2] - b["end"]) <= TOGETHER:
-            lines[-1][0].append(b)
-        else:
-            lines.append(([b], b["start"], b["end"]))
-    rows = [f"{clock(a)}-{clock(z)} " + " / ".join(f"“{b['text']}”" for b in sorted(page, key=lambda b: (round(b["box"][1] / 12), b["box"][0]))) for page, a, z in lines]
-    return rows, len(found) - len(kept)

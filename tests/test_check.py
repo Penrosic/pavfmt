@@ -63,5 +63,7 @@ def test_a_stop_before_a_hit_and_a_louder_section_are_meant(tmp_path):
 def test_texts_that_nobody_can_read(tmp_path):
     short = event("text", "text", 1000, 1200, text="four words in passing", role="title", box=[40, 40, 60, 10])
     edge = event("text", "text", 3000, 5000, text="over the edge", role="title", box=[110, 40, 50, 10])
+    hindi = event("text", "text", 1000, 1500, text="हिन्दी में सीखिए", role="title", box=[40, 40, 60, 10])
+    assert told(tmp_path, Film(), [hindi]) == []  # three words
     rows = told(tmp_path, Film(), [short, edge])
     assert "too short to read, 4 words need about 0.8 s" in rows[0] and "touches the right edge" in rows[1]

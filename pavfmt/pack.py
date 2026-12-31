@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import sys
 import time
 from contextlib import contextmanager
 from functools import cached_property
@@ -17,7 +18,7 @@ if TYPE_CHECKING:  # reading a pack must not wait for the video libraries
     from .core import Event, Job
     from .media import Media
 
-SCHEMA = 1
+SCHEMA = 2  # one more whenever older packs lack something: their videos are measured again
 
 
 def tool() -> str:
@@ -91,12 +92,15 @@ class Pack:
         """Accepts the pack or the video it was made from."""
         for folder in (Path(given), folder_for(Path(given))):
             if (folder / "timeline.json").is_file():
-                return cls(folder)
+                pack = cls(folder)
+                if pack.timeline["version"] < SCHEMA:
+                    print(f"{folder.name} was made by an older pavfmt and may lack something. `pavfmt VIDEO` measures the video again.", file=sys.stderr)
+                return pack
         raise SystemExit(f"No pack at {given}. Make one with: pavfmt VIDEO")
 
     def fits(self, video: Path, track: int | None = None) -> bool:
         source = self.timeline["source"]
-        return source["tool"] == tool() and source["id"] == fingerprint(video) and track in (None, source.get("track", 1))
+        return (self.timeline["version"], source["tool"]) == (SCHEMA, tool()) and source["id"] == fingerprint(video) and track in (None, source.get("track", 1))
 
     @cached_property
     def media(self) -> Media:

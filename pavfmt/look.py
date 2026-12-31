@@ -178,5 +178,5 @@ def listen(pack: Pack, given: str) -> str:
         f.setsampwidth(2)
         f.setframerate(48000)
         f.writeframes(clip.tobytes())
-    heard = [line for line in at(pack, given).splitlines() if " picture: " not in line and " text: " not in line and "beat" not in line]
+    heard = at(pack, given, heard=True).splitlines()
     return f"{pack.folder / name}.webp · {cost:,} tokens\n{pack.folder / name}.wav · for a reader that can hear\n" + "\n".join(heard[:80])

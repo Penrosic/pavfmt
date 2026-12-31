@@ -45,12 +45,14 @@ def asked(pack: Pack, what: list[str]) -> list[str]:
     return found
 
 
-def at(pack: Pack, given: str) -> str:
-    """What was measured at a time, or where a phrase is said or shown."""
-    late = given.isdigit() and int(given) * 1000 >= pack.timeline["source"]["duration"]  # "2026" is a word here
+def at(pack: Pack, given: str, heard: bool = False) -> str:
+    """What was measured at a time, or only what is `heard` then, or where a phrase is said or shown."""
+    length = pack.timeline["source"]["duration"]
+    late = given.isdigit() and int(given) * 1000 >= length  # "2026" is a word here
     if late or not is_time(given):
-        return find(pack.timeline, pack.findings, given) or f"“{given}” is not said or shown as measured. Try one word of it: names are often misheard."
-    text = around(pack.timeline, *inside(pack, *when(given)))
+        advice = f"And the video is only {clock(length)} s long." if late else "Try one word of it: names are often misheard."
+        return find(pack.timeline, pack.findings, given) or f"“{given}” is not said or shown as measured. {advice}"
+    text = around(pack.timeline, *inside(pack, *when(given)), heard)
     if len(text) > LIMIT:
         text = text[:LIMIT].rsplit("\n", 1)[0] + "\nMore than fits. Ask for a shorter stretch."
     return text
@@ -71,9 +73,10 @@ def note(pack: Pack, file: Path) -> str:
         raise SystemExit(f"{file} is not UTF-8 text.") from None
     lines = [line.strip() for line in text.splitlines() if line.strip()]
     rows, wrong = [], []
+    known = {s["id"]: s for s in shots_of(pack.timeline)} | {i["id"]: i for i in all_items(pack.timeline)}
     for line in lines:
         try:
-            rows.append(finding(pack, line))
+            rows.append(finding(pack, line, known))
         except ValueError as problem:
             wrong.append(f"not saved: {line[:80]}\n  {problem}")
     if rows:
@@ -82,14 +85,13 @@ def note(pack: Pack, file: Path) -> str:
     return "\n".join([f"{len(rows)} saved in {pack.folder / 'brief.md'}", *wrong] + ([f"open: {', '.join(still)}"] if still else []))
 
 
-def finding(pack: Pack, line: str) -> dict:
+def finding(pack: Pack, line: str, known: dict[str, dict]) -> dict:
     parts = [p.strip() for p in line.split("|", 2)]
     if len(parts) != 3 or not parts[2]:
         raise ValueError("write it as: S04 | sheets/01.webp | what you saw")
     target, source, text = parts
     if len(text) > 400:
         raise ValueError(f"{len(text)} characters. Keep it under 400, or split it by time")
-    known = {s["id"]: s for s in shots_of(pack.timeline)} | {i["id"]: i for i in all_items(pack.timeline)}
     if target in known:
         start, end = known[target]["start"], known[target]["end"]
     else:

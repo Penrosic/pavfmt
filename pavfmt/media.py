@@ -168,6 +168,7 @@ class Media:
             self.warnings.append(f"The file breaks off: it should last {(promised - begin) / 1000:.1f} s, only {(end - begin) / 1000:.1f} s can be read.")
         self.origin = heard[0] if begin - heard[0] > HOLD else begin
         self.duration_ms = float((heard[1] if heard[1] - end > HOLD else end) - self.origin)
+        self.picture_ms = float(end - self.origin)  # when the last picture is over
         if self.origin < begin:
             self.warnings.append(f"The sound starts {(begin - self.origin) / 1000:.2f} s before the picture. The first frame is told as if it stood there from the start.")
             self.times[0] = self.origin

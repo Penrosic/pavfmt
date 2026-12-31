@@ -131,7 +131,7 @@ def measure(job: Job, video: Path, folder: Path) -> dict:
 
     cv2.setNumThreads(1)  # analysers work on several pictures at once, which is faster than several threads on one
     say(f"{video.name}: {job.media.duration_ms / 1000:.1f} s, {len(job.media.times)} frames")
-    mark, saved, done = f"{tool()} {fingerprint(video)} {job.media.track}", folder / ".work", []
+    mark, saved, done = f"{SCHEMA} {tool()} {fingerprint(video)} {job.media.track}", folder / ".work", []
     run(job, ("shots", "speech") if job.media.has_audio else ("shots",), saved, mark, done)
     from . import captions, finish as shots_made, text  # not before the pictures are being read: text loads a lot
 

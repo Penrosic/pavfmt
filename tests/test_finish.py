@@ -18,7 +18,7 @@ def scan(frames, chroma=None, steps=None):
     luma = np.stack(frames).astype(np.uint8)
     n, h, w = luma.shape
     chroma = np.full((n, h // 2, w // 2, 2), 128, np.uint8) if chroma is None else chroma
-    media = SimpleNamespace(width=w * 20, height=h * 20, frame_ms=MS, duration_ms=n * MS)
+    media = SimpleNamespace(width=w * 20, height=h * 20, frame_ms=MS, duration_ms=n * MS, picture_ms=n * MS)
     step = np.zeros((n, 4)) if steps is None else steps
     return SimpleNamespace(luma=luma, chroma=chroma, small=None, ms=np.arange(n) * MS, step=step, media=media)
 
@@ -116,6 +116,12 @@ def test_how_it_ends():
     assert tell(ring, said("We dig."), said("the machines and")) == {"loops": True, "cut_off": "speech"}
     assert tell(ring, said("We dig."), said("the machines.")) == {"loops": True}
     assert tell(ring, said("we dig"), said("the machines and")) == {"loops": True}  # nobody wrote stops
+    assert tell(ring, said("We dig."), said("یہ آخری جملہ ہے۔")) == {"loops": True}
+    late = lambda text: Event("voice", "speech", 1500, 1900, data={"text": text})
+    assert tell(ring, said("We dig."), late("and I will"), Event("voice", "word", 1500, 1700, data={"text": "and", "sung": True})) == {"loops": True}
+    longer = scan(ring[:45])
+    longer.media.duration_ms += 2600
+    assert finish.ending(job(longer), finish.blocks(np.stack(ring[:45]))).data == {"sound_after": 2600}
 
 
 def test_the_brief_says_it_once_for_all_shots_and_names_the_exceptions():

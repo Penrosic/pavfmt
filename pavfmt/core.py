@@ -11,8 +11,6 @@ import numpy as np
 from .media import Media
 from .scan import Scan
 
-TRACKS = ("picture", "text", "voice", "music", "sound")
-
 
 @dataclass
 class Event:

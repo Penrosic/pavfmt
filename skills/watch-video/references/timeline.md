@@ -26,7 +26,7 @@ Boxes are `[x, y, w, h]` in source pixels. Levels are dB. Pan runs from -1 (left
 | picture | `move` | something travels, scales or turns inside the shot: `box_from`, `box_to`, `scale`, `rotate`, `ease`, `curve`, `overshoot`, `peak` (ms of top speed), `what`, `cut_off`: the shot ends before the move does, `colour`: its main colour, when it has one |
 | picture | `appear`, `vanish`, `change` | `box`, `style`, `what`, `colour`. `light`: the whole picture is this many times as bright afterwards, as when a page dims behind a window that opens, or when the sun comes out |
 | picture | `freeze` | nothing at all changes |
-| picture | `ending` | how the video stops, from where its last picture stands still: `still_for` (ms), `loops` (the last frame leads into the first), `cut_off` (speech: the last sentence breaks off) |
+| picture | `ending` | how the video stops, from where its last picture stands still: `still_for` (ms), `sound_after` (ms the sound goes on after the last picture), `loops` (the last frame leads into the first), `cut_off` (speech: the last sentence breaks off) |
 | picture | `speed` | `from`, `to` playback speed |
 | text | `text` | `text`, `box`, `height` (letter height in px), `colour`, `highlight` (colour of the newest or active word, when it has its own), `role`: caption, title, ui, label, mark, scene. `scene` is print that was filmed, such as a sign or a package; level print in front of a still camera can still be called title or label. `enter`, `exit`, `words`: `[{text, start, end}]` when they arrive one by one |
 | voice | `speech` | one sentence: `text`, `speaker`, `wpm`, `tone`, `language`, `sung` |

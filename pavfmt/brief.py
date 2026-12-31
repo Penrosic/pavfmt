@@ -15,6 +15,7 @@ from itertools import accumulate, groupby
 from statistics import median
 
 from . import screens
+from .words import tokens
 
 LIMIT = 28_000  # characters. The tightest reader cuts what a command prints at about 10,000 tokens
 SHORT = 180_000  # ms. Up to here one brief always holds the video
@@ -93,6 +94,11 @@ def shots_of(timeline: dict) -> list[dict]:
     return sorted(shots, key=lambda e: e["start"]) or [whole]
 
 
+def running(timeline: dict, start: float, end: float) -> list[dict]:
+    """The shots of a stretch, also one that began before it."""
+    return [s for s in shots_of(timeline) if s["start"] < end - 1 and s["end"] > start + 1]
+
+
 def way(a: list[float], b: list[float]) -> str:
     return f"{box(a)} → {box(b)}"
 
@@ -134,6 +140,7 @@ def tell(e: dict, link: str = "", where=box, way=way) -> str:
         parts.append("picture frozen, as if playback stopped")
     elif kind == "ending":
         parts += [f"the last picture stands still for {d['still_for'] / 1000:.1f} s"] if d.get("still_for") else []
+        parts += [f"the sound goes on for {d['sound_after'] / 1000:.1f} s after the last picture"] if d.get("sound_after") else []
         parts += ["the last sentence breaks off"] if d.get("cut_off") else []
         parts += ["the last frame leads into the first, so it loops"] if d.get("loops") else []
     elif kind == "speed":
@@ -288,7 +295,7 @@ def colour(code: str) -> str:
     hue, light, strong = colorsys.rgb_to_hls(r, g, b)
     if max(r, g, b) - min(r, g, b) < 0.1:
         return ("black", "dark grey", "grey", "light grey", "white")[sum(light > edge for edge in (0.13, 0.35, 0.65, 0.92))]
-    if hue < 0.11 and 0.1 < light < 0.45 and hue > 0.02 or hue < 0.11 and strong < 0.5 and light < 0.6:
+    if 0.02 < hue < 0.11 and (0.1 < light < 0.35 or strong < 0.6 and light < 0.6):
         name = "brown"
     else:
         names = ("red", "orange", "yellow", "green", "teal", "blue", "purple", "pink", "red")
@@ -320,18 +327,19 @@ class Brief:
         self.timeline, self.detail = timeline, detail
         self.source, self.sync = timeline["source"], timeline.get("sync") or {}
         self.start, self.end = start, end
-        self.shots = [s for s in shots_of(timeline) if start - 1 <= s["start"] < end - 1]
+        self.shots = running(timeline, start, end)
         self.starts = [s["start"] for s in self.shots]
         self.told_shots = self.gathered({f["target"] for f in findings})
         self.edges = [s["start"] for s in self.told_shots]
         self.place = {s["id"]: i for i, s in enumerate(self.told_shots)}
         self.by_id = {e["id"]: e for e in timeline["events"]}
         self.links = {link["sound"]: link for link in timeline.get("links", []) if link["picture"] in self.by_id}
+        self.voices_at_cuts = {r["cut"]: r for r in self.sync.get("voice_at_cuts", [])}
         self.heard = {link["picture"] for link in self.links.values() if link.get("conf", 1) >= 0.25}  # things that make a sound
         self.kinds = defaultdict(list)
-        for e in sorted(timeline["events"], key=lambda e: e["start"]):
-            if e["start"] < end and (e["end"] > start + 1 or e["start"] >= start - 1):
-                self.kinds[e["kind"]].append(e)
+        mine = [e for e in timeline["events"] if e["start"] < end and (e["end"] > start + 1 or e["start"] >= start - 1)]
+        for e in sorted(mine, key=lambda e: e["start"]):
+            self.kinds[e["kind"]].append(e)
         self.findings = {f["target"]: f for f in findings}
         self.read: list[set[str]] = []  # the texts told so far, in bits of three letters
         self.measured = set(self.source.get("measured", STAGES))
@@ -521,7 +529,7 @@ class Brief:
             head += (" · cut, a jump in the same framing" if cut["data"].get("jump_cut") else " · cut") + doubt(cut)
             head += f", the picture is x{cut['data']['punch_in']:.2f} as large after it" if cut["data"].get("punch_in") else ""
             head += self.beat_at(cut["start"])
-            row = next((r for r in self.sync.get("voice_at_cuts", []) if r["cut"] == cut["id"]), {})
+            row = self.voices_at_cuts.get(cut["id"], {})
             if row.get("inside_word"):
                 head += ", mid-word"
             head += self.split_edit(shot, cut["start"], row)
@@ -747,7 +755,7 @@ class Brief:
 
     def once(self, text: str) -> str:
         """A long text, cut to its first words when it has been told before, give or take a misread letter."""
-        plain = re.sub(r"\W+", "", text.lower())
+        plain = "".join(tokens(text))
         bits = {plain[i : i + 3] for i in range(len(plain) - 2)}
         if len(plain) > NAME and any(len(bits & old) > 0.8 * len(bits) for old in self.read):
             return named(text)
@@ -812,6 +820,7 @@ class Brief:
     def turns(self, shot: dict) -> list[str]:
         """When a third or more of what stands on a screen comes or goes at once, and on which side if only on one."""
         texts = [e for e in self.of("text") if "box" in e["data"] and e["data"].get("role") not in ("caption", "scene")]
+        begun, over = [e["start"] for e in texts], sorted(e["end"] for e in texts)
         edges = sorted((ms, e["id"], e) for e in texts for ms in (e["start"], e["end"]) if shot["start"] + 200 < ms < shot["end"] - 200)
         groups: list[list] = []
         for edge in edges:
@@ -823,7 +832,8 @@ class Brief:
         for group in groups:
             first, last = group[0][0], group[-1][0]
             new, gone = ([e for ms, _, e in group if ms == e[side]] for side in ("start", "end"))
-            much, stay = max(len(new), len(gone)), sum(e["start"] < first and e["end"] > last for e in texts)
+            passing = sum(e["end"] <= last for e in new)
+            much, stay = max(len(new), len(gone)), bisect_left(begun, first) - (bisect_right(over, last) - passing)
             if much < 4 or much < (much + stay) / 3:
                 continue
             changed = new if len(new) >= 4 else gone
@@ -990,14 +1000,14 @@ class Brief:
             usual = max(map(len, groups.values()), default=0)
             found += [(len(sort) / len(group), group, name) for name, group in groups.items() if name and len(group) <= 2 and usual >= 5 and usual > len(sort) / 2]
         rare = {"flash": "flash", "freeze": "frozen picture", "speed": "change of playback speed"}
-        found += [(8 / len(group), group, name) for kind, name in rare.items() if 0 < len(group := self.of(kind)) <= 2]
+        found += [(8 / len(group), group, name + ("?" if any(map(doubt, group)) else "")) for kind, name in rare.items() if 0 < len(group := self.of(kind)) <= 2]
         frames = lambda e: f"text of {many(round((e['end'] - e['start']) / frame), 'frame')}, “{named(e['data']['text'])}”"
         found = [(rare, group, " and ".join(map(frames, group)) if name == "short text" else name) for rare, group, name in found]
         best, taken = [], set()
         for _, group, name in sorted(found, key=lambda f: -f[0]):
             if group[0]["start"] not in taken and len(best) < 3:
                 taken.add(group[0]["start"])
-                best.append((group[0]["start"], f"{' and '.join(clock(e['start']) for e in group)} {name}, the only {('one', 'two')[len(group) - 1]}"))
+                best.append((group[0]["start"], f"{' and '.join(clock(e['start']) for e in group)} {name}, the only {('one', 'two')[len(group) - 1]}{' in this part' if self.is_part else ''}"))
         return [line for _, line in sorted(best)]
 
     def patterns(self) -> list[str]:
@@ -1078,7 +1088,9 @@ class Brief:
 
     def unseen(self, said: list[dict]) -> str:
         """In which shots a voice is heard while nobody's face is on screen."""
-        inside = lambda s: sum(max(0, min(e["end"], s["end"]) - max(e["start"], s["start"])) for e in said)
+        starts, ends = [e["start"] for e in said], [e["end"] for e in said]
+        during = lambda s: said[bisect_right(ends, s["start"]) : bisect_left(starts, s["end"])]
+        inside = lambda s: sum(min(e["end"], s["end"]) - max(e["start"], s["start"]) for e in during(s))
         heard = [s for s in self.shots if inside(s) > 300]
         unseen = [s["id"] for s in heard if not s["data"].get("faces")]
         if not self.faces or not unseen:  # that no face was found at all is said elsewhere
@@ -1101,7 +1113,7 @@ class Brief:
 
 def items(timeline: dict, start: float = 0, end: float = float("inf"), prefix: str = "W", part: int | None = None) -> list[dict]:
     """What only a reader with eyes can answer. The same timeline always gives the same list."""
-    source, shots = timeline["source"], [s for s in shots_of(timeline) if start - 1 <= s["start"] < end - 1]
+    source, shots = timeline["source"], running(timeline, start, end)
     end = min(end, source["duration"])
     found = []
     taken = set()
@@ -1111,8 +1123,10 @@ def items(timeline: dict, start: float = 0, end: float = float("inf"), prefix: s
         mine = [s for s in shots if s["id"] not in taken and s["start"] < p["end"] - 1]
         taken |= {s["id"] for s in mine}
         if mine:
-            names = mine[0]["id"] if len(mine) == 1 else f"{mine[0]['id']}-{mine[-1]['id']}"
-            found.append({"start": mine[0]["start"], "end": mine[-1]["end"], "ask": names, "open": p["file"], "shots": [s["id"] for s in mine]})
+            names, ids = mine[0]["id"] if len(mine) == 1 else f"{mine[0]['id']}-{mine[-1]['id']}", [s["id"] for s in mine]
+            if mine[0]["start"] < start - 1 or mine[-1]["end"] > end + 1:  # words about the whole shot do not answer for this part
+                names, ids = f"What happens in this part of {names}?", []
+            found.append({"start": max(start, mine[0]["start"]), "end": min(end, mine[-1]["end"]), "ask": names, "open": p["file"], "shots": ids})
     unsure = []
     for e in timeline["events"]:
         if overview or not start <= e["start"] < end or e.get("conf", 1) >= UNSURE:
@@ -1163,12 +1177,13 @@ def split(timeline: dict) -> list[list[float]]:
     size = min(max(PART, length / 16), length / 2)
     while True:
         count = max(2, round(length / size))
-        talk = [(e["start"], e["end"]) for e in timeline["events"] if e["kind"] == "speech"]
+        talk = sorted((e["start"], e["end"]) for e in timeline["events"] if e["kind"] == "speech")
+        begun, over = [a for a, _ in talk], [0, *accumulate((b for _, b in talk), max)]  # until when somebody talks who has begun
         edges = [0.0]
         for n in range(1, count):
             goal = n * length / count
             near = [s["start"] for s in shots if abs(s["start"] - goal) < length / count / 3 and s["start"] > edges[-1]]
-            edges.append(min(near, key=lambda ms: abs(ms - goal) + 60_000 * any(a < ms < b for a, b in talk), default=goal))
+            edges.append(min(near, key=lambda ms: abs(ms - goal) + 60_000 * (over[bisect_left(begun, ms)] > ms), default=goal))
         parts = [list(p) for p in zip(edges, [*edges[1:], length])]
         if size < 30_000 or all(len(_write(timeline, [], FULL, n, parts, room=4000)) <= LIMIT for n in range(len(parts))):
             return parts
@@ -1238,8 +1253,8 @@ def _index(timeline: dict, findings: list[dict], n: int, part: list[float], room
     lines, shown = [], set()  # rank, time, what sort of thing, what
     for e in b.of("text"):
         d, plain = e["data"], e["data"]["text"].lower()
-        said = {token for w in b.words(e["start"] - 1000, e["end"] + 1000) for token in _tokens(w["data"]["text"])}
-        if plain in shown or d.get("role") == "caption" and said or said.issuperset(_tokens(plain)):
+        said = {token for w in b.words(e["start"] - 1000, e["end"] + 1000) for token in tokens(w["data"]["text"])}
+        if plain in shown or d.get("role") == "caption" and said or said.issuperset(tokens(plain)):
             continue
         shown.add(plain)
         rank = {"title": 0, "label": 0, "scene": 3, "ui": 2}.get(d.get("role"), 1)
@@ -1274,15 +1289,16 @@ def _first(text: str, words: int) -> str:
 def _numbers(d: dict) -> str:
     """What only someone who copies or crops needs."""
     found = [f"at {box(d['box'])}", f"letters {d['height']:.0f} px high"] if "box" in d and "height" in d else []
-    found += [d["colour"]] if "text" in d and d.get("colour") else []
+    found += [d["colour"]] if d.get("colour") else []
     found += [f"frame {d['frame']}"] if "frame" in d else []
     return "".join(f", {x}" for x in found)
 
 
-def around(timeline: dict, start: float, end: float) -> str:
-    """Every event at a moment or in a stretch, and the nearest ones on either side of a moment."""
+def around(timeline: dict, start: float, end: float, heard: bool = False) -> str:
+    """Every event at a moment or in a stretch, and the nearest ones on either side of a moment. Only what can be `heard`, without the beats, if asked."""
     b = Brief(timeline, [], FULL, 0, timeline["source"]["duration"])
-    events = sorted((e for e in timeline["events"] if e["kind"] not in ("shot", "loudness")), key=lambda e: (e["start"], e["end"]))
+    skip = lambda e: e["kind"] in ("shot", "loudness") or heard and (e["track"] in ("picture", "text") or e["kind"] == "beat")
+    events = sorted((e for e in timeline["events"] if not skip(e)), key=lambda e: (e["start"], e["end"]))
     moment = end - start < 1
     slack = 500 / timeline["source"]["fps"] if moment else 0
     shots = b.shots[max(0, bisect_right(b.starts, start + 1) - 1) : max(1, bisect_right(b.starts, max(end - 1, start + 1)))]
@@ -1317,14 +1333,14 @@ def find(timeline: dict, findings: list[dict], phrase: str, near: bool = True) -
     """Every time a phrase is said, shown or noted. It may run over several captions or words.
 
     When it is nowhere, what comes `near` it: names are misheard and people misquote."""
-    want = "".join(_tokens(phrase))
+    want = "".join(tokens(phrase))
     b = Brief(timeline, findings, FULL, 0, timeline["source"]["duration"])
-    rows = {how: [(token, e) for e in b.of(kind) for token in _tokens(e["data"]["text"])] for how, kind in (("said", "word"), ("shown", "text"))}
+    rows = {how: [(token, e) for e in b.of(kind) for token in tokens(e["data"]["text"])] for how, kind in (("said", "word"), ("shown", "text"))}
     hits = [(how, i, j) for how, row in rows.items() for i, j in _places([token for token, _ in row], want)]
     noted = [f for f in findings if phrase.lower() in f["text"].lower()]
     like = not hits and not noted
     if like and near:
-        close = [(ratio, how, i, j) for how, row in rows.items() for ratio, i, j in _alike([token for token, _ in row], want, len(_tokens(phrase)))]
+        close = [(ratio, how, i, j) for how, row in rows.items() for ratio, i, j in _alike([token for token, _ in row], want, len(tokens(phrase)))]
         hits = [hit for _, *hit in sorted(close, reverse=True)[:5]]
     lines = [(f["start"], f"{span(f)} a reader saw: {f['text']}") for f in noted]
     for how, i, j in hits:
@@ -1338,10 +1354,6 @@ def find(timeline: dict, findings: list[dict], phrase: str, near: bool = True) -
         lines.append((first["start"], f"{clock(first['start'])}-{clock(last['end'])} {how}{who} in {shot}: “{around}”"))
     head = [f"“{phrase}” is not said or shown as measured. Near it:"] if like and lines else []
     return "\n".join(head + [line for _, line in sorted(lines)])
-
-
-def _tokens(text: str) -> list[str]:
-    return re.findall(r"\w+", text.lower())
 
 
 def _places(tokens: list[str], want: str) -> list[tuple[int, int]]:

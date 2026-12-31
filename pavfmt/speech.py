@@ -294,4 +294,4 @@ def sentences(words: list[Word]) -> Iterator[list[Word]]:
 
 
 def ends(text: str) -> bool:
-    return text.rstrip("\"'”’)»").endswith((".", "?", "!", "…", "。", "？", "！", "।", "؟")) and text.lower() not in SHORT_FORMS
+    return text.rstrip("\"'”’)»").endswith((".", "?", "!", "…", "。", "？", "！", "।", "؟", "۔", "։", "።", "။")) and text.lower() not in SHORT_FORMS

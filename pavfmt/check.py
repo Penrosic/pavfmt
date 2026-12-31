@@ -2,13 +2,13 @@
 
 from __future__ import annotations
 
-import re
 from itertools import groupby
 
 import numpy as np
 
 from .brief import SHORT, UNSURE, clock, many, shots_of, span
 from .pack import Pack
+from .words import tokens
 
 MOST = 12  # lines
 HOP = 10  # ms, one step of the sound's level
@@ -84,7 +84,7 @@ class Check:
             sides = [side for side, off in (("left", x < 0.004 * w), ("right", x + wide > 0.996 * w), ("top", y < 0.002 * h), ("bottom", y + high > 0.998 * h)) if off]
             if sides and d.get("enter") != "slide":
                 self.tell(e["start"], f"Text “{d['text']}” ({span(e)}) touches the {' and '.join(sides)} edge: is part of it cut off?")
-            words = len(re.findall(r"\w+", d["text"]))
+            words = len(tokens(d["text"]))
             if d["role"] == "title" and 2 < words < 13 and long < words / READ / 2:
                 self.tell(e["start"], f"Text “{d['text']}” stays {long:.2f} s: too short to read, {many(words, 'word')} need about {max(0.5, words / READ):.1f} s.")
         gap = ((self.timeline.get("sync") or {}).get("captions") or {}).get("median_offset", 0)

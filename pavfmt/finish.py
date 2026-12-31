@@ -7,6 +7,7 @@ import numpy as np
 
 from .core import Event, Job
 from .scan import BLOCK, Scan, block_likeness, chain, tiles, warp
+from .speech import ends
 
 SQUARE = 6  # thumb pixels
 SAME = 5  # grey levels a square may change by while the picture counts as still
@@ -15,7 +16,6 @@ BAR = 0.03  # of the frame's height or width
 PLAIN = 3  # how far from grey a pixel of a black and white video may be, of 128
 SLOW = 500  # ms
 CLEAR = 12  # of 100, a change of light nobody misses
-STOPS = tuple(".!?…。！？।؟\"”’»)")
 LEAST = 1000  # ms a shot must last before a still picture can be told from people who hardly move
 
 
@@ -196,19 +196,22 @@ def light(scan: Scan, a: int, b: int) -> list[Event]:
 
 def ending(job: Job, level: np.ndarray) -> Event:
     """How the video stops: how long the last picture stands, whether it leads into the first, what is cut off."""
-    end, data = job.media.duration_ms, {}
+    end, over, data = job.media.duration_ms, job.media.picture_ms, {}
     back = level[::-1]
     apart = (np.maximum.accumulate(back) - np.minimum.accumulate(back)).max(1)
     held = int((apart < SAME).sum())
     start = float(job.scan.ms[len(level) - held])
     if any(e.end > start for e in job.of("camera", "move")):
         start = max(e.end for e in job.of("camera", "move"))
-    if end - start >= HELD:
-        data["still_for"] = round(end - start)
+    if over - start >= HELD:
+        data["still_for"] = round(over - start)
+    if end > over:
+        data["sound_after"] = round(end - over)
     if loops(level, job.scan.luma):
         data["loops"] = True
-    said = job.of("speech")
-    whole = [e.data["text"].rstrip().endswith(STOPS) for e in said]
+    sung = [w.start for w in job.of("word") if w.data.get("sung")]
+    said = [e for e in job.of("speech") if not any(e.start - 1 <= ms < e.end for ms in sung)]  # a song has no stops
+    whole = [ends(e.data["text"]) for e in said]
     if said and end - said[-1].end < 700 and any(whole) and not whole[-1]:  # some recognisers never write a stop
         data["cut_off"] = "speech"
     return Event("picture", "ending", start, end, 0.9, job.media.frame_ms, "finish", data)

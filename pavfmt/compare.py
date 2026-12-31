@@ -6,7 +6,6 @@ moves everything after it, and that is one fault, not twenty. The rest is then c
 
 from __future__ import annotations
 
-import re
 from bisect import bisect_right
 from collections import defaultdict
 from dataclasses import dataclass, replace
@@ -23,6 +22,7 @@ from .brief import CLEAR, STAGES, UNSURE, Brief, _covers, box, clock, colour, ea
 from .links import POINT
 from .pack import Pack
 from .scan import BLOCK, block_likeness, likeness
+from .words import tokens
 
 MOST = 12  # faults told in full. More are only counted: fixing the first ones changes the rest
 STILL = 400  # pixels, the long side of the stills that are compared
@@ -114,7 +114,7 @@ class Fault:
 
 
 def plain(text: str) -> str:
-    return " ".join(re.findall(r"\w+", text.lower()))
+    return " ".join(tokens(text))
 
 
 def seconds(ms: float) -> str:

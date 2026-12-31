@@ -19,6 +19,8 @@ def tint(events: list[Event], scan: Scan, size: tuple[int, int]) -> None:
     """Give each thing that is mostly of one colour that colour."""
     known: dict[tuple, str] = {}  # a thing that shrank away has left the place where it is told to vanish
     for e in events:
+        if e.kind in ("cut", "transition"):
+            known.clear()  # another picture: nothing stands where it stood
         if e.kind not in KINDS:
             continue
         d = e.data
