@@ -68,7 +68,7 @@ def recogniser(source: tuple[str, str], kind: str, files: list[str], main: bool 
     """A recogniser from pinned files. The main one keeps its prepared graphs on disk, which halves its loading time."""
     names = ["config.json", "vocab.txt", *files]
     folder = [models.fetch(source[0], f, source[1]) for f in names][0].parent
-    encoder, decoder = models.options(4), models.options(1 if main else 4)  # the main decoder's steps are too small to share out
+    encoder, decoder = models.options(4), models.options(1)  # a decoder's steps, one word piece each, are too small to share out
     if main and (ready := prepared(folder, names, source[1])):
         folder = ready
         encoder.graph_optimization_level = decoder.graph_optimization_level = ort.GraphOptimizationLevel.ORT_DISABLE_ALL
