@@ -16,6 +16,11 @@ def job(x, words=()):
     return SimpleNamespace(audio=both(x), of=lambda *kinds: spoken if "word" in kinds else [])
 
 
+def effects(x, words=()):
+    asked = job(x, words)
+    return sound.find_effects(asked, both(x), sound.without_voice(both(x), asked.of("word")))
+
+
 def whoosh(rng, seconds=0.5):
     p = np.linspace(0, 1, int(seconds * RATE))
     noise = hearing.filtered(rng.standard_normal(len(p)), hearing.butterworth(600, 6000, 2))
@@ -37,7 +42,7 @@ def test_silence_and_fades():
     level = sound.levels(both(x))
     ((a, b),) = [s for s in sound.silences(level) if s[1] - s[0] > 500]
     assert abs(a - 9000) < 30 and b == 10000
-    found = {kind: (a, b) for kind, a, b in sound.fades(level)}
+    found = {kind: (a, b) for kind, a, b in sound.fades(level, job(x), None)}
     assert abs(found["fade_in"][1] - 2000) < 500 and abs(found["fade_out"][0] - 7000) < 500
 
 
@@ -47,7 +52,7 @@ def test_the_same_whoosh_used_often_is_heard_every_time():
     one, starts = 0.4 * whoosh(rng), [1.0, 3.3, 5.1, 7.7, 9.6, 12.4]
     for at in starts:
         x[int(at * RATE) : int(at * RATE) + len(one)] += one
-    found = sound.find_effects(job(x), both(x))
+    found = effects(x)
     assert [f["shape"] for f in found] == ["whoosh"] * 6
     assert max(abs(f["peak"] - 1000 * at - 250) for f, at in zip(found, starts)) < 40
 
@@ -57,29 +62,57 @@ def test_a_click_is_timed_to_the_millisecond():
     x = 0.001 * rng.standard_normal(6 * RATE)
     n = np.arange(int(0.02 * RATE))
     x[3 * RATE : 3 * RATE + len(n)] += 0.5 * rng.standard_normal(len(n)) * np.exp(-n / 200)
-    (one,) = sound.find_effects(job(x), both(x))
+    (one,) = effects(x)
     assert one["shape"] == "click" and abs(one["start"] - 3000) <= 3
 
 
-def music_with_voice(quiet_from, quiet_to, talk):
-    t = np.arange(16 * RATE) / RATE
-    bass = 0.3 * np.sin(2 * np.pi * 55 * t) * np.exp(-(t % 0.5) * 3)
-    bass[int(quiet_from * RATE) : int(quiet_to * RATE)] *= 10 ** (-12 / 20)
+def song(seconds=16):
+    """One pluck on every beat, 120 a minute."""
+    t = np.arange(seconds * RATE) / RATE
+    hit = np.exp(-(t % 0.5) * 6)
+    return 0.2 * hit * sum(np.sin(2 * np.pi * f * t) / k for k, f in enumerate((55, 220, 660, 1980, 5940), 1))
+
+
+def playing(seconds=16, talk=(0, 0)):
     events = {
         "word": [SimpleNamespace(start=a, end=a + 400) for a in range(talk[0], talk[1], 450)],
-        "beat": [SimpleNamespace(start=500 * i) for i in range(32)],
-        "music": [SimpleNamespace(start=0, end=16000)],
+        "beat": [SimpleNamespace(start=500 * i) for i in range(2 * seconds)],
+        "music": [SimpleNamespace(start=0, end=1000 * seconds, data={"beats_per_bar": 4})],
     }
-    return sound.ducks(SimpleNamespace(of=lambda kind: events[kind]), bass)
+    return SimpleNamespace(of=lambda kind: events[kind])
 
 
-def test_a_duck_follows_the_voice():
-    ((start, end, depth),) = music_with_voice(5, 9, (5100, 8800))
-    assert abs(start - 5000) < 300 and abs(end - 9000) < 300 and abs(depth - 12) < 2
+def turned_down(x, start, end, by=12):
+    x[int(start * RATE) : int(end * RATE)] *= 10 ** (-by / 20)
+    return x
+
+
+def test_a_duck_is_timed_and_measured_through_an_effect():
+    x = turned_down(song(), 5, 9)
+    x[int(5.3 * RATE) : int(5.8 * RATE)] += 0.2 * whoosh(np.random.default_rng(1))
+    ((start, end, depth),) = sound.ducks(playing(talk=(5100, 8800)), hearing.mel(x)[0])
+    assert abs(start - 5000) < 100 and abs(end - 9000) < 100 and abs(depth - 12) < 1
 
 
 def test_a_quiet_opening_under_a_long_voice_is_no_duck():
-    assert music_with_voice(0, 12, (100, 11800)) == []
+    assert sound.ducks(playing(talk=(100, 11800)), hearing.mel(turned_down(song(), 0, 12))[0]) == []
+
+
+def test_music_that_is_hardly_ever_free_of_talk_has_no_ducks():
+    events = playing(12)
+    said = [SimpleNamespace(start=t, end=t + 250) for t in (*range(0, 4000, 300), *range(5700, 12000, 300))]
+    beats = [SimpleNamespace(start=t) for t in np.arange(0, 12000, 60000 / 90)]
+    job = SimpleNamespace(of=lambda kind: {"word": said, "beat": beats}.get(kind) or events.of(kind))
+    assert sound.ducks(job, hearing.mel(song(12))[0]) == []
+
+
+def test_a_song_that_fades_under_an_effect_is_heard_from_where_it_starts():
+    x = song()
+    x[13 * RATE :] *= np.linspace(1, 0, 3 * RATE)
+    ring = np.arange(RATE) / RATE
+    x[int(12.7 * RATE) : int(13.7 * RATE)] += 0.3 * np.sin(2 * np.pi * 900 * ring) * np.exp(-3 * ring)
+    ((kind, start, end),) = sound.fades(sound.levels(both(x)), playing(), hearing.mel(x)[0])
+    assert kind == "fade_out" and abs(start - 13000) < 300 and abs(end - 16000) < 300
 
 
 class Echo:
@@ -118,14 +151,14 @@ def test_a_chime_under_a_voice_is_found(monkeypatch):
     monkeypatch.setattr(sound.hearing, "voice_alone", lambda *_: (0.9 * voice).astype(np.float32))
     words = [(400 * i, 400 * i + 200) for i in range(20)]
     x = voice + chime + 0.0005 * rng.standard_normal(len(t))
-    sure = [f for f in sound.find_effects(job(x, words), both(x)) if f["sure"] >= sound.SURE]
+    sure = [f for f in effects(x, words) if f["sure"] >= sound.SURE]
     assert [f["shape"] for f in sure] == ["tone"] and abs(sure[0]["start"] - 4000) < 10
 
 
 def test_a_track_that_starts_and_stops_hard_has_no_effects():
     tone = np.zeros(5 * RATE)
     tone[: 4 * RATE] = 0.2 * np.sin(2 * np.pi * 440 * np.arange(4 * RATE) / RATE)
-    assert sound.find_effects(job(tone), both(tone)) == []
+    assert effects(tone) == []
 
 
 def test_a_steady_tone_is_told_from_noise():
