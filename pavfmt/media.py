@@ -34,13 +34,14 @@ class Media:
             stream = box.streams.video[0]
             self.stretch = float(stream.sample_aspect_ratio or 1)
             self.origin = 0.0
-            self.times, self.keys = self._frame_times(box, stream)
+            self.times, self.keys, ends = self._frame_times(box, stream)
             self.has_audio = bool(box.streams.audio)
-            if len(box.streams.audio) > 1:
-                self.warnings.append(f"The file has {len(box.streams.audio)} sound tracks. Only the first was measured.")
             stated = float(stream.average_rate or 0)
-            sound = box.streams.audio[0] if self.has_audio else None
-            heard_until = float(((sound.start_time or 0) + sound.duration) * sound.time_base) * 1000 if sound and sound.duration else 0
+            self.audio_tracks = [
+                {"number": n, "end": round(max(0.0, float(ends.get(t.index, 0) - self.times[0])), 3),
+                 "channels": t.codec_context.channels, "rate": t.codec_context.sample_rate}
+                for n, t in enumerate(box.streams.audio, 1)
+            ]
             promised = float(stream.duration * stream.time_base) * 1000 if stream.duration else 0
         self.origin = self.times[0]
         self.times, self.keys = self.times - self.origin, self.keys - self.origin
@@ -54,8 +55,9 @@ class Media:
         self.duration_ms = float(self.times[-1] + self.frame_ms)
         if promised > 1.05 * self.duration_ms + 200:
             self.warnings.append(f"The file breaks off: it should last {promised / 1000:.1f} s, only {self.duration_ms / 1000:.1f} s can be read.")
-        elif (rest := heard_until - self.origin - self.duration_ms) > 500:
-            self.warnings.append(f"The sound goes on for {rest / 1000:.1f} s after the last picture. That part was not measured.")
+        self.length = max([self.duration_ms, *(t["end"] for t in self.audio_tracks)])
+        if (rest := self.length - self.duration_ms) >= 50:
+            self.warnings.append(f"The sound goes on for {rest / 1000:.1f} s after the last picture.")
         first = next(self.frames())
         self.height, self.width = first.image.shape[:2]
         if (~steady).mean() > 0.02:
@@ -64,13 +66,31 @@ class Media:
             )
 
     @staticmethod
-    def _frame_times(box, stream) -> tuple[np.ndarray, np.ndarray]:
-        """Presentation times in ms of every frame and of the key frames, read from packets without decoding."""
+    def _frame_times(box, stream) -> tuple[np.ndarray, np.ndarray, dict]:
+        """Use the packets we actually have, including in files with no stream duration or a broken end."""
         scale = float(stream.time_base) * 1000
-        times = sorted((p.pts * scale, p.is_keyframe) for p in box.demux(stream) if p.pts is not None and not p.is_discard)
+        times, ends = [], {}
+        last = {}
+        for packet in box.demux(stream, *box.streams.audio):
+            if packet.pts is None or packet.is_discard:
+                continue
+            if packet.stream.index == stream.index:
+                times.append((packet.pts * scale, packet.is_keyframe))
+            else:
+                stop = float((packet.pts + (packet.duration or 0)) * packet.time_base) * 1000
+                index = packet.stream.index
+                if stop >= ends.get(index, stop):
+                    ends[index], last[index] = stop, float((packet.duration or 0) * packet.time_base) * 1000
+        for audio in box.streams.audio:
+            i = audio.index
+            if i in ends and audio.duration:
+                stated = float(((audio.start_time or 0) + audio.duration) * audio.time_base) * 1000
+                if 0 < ends[i] - stated < last[i]:  # the final codec block includes padding
+                    ends[i] = stated
         if not times:
             raise ValueError("no timed picture frames")
-        return np.array([t for t, _ in times]), np.array([t for t, key in times if key])
+        times.sort()
+        return np.array([t for t, _ in times]), np.array([t for t, key in times if key]), ends
 
     def frames(
         self,
@@ -129,33 +149,56 @@ class Media:
                 image = av.VideoFrame.from_ndarray(image, "rgb24").reformat(format=fmt).to_ndarray()
         return np.ascontiguousarray(np.rot90(image, frame.rotation // 90)) if frame.rotation else image
 
-    def audio(self, rate: int, channels: int, start: float = 0, end: float | None = None) -> np.ndarray:
-        """Sound in [start, end) ms as float32 (n, channels). Sample 0 is heard at `start` on the picture's clock."""
-        end = self.duration_ms if end is None else min(end, self.duration_ms)
-        total = round((end - start) * rate / 1000)
-        out = np.zeros((total, channels), np.float32)
+    def audio(self, rate: int, channels: int, start: float = 0, end: float | None = None, track: int = 1) -> np.ndarray:
+        """Original stereo or protected mono on the picture clock. Keep gaps where packets are missing."""
+        if channels == 1:
+            return self.aligned(self.audio(rate, 2, start, end, track), rate, track).mean(1, keepdims=True)
+        limit = max(self.duration_ms, self.audio_tracks[track - 1]["end"]) if self.has_audio else self.duration_ms
+        total = max(0, round(((limit if end is None else min(end, limit)) - start) * rate / 1000))
+        out = np.zeros((total, 2), np.float32)
         if not self.has_audio:
             return out
         with av.open(str(self.path)) as box:
-            stream = box.streams.audio[0]
+            stream = box.streams.audio[track - 1]
             if start > 1000:
                 box.seek(int((start + self.origin - 500) / 1000 / stream.time_base), stream=stream, backward=True)
-            resampler = av.AudioResampler(format="flt", layout="stereo" if channels == 2 else "mono", rate=rate)
+            resampler = av.AudioResampler(format="flt", layout="stereo", rate=rate)
             at = None
             for frame in chain(self._decoded(box, stream), [None]):
-                if at is None:
-                    if frame is None:
-                        break
-                    at = round((float(frame.pts * frame.time_base) * 1000 - self.origin - start) * rate / 1000)
-                if at >= total:
-                    break
                 for part in resampler.resample(frame):
-                    block = part.to_ndarray().reshape(-1, channels)
+                    if part.pts is not None:
+                        stamp = round((float(part.pts * part.time_base) * 1000 - self.origin - start) * rate / 1000)
+                        if at is None or abs(stamp - at) > max(2, round(rate * float(stream.time_base))):
+                            at = stamp
+                    if at is None:
+                        at = 0
+                        self.warnings.append(f"Sound track {track} has no timestamps. Its start was assumed.")
+                    block = part.to_ndarray().reshape(-1, 2)
                     low, high = max(at, 0), min(at + len(block), total)
                     if high > low:
                         out[low:high] = block[low - at : high - at]
                     at += len(block)
+                if at is not None and at >= total:
+                    break
+            if at is None:
+                raise ValueError(f"No samples could be decoded on sound track {track}")
         return out
+
+    def aligned(self, stereo: np.ndarray, rate: int, track: int) -> np.ndarray:
+        """Reverse polarity only in blocks where the sum loses most of the channels' power."""
+        step = rate // 50
+        for start in range(0, len(stereo), step * 1000):
+            block = stereo[start : start + step * 1000]
+            edges = np.arange(0, len(block), step)
+            power = np.add.reduceat(block[:, 0] ** 2 + block[:, 1] ** 2, edges)
+            mixed = np.add.reduceat(np.square(block[:, 0] + block[:, 1]), edges)
+            lost = mixed < 0.4 * power
+            if lost.any():
+                block[np.repeat(lost, step)[:len(block)], 1] *= -1
+                note = f"Sound track {track}: the channels cancel. Reversed one side there for analysis. WAV keeps both originals."
+                if note not in self.warnings:
+                    self.warnings.append(note)
+        return stereo
 
 
 def _to_sdr(image: np.ndarray, curve: int) -> np.ndarray:

@@ -138,13 +138,15 @@ def save(image: Image.Image, path: Path, kind: str = "", sharp: bool = False) ->
 class Track:
     """The soundtrack and the events in it, ready to be drawn under pictures."""
 
-    def __init__(self, timeline: dict, samples: np.ndarray, rate: int, begin: float = 0):
+    def __init__(self, timeline: dict, samples: np.ndarray, rate: int, begin: float = 0, number: int = 1):
         self.samples, self.rate, self.begin = samples, rate, begin  # `begin`: ms at which the first sample is heard
         n = len(samples) // (rate // 100)
-        blocks = samples[: n * (rate // 100)].reshape(n, -1)
+        blocks = samples[: n * (rate // 100)].reshape(n, rate // 100)
         level = 20 * np.log10(np.sqrt((blocks**2).mean(1)) + 1e-6) if n else np.zeros(1)
         self.level = np.clip((level - max(level.max(), -50)) / 48 + 1, 0, 1)
-        events = timeline["events"]
+        events = [e for e in timeline["events"] if e.get("audio", number) == number]
+        self.number = number
+        self.picture_end = timeline["source"].get("picture_duration", float("inf"))
         self.words = [(e["start"], e["end"], e["data"]["text"]) for e in events if e["kind"] == "word"]
         self.talk = [(e["start"], e["end"]) for e in events if e["kind"] == "speech"]
         self.beats = [(e["start"], bool(e["data"].get("down"))) for e in events if e["kind"] == "beat"]
@@ -254,6 +256,10 @@ def sound_picture(track: Track, start: float, end: float, frames: dict[float, np
         for ms, image in frames.items():
             if a <= ms < b - 1:
                 page.paste(Image.fromarray(shrink(image, WIDE, STRIP - 2)), (round((ms - a) * scale), y + RULER))
+        if b > track.picture_end:
+            write(draw, (max(3, (track.picture_end - a) * scale), y + RULER + 6), "Sound only", 16)
+        if track.number > 1:
+            write(draw, (3, y + RULER + STRIP - 24), f"Track {track.number}", 16)
         step = next(s for s in (100, 200, 500, 1000, 2000, 5000) if s * scale >= 78)
         for ms in np.arange(ceil(a / step) * step, min(b, end) + 1, step):
             c = (ms - a) * scale
@@ -427,6 +433,9 @@ def draw(timeline: dict, job: Job, folder: Path, samples: np.ndarray, rate: int)
     pages, stills = [], {}
     per = cols * rows
     for start, end, part in [(0.0, length, None)] + [(a, b, n) for n, (a, b) in enumerate(parts)]:
+        end = min(end, length)
+        if start >= end:
+            continue
         most = 6 if short or parts else 8
         if part is not None or not parts:  # outside an overview every shot is shown
             most = max(most, ceil(int(((starts >= start - 1) & (starts < end - 1)).sum()) / per))
@@ -440,8 +449,10 @@ def draw(timeline: dict, job: Job, folder: Path, samples: np.ndarray, rate: int)
     if short:
         distinct = np.flatnonzero(~job.scan.repeat).tolist()
         pages += [("film", f"film/{n + 1:02d}.webp", stop, None, page) for n, (page, stop) in enumerate(split_pages(distinct, fcols * frows, media, length))]
-    edges = np.linspace(0, length, ceil(length / 33_000) + 1).tolist() if short and heard else []
-    strips = {frame_at(media, ms): ms for a, b in pairwise(edges) for ms in strip_times(ratio, a, b)}
+    stop = media.length
+    begin = 0 if stop <= SHORT else length
+    edges = np.linspace(begin, stop, ceil((stop - begin) / 33_000) + 1).tolist() if heard and stop > begin else []
+    strips = {frame_at(media, ms): ms for a, b in pairwise(edges) for ms in strip_times(ratio, a, b) if ms < length}
 
     needed: dict[int, list[int]] = defaultdict(list)
     for n, page in enumerate(pages):
@@ -486,8 +497,22 @@ def draw(timeline: dict, job: Job, folder: Path, samples: np.ndarray, rate: int)
                 pages[n] = (*pages[n][:4], sorted(got))
                 finish(n)
         large.result()
-        for n, (a, b) in enumerate(pairwise(edges)):
-            store("sound", f"sound/{n + 1:02d}.webp", a, b, lambda a=a, b=b: sound_picture(track, a, b, strip))
+        for info in media.audio_tracks:
+            number = info["number"]
+            if not edges or "same_as" in info or "error" in info:
+                continue
+            own = track
+            if number > 1:
+                extra = job.extra.get(number)
+                if extra is None:
+                    extra = media.audio(16000, 1, begin, stop, number)[:, 0]
+                own = Track(timeline, extra, 48000 if number in job.extra else 16000, begin, number)
+            prefix = "" if number == 1 else f"track{number}_"
+            for n, (a, b) in enumerate(pairwise(edges)):
+                b = min(b, max(length, info["end"]))
+                if b > a:
+                    store("sound", f"sound/{prefix}{n + 1:02d}.webp", a, b, lambda a=a, b=b, t=own: sound_picture(t, a, b, strip))
+                    index[-1]["audio"] = number
         for picture in work:
             picture.result()
     order = {"sheets": 0, "film": 1, "sound": 2, "stills": 3}

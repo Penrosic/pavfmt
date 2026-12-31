@@ -47,7 +47,7 @@ def look(pack: Pack, given: str, box: list[int] | None = None, every: bool = Fal
     media = pack.media
     tail = "_" + "-".join(map(str, box)) if box else ""
     if diff or "-" not in given:
-        points = [inside(pack, *when(t))[0] for t in given.split(",")]
+        points = [inside(pack, *when(t), picture=True)[0] for t in given.split(",")]
         picks = {frame_at(media, ms): ms for ms in points}
         frames = {f.index: f for f in media.frames(max(0, min(points) - 1000), max(points) + 1000, pick=set(picks))}
         if diff:
@@ -66,7 +66,7 @@ def look(pack: Pack, given: str, box: list[int] | None = None, every: bool = Fal
             moved = "" if abs(f.ms - asked) < 6 else f" (asked {clock(asked)})"
             lines.append(f"{pack.folder / name} · {cost:,} tokens · frame {f.index} at {clock(f.ms)}{moved}")
         return "\n".join(lines)
-    return stretch(pack, [inside(pack, *when(g)) for g in given.split()], box, every, fps, tail)
+    return stretch(pack, [inside(pack, *when(g), picture=True) for g in given.split()], box, every, fps, tail)
 
 
 def stretch(pack: Pack, spans: list[tuple[float, float]], box, every: bool, fps: float | None, tail: str) -> str:
@@ -157,23 +157,31 @@ def change(a, b, box) -> Image.Image:
     return page
 
 
-def listen(pack: Pack, given: str) -> str:
+def listen(pack: Pack, given: str, number: int = 1) -> str:
     start, end = inside(pack, *when(given))
     media = pack.media
     if not media.has_audio:
         raise SystemExit("The video has no sound track.")
+    if not 1 <= number <= len(media.audio_tracks):
+        raise SystemExit(f"Choose a sound track from 1 to {len(media.audio_tracks)}.")
+    info = pack.timeline["source"].get("audio_tracks", media.audio_tracks)[number - 1]
+    end = min(end, max(media.duration_ms, info["end"]))
     if end - start < 200:
         raise SystemExit("Give a range of at least 0.2 s, such as 6-9.")
     if end - start > 60_000:
         raise SystemExit("At most 60 s at a time.")
     before = min(start, 200)  # the spectrogram's first window reaches back
-    stereo = media.audio(48000, 2, start - before, end + 200)
+    stereo = media.audio(48000, 2, start - before, end + 200, number)
     ratio = media.width / media.height
-    wanted = {frame_at(media, ms): ms for ms in strip_times(ratio, start, end)}
+    wanted = {frame_at(media, ms): ms for ms in strip_times(ratio, start, end) if ms < media.duration_ms}
     small = max(64, round(3 * TILE * ratio))
     frames = {wanted[f.index]: f.image for f in media.frames(max(0, start - 1000), end + 1000, width=small, pick=set(wanted))}
-    track = Track(pack.timeline, stereo.mean(1), 48000, start - before)
+    owner = info.get("same_as", number)
+    mono = media.aligned(stereo.copy(), 48000, number).mean(1)
+    track = Track(pack.timeline, mono, 48000, start - before, owner)
     name = f"look/sound_{clock(start)}-{clock(end)}"
+    if number != 1:
+        name += f"_track{number}"
     cost = save(sound_picture(track, start, end, frames), pack.folder / f"{name}.webp")
     clip = np.clip(stereo[round(before * 48) : round((before + end - start) * 48)] * 32767, -32768, 32767).astype("<i2")
     with wave.open(str(pack.folder / f"{name}.wav"), "wb") as f:
@@ -181,5 +189,7 @@ def listen(pack: Pack, given: str) -> str:
         f.setsampwidth(2)
         f.setframerate(48000)
         f.writeframes(clip.tobytes())
-    heard = [line for line in at(pack, given).splitlines() if " picture: " not in line and " text: " not in line and "beat" not in line]
+    selected = [e for e in pack.timeline["events"] if e.get("audio", owner) == owner]
+    view = Pack(pack.folder, pack.timeline | {"events": selected})
+    heard = [line for line in at(view, given).splitlines() if " picture: " not in line and " text: " not in line and "beat" not in line]
     return f"{pack.folder / name}.webp · {cost:,} tokens\n{pack.folder / name}.wav · for a reader that can hear\n" + "\n".join(heard[:80])

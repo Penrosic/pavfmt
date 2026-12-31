@@ -445,7 +445,7 @@ def ambience(job: Job, level: np.ndarray, found: list[dict]) -> list[tuple[float
 def run(job: Job) -> None:
     sound = job.audio
     level = levels(sound)
-    length = job.media.duration_ms
+    length = len(sound) / 48
 
     def add(kind: str, start: float, end: float, conf: float, err: float, by: str, **data) -> None:
         job.events.append(Event("sound", kind, float(start), min(float(end), length), conf, err, by, data))

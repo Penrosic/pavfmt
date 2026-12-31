@@ -79,7 +79,8 @@ def labels(found: list) -> str:
 
 def shots_of(timeline: dict) -> list[dict]:
     shots = [e for e in timeline["events"] if e["kind"] == "shot"]
-    whole = {"id": "S01", "kind": "shot", "start": 0, "end": timeline["source"]["duration"], "data": {"n": 1}}
+    source = timeline["source"]
+    whole = {"id": "S01", "kind": "shot", "start": 0, "end": source.get("picture_duration", source["duration"]), "data": {"n": 1}}
     return sorted(shots, key=lambda e: e["start"]) or [whole]
 
 
@@ -260,7 +261,7 @@ class Brief:
         self.heard = {link["picture"] for link in self.links.values() if link.get("conf", 1) >= 0.25}  # things that make a sound
         self.kinds = defaultdict(list)
         for e in sorted(timeline["events"], key=lambda e: e["start"]):
-            if e["start"] < end and e["end"] >= start:
+            if e.get("audio", 1) == 1 and e["start"] < end and e["end"] >= start:
                 self.kinds[e["kind"]].append(e)
         self.findings = {f["target"]: f for f in findings}
         self.measured = set(self.source.get("measured", STAGES))
@@ -272,7 +273,7 @@ class Brief:
         wide = {e["id"] for e in self.wide}
         for kind, events in self.kinds.items():
             for e in events:
-                if e["id"] in wide or not self.shots:
+                if e["id"] in wide or not self.shots or e["start"] >= self.source.get("picture_duration", end):
                     continue
                 i = max(0, bisect_right(self.starts, e["start"] + 1) - 1)
                 self.begins[i][kind].append(e)
@@ -309,6 +310,10 @@ class Brief:
         shape = "portrait" if s["height"] > s["width"] else "landscape" if s["width"] > s["height"] else "square"
         length = f"{s['duration'] / 1000:.2f} s"
         lines = [f"{length} · {s['width']}x{s['height']} {shape} · {s['fps']:g} fps · {many(s['frames'], 'frame')}"]
+        tracks = s.get("audio_tracks", [])
+        if len(tracks) > 1:
+            lines.append(f"{len(tracks)} sound tracks. Counts and shot lines use track 1.")
+            lines.extend(f"Track {t['number']} is the same as track {t['same_as']}." for t in tracks if "same_as" in t)
         counts = []
         if "shots" in has:
             cuts, joins = len(self.of("cut")), len(self.of("transition"))
@@ -675,6 +680,29 @@ class Brief:
     def sound(self, shot: dict) -> list[str]:
         return self.squeeze(self.within(shot, "music", "section", "effect", "ambience", "duck", "silence", "fade_in", "fade_out"))
 
+    def sound_tracks(self) -> list[str]:
+        """Other tracks and events beyond the picture have no place in a shot line."""
+        out = []
+        until = self.source.get("picture_duration", self.end)
+        for t in self.source.get("audio_tracks", []):
+            n = t["number"]
+            if "same_as" in t or "error" in t:
+                continue
+            a, b = max(self.start, until if n == 1 else 0), min(self.end, max(t["end"], until))
+            if a >= b:
+                continue
+            title = "Sound only" if n == 1 else f"Sound track {n}"
+            out.append(f"## {title} · {clock(a)}-{clock(b)}")
+            for e in self.timeline["events"]:
+                if e.get("audio") != n or e["start"] >= b or e["end"] < a or e["kind"] in ("beat", "word", "breath"):
+                    continue
+                if e["kind"] == "loudness":
+                    if n > 1 and "peak" in e["data"]:
+                        out.append(f"Peak {e['data']['peak']} dBTP")
+                else:
+                    out.append(f"{span(e)} {self.told(e)}")
+        return out
+
     def saw(self, shot: dict) -> list[str]:
         lines = [f"  saw: {self.findings[shot['id']]['text']}"] if shot["id"] in self.findings else []
         for f in self.findings.values():
@@ -855,6 +883,7 @@ def _write(timeline: dict, findings: list[dict], detail: int, part: int | None =
     place = len(out)
     if not overview:
         out.append("## Timeline\n" + "\n".join(b.block(s) for s in b.shots))
+        out.extend(b.sound_tracks())
     out += ["## Patterns\n" + "\n".join(p)] if (p := b.patterns()) else []
     out += [f"## To settle\nOpen the picture, answer in your own words, save with `pavfmt note`.\n{t}"] if (t := b.settle(todo)) else []
     out += ["## Looked for, not found\n" + _absent(timeline["absent"])] if timeline.get("absent") else []
@@ -916,11 +945,19 @@ def around(timeline: dict, start: float, end: float) -> str:
     slack = 500 / timeline["source"]["fps"] if moment else 0
     shots = b.shots[max(0, bisect_right(b.starts, start + 1) - 1) : max(1, bisect_right(b.starts, max(end - 1, start + 1)))]
     lines = [clock(start) + ("" if moment else f"-{clock(end)}") + " · " + ", ".join(f"{s['id']} {span(s)}" for s in shots)]
+    edge = b.source.get("picture_duration", b.source["duration"])
+    if start >= edge:
+        lines[0] = lines[0].split(" · ")[0] + " · Sound only"
+        events = [e for e in events if e["track"] not in ("picture", "text")]
+    elif end > edge:
+        lines[0] += f" · Sound only after {clock(edge)}"
     now = [e for e in events if e["start"] <= end + slack and e["end"] >= start - slack]
     for e in now:
         err = f" ±{e['err']:.0f} ms" if e.get("err") else ""
         told = b.told(e)
         track = "" if told.startswith(e["track"]) else f"{e['track']}: "
+        if "audio" in e and len(b.source.get("audio_tracks", [])) > 1:
+            track = f"track {e['audio']} " + track
         lines.append(f"  {span(e)} {track}{told}{err} [{e['id']}]")
     if not now:
         lines.append("  nothing measured here")
@@ -948,8 +985,9 @@ def find(timeline: dict, findings: list[dict], phrase: str) -> str:
     want = plain(phrase)
     b = Brief(timeline, findings, FULL, 0, timeline["source"]["duration"])
     lines = []
-    for how, kind in (("said", "word"), ("shown", "text")):
-        row = [(token, e) for e in b.of(kind) for token in plain(e["data"]["text"])]
+    tracks = sorted({e.get("audio", 1) for e in timeline["events"] if e["kind"] == "word"})
+    for how, kind, n in [("shown", "text", 1)] + [("said", "word", n) for n in tracks]:
+        row = [(token, e) for e in timeline["events"] if e["kind"] == kind and e.get("audio", 1) == n for token in plain(e["data"]["text"])]
         for i in range(len(row) - len(want) + 1):
             if want and [token for token, _ in row[i : i + len(want)]] == want:
                 first, last = row[i][1], row[i + len(want) - 1][1]
@@ -957,6 +995,10 @@ def find(timeline: dict, findings: list[dict], phrase: str) -> str:
                     continue
                 around = " ".join(dict.fromkeys(e["data"]["text"] for _, e in row[max(0, i - 4) : i + len(want) + 4])) if kind == "word" else first["data"]["text"]
                 shot = b.shots[max(0, bisect_right(b.starts, first["start"] + 1) - 1)]["id"]
+                if first["start"] >= b.source.get("picture_duration", b.source["duration"]):
+                    shot = "sound only"
+                if n > 1:
+                    shot += f" on track {n}"
                 who = f" by {first['data']['speaker']}" if kind == "word" and len(b.speakers) > 1 else ""
                 lines.append((first["start"], f"{clock(first['start'])}-{clock(last['end'])} {how}{who} in {shot}: “{around}”"))
     lines += [(f["start"], f"{span(f)} a reader saw: {f['text']}") for f in findings if phrase.lower() in f["text"].lower()]

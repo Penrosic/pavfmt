@@ -17,7 +17,7 @@ if TYPE_CHECKING:  # reading a pack must not wait for the video libraries
     from .core import Event, Job
     from .media import Media
 
-SCHEMA = 1
+SCHEMA = 2
 
 
 def tool() -> str:
@@ -75,7 +75,9 @@ def describe_source(job: Job, folder: Path, stages: list[str]) -> dict:
         "height": media.height,
         "fps": round(media.fps, 3),
         "frames": len(media.times),
-        "duration": round(media.duration_ms, 1),
+        "duration": round(media.length, 1),
+        "picture_duration": round(media.duration_ms, 1),
+        "audio_tracks": media.audio_tracks,
         "sound": media.has_audio,
         "measured": stages,
     }
@@ -96,7 +98,7 @@ class Pack:
 
     def fits(self, video: Path) -> bool:
         source = self.timeline["source"]
-        return source["tool"] == tool() and source["id"] == fingerprint(video)
+        return "picture_duration" in source and source["tool"] == tool() and source["id"] == fingerprint(video)
 
     @cached_property
     def media(self) -> Media:

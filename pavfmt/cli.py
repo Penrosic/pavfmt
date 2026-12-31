@@ -3,15 +3,14 @@
 from __future__ import annotations
 
 import argparse
-import copy
 import json
 import shutil
 import sys
 import time
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import fields
 from importlib import import_module
 from pathlib import Path
-from threading import Thread
 from typing import TYPE_CHECKING
 
 from . import brief, notes
@@ -30,7 +29,7 @@ pavfmt look PACK 6.75                     a full-size frame; 6.4-7.1 for a sheet
             [--every | --fps N]           all frames of the stretch, or N a second
             [--box x,y,w,h]               that part only, from the original pixels
             [--diff]                      with two times, 6.70,6.77: what changed
-pavfmt listen PACK 6-9                    the sound as a picture, as text and as a .wav
+pavfmt listen PACK 6-9 [--track 2]        the sound as a picture, as text and as a .wav
             at, look and listen take several times at once: look PACK 3.2 6.4-7.1
 pavfmt note PACK FILE                     add what you saw to the brief: lines of  target | picture | text
 
@@ -101,30 +100,68 @@ def measure(job: Job, video: Path, folder: Path) -> dict:
     from .links import join
 
     say(f"{video.name}: {job.media.duration_ms / 1000:.1f} s, {len(job.media.times)} frames")
-    mark, saved, done = f"{tool()} {fingerprint(video)}", folder / ".work", []
-    chains = CHAINS if job.media.has_audio else CHAINS[:1]
-    sides = []
-    for _ in chains:
-        side = copy.copy(job)
-        side.events, side.absent, side.warnings = [], [], []
-        sides.append(side)
-    threads = [Thread(target=run_chain, args=(side, names, saved, mark, done)) for side, names in zip(sides, chains)]
-    for t in threads:
-        t.start()
-    for t in threads:
-        t.join()
-    for side in sides:  # what one chain has read once is not read again for the pictures
-        vars(job).update({k: v for k, v in vars(side).items() if k in ("scan", "audio", "mono16")})
-    events = number([e for side in sides for e in side.events])
-    links, sync = join(events, job.media.duration_ms, job.media.frame_ms)
+    mark, saved, done = f"{SCHEMA} {tool()} {fingerprint(video)}", folder / ".work", []
+    tracks = job.media.audio_tracks
+    seen = {}
+    audio, job.extra = {}, {}
+    with ThreadPoolExecutor(1) as pool:
+        pictures = pool.submit(run_chain, job, CHAINS[0], saved, mark, done)
+        for info in tracks:
+            n = info["number"]
+            side = type(job)(job.media, job.out, n)
+            try:
+                samples = side.audio
+            except Exception as problem:
+                info["measured"] = []
+                info["error"] = f"{type(problem).__name__}: {problem}"[:300]
+                continue
+            if len(tracks) > 1:
+                signature = (side.digest, info["end"], info["rate"], info["channels"])
+                if signature in seen:
+                    info["same_as"] = seen[signature]
+                    del side, samples
+                    continue
+                seen[signature] = n
+            info["measured"] = []
+            run_chain(side, CHAINS[1], saved / f"audio{n}", mark, info["measured"])
+            audio[n] = side
+            if n > 1 and job.media.length <= 60_000:
+                job.extra[n] = samples.mean(1)
+            if n > 1:
+                vars(side).pop("audio", None)
+                vars(side).pop("mono16", None)
+            del samples
+        pictures.result()
+    if 1 in audio:
+        done += tracks[0]["measured"]
+        vars(job).update({k: v for k, v in vars(audio[1]).items() if k in ("audio", "mono16")})
+    owner = {id(e): n for n, side in audio.items() for e in side.events}
+    events = number(job.events + [e for side in audio.values() for e in side.events])
+    links, sync = [], {}
+    for n in sorted({1, *audio}):
+        selected = [e for e in events if owner.get(id(e), n) == n]
+        tied, facts = join(selected, job.media.length, job.media.frame_ms)
+        links.extend(tied)
+        if n == 1:
+            sync = facts
+        else:
+            tracks[n - 1]["sync"] = facts
+    for t in tracks:
+        n = t["number"]
+        if "error" in t:
+            job.warnings.append(f"Could not read sound track {n}: {t['error']}")
+        if n in audio:
+            prefix = f"Track {n}: " if len(tracks) > 1 else ""
+            job.warnings.extend(prefix + w for w in audio[n].warnings)
+            job.absent.extend(prefix + a for a in audio[n].absent)
     timeline = {
         "version": SCHEMA,
         "source": describe_source(job, folder, sorted(done, key=list(brief.STAGES).index)),
-        "events": [e.to_json() for e in events],
+        "events": [e.to_json() | ({"audio": owner[id(e)]} if id(e) in owner else {}) for e in events],
         "links": links,
         "sync": sync,
-        "absent": [line for side in sides for line in side.absent],
-        "warnings": job.warnings + [line for side in sides for line in side.warnings],
+        "absent": job.absent,
+        "warnings": job.warnings,
     }
     if not job.media.has_audio:
         timeline["absent"].append("a sound track")
@@ -141,11 +178,12 @@ def finish(timeline: dict, job: Job, folder: Path) -> dict:
     begun = time.time()
     if parts := brief.split(timeline):
         timeline["parts"] = parts
-    short = job.media.duration_ms <= sheets.SHORT
+    short = job.media.length <= sheets.SHORT
     try:
         samples, rate = (job.audio.mean(1), 48000) if short else (job.mono16, 16000)
-    except Exception:  # the sound chain has said so already
-        samples, rate = np.zeros(1, np.float32), 16000
+    except Exception as problem:
+        timeline["warnings"].append(f"No sound picture for track 1: {problem}")
+        samples, rate = np.zeros(160, np.float32), 16000
     for kind in ("sheets", "film", "sound", "stills", "parts"):
         shutil.rmtree(folder / kind, ignore_errors=True)
     try:
@@ -198,6 +236,7 @@ def closer(args: list[str]) -> str:
     p.add_argument("--every", action="store_true")
     p.add_argument("--fps", type=float)
     p.add_argument("--box", nargs="+", default=[])
+    p.add_argument("--track", type=int, default=1)
     p.add_argument("--diff", action="store_true")
     a = p.parse_args(args)
     # a box may be written with spaces, or stand before the time
@@ -216,7 +255,7 @@ def closer(args: list[str]) -> str:
     from . import look
 
     if a.command == "listen":
-        return "\n\n".join(look.listen(pack, w) for w in what)
+        return "\n\n".join(look.listen(pack, w, a.track) for w in what)
     try:
         box = [round(float(n)) for n in numbers[:4]]
     except ValueError:

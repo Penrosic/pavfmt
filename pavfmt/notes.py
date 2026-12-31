@@ -25,8 +25,9 @@ def is_time(text: str) -> bool:
     return bool(re.fullmatch(r"[\d.\s-]+", text))
 
 
-def inside(pack: Pack, start: float, end: float) -> tuple[float, float]:
-    length = pack.timeline["source"]["duration"]
+def inside(pack: Pack, start: float, end: float, picture: bool = False) -> tuple[float, float]:
+    source = pack.timeline["source"]
+    length = source.get("picture_duration", source["duration"]) if picture else source["duration"]
     if start >= length:
         raise SystemExit(f"The video ends at {clock(length)}.")
     return start, min(end, length)
