@@ -175,6 +175,7 @@ def tell(e: dict, link: str = "", where=box, way=way) -> str:
         parts.append("breath")
     elif kind == "music":
         parts.append("music")
+        parts += [f"the song of {clock(d['again'])} again"] if "again" in d else []
         parts += [f"{d['tempo']:g} BPM" + (f" or {d['tempo_or']:g}" if d.get("tempo_or") else "")] if d.get("tempo") else []
         parts += [f"drifts between {d['tempo_range'][0]} and {d['tempo_range'][1]} BPM"] if d.get("tempo_range") else []
         parts += [f"cut or held at {', '.join(map(clock, d['jumps']))}, where the beat starts anew"] if d.get("jumps") else []
@@ -194,6 +195,7 @@ def tell(e: dict, link: str = "", where=box, way=way) -> str:
         parts.append("sound" if name == "other" else name)
         parts += [labels(d["labels"])] if d.get("labels") else []
         parts += [f"loudest at {clock(d['peak'])}"] if d.get("peak", e["start"]) - e["start"] > 40 and "loudest" not in link else []
+        parts += [f"may begin up to {d['earlier'] / 1000:.1f} s earlier"] if d.get("earlier", 0) >= 300 else []
         parts += [_over(d["level"], "the rest")] if "level" in d else []
         if "to_pan" in d and abs(d["to_pan"] - d.get("pan", 0)) >= 0.5:
             parts.append(f"travels from {_side(d.get('pan', 0))} to {_side(d['to_pan'])}")
@@ -203,11 +205,12 @@ def tell(e: dict, link: str = "", where=box, way=way) -> str:
     elif kind == "ambience":
         parts.append("background: " + (labels(d["labels"]) if d.get("labels") else "steady noise"))
     elif kind == "duck":
-        parts.append(f"music pulled down {d['depth']:.0f} dB" if "depth" in d else "music pulled down")
+        parts.append(f"music pulled down {d['depth']:.0f} ±3 dB" if "depth" in d else "music pulled down")  # 9 of 10 depths are that good
     elif kind == "silence":
         parts.append("silence")
     elif kind in ("fade_in", "fade_out"):
         parts.append("sound fades " + kind[5:])
+        parts += [f"{'start' if kind == 'fade_out' else 'end'} ±{e['err'] / 1000:.1f} s"] if e.get("err", 0) >= 200 else []
     else:
         parts.append(kind)
     return ", ".join(p for p in parts if p) + doubt(e)
@@ -436,7 +439,7 @@ class Brief:
             d.pop("peak", None)
         if e["kind"] == "camera" and d.get("centre") and self.where(d["centre"]) == "centre":
             del d["centre"]
-        return tell(self.apt({**e, "data": d}), link, self.where, self.way)
+        return tell(self.apt(self.song({**e, "data": d})), link, self.where, self.way)
 
     @staticmethod
     def apt(e: dict) -> dict:
@@ -449,7 +452,14 @@ class Brief:
         near = near or 1100 / self.source["fps"]
         return "" if e["start"] <= shot["start"] + near and e["end"] >= shot["end"] - near else f"{span(e)} "
 
+    def song(self, e: dict) -> dict:
+        """Music that comes back knows when it was first heard."""
+        same = e["kind"] == "music" and e["data"].get("same")
+        first = min((x["start"] for x in self.timeline["events"] if x["kind"] == "music" and x["data"].get("same") == same), default=0) if same else e["start"]
+        return {**e, "data": e["data"] | {"again": first}} if first < e["start"] else e
+
     def told(self, e: dict) -> str:
+        e = self.song(e)
         link = self.links.get(e["id"])
         if not link or link.get("conf", 1) < 0.25:  # too likely an accident to be worth a word
             return tell(e)
@@ -1122,6 +1132,7 @@ class Brief:
             told = [f"{d['lufs']:.1f} LUFS"] if "lufs" in d else []
             told += [f"peak {d['peak']:.1f} dBTP"] if "peak" in d else []
             told += [f"range {d['range']:.1f} LU"] if "range" in d else []
+            told += [f"loudest at {'-'.join(map(clock, d['loudest']))}, {d['loudest_lead']:.1f} dB over any other moment"] if d.get("loudest_lead", 0) >= 1 else []
             lines.append(f"Measured loudness: {', '.join(told)}.")
         if self.gaps:
             lengths = sorted(e["end"] - e["start"] for e in self.gaps)
@@ -1315,7 +1326,7 @@ def _index(timeline: dict, findings: list[dict], n: int, part: list[float], room
     head = [f"parts/{n + 1:02d}.md {clock(part[0])}-{clock(part[1])}"]
     head += [f"{b.shots[0]['id']}-{b.shots[-1]['id']}"] if b.shots else []
     head += [many(len(b.of("effect")), "sound effect")] if "sound" in b.measured else []
-    head += [", ".join(f"music {e['data']['tempo']:g} BPM {span(e)}" if e["data"].get("tempo") else f"music {span(e)}" for e in b.of("music")[:4])] if b.of("music") else []
+    head += [", ".join("music" + (f" {d['tempo']:g} BPM" if d.get("tempo") else "") + f" {span(e)}" + (f" (the song of {clock(d['again'])})" if "again" in d else "") for e in map(b.song, b.of("music")[:4]) for d in [e["data"]])] if b.of("music") else []
     pictures = [f"{p['file']} from {clock(p['start'])}" for p in timeline.get("pictures", []) if p.get("part") == n]
     head += [f"pictures {', '.join(pictures)}"] if pictures else []
     lines, shown = [], set()  # rank, time, what sort of thing, what
@@ -1435,7 +1446,8 @@ def hits(timeline: dict, findings: list[dict], phrase: str, near: bool = True) -
     rows = {how: [(token, e) for e in b.of(kind) for token in tokens(e["data"]["text"])] for how, kind in (("said", "word"), ("shown", "text"))}
     places = [(how, i, j) for how, row in rows.items() for i, j in _places([token for token, _ in row], want)]
     noted = [f for f in findings if phrase.lower() in f["text"].lower()]
-    heard = [(e, name, sure) for e in b.of("effect", "ambience") for name, sure in (x for x in e["data"].get("labels") or [] if not isinstance(x, str)) if want and want in _joined(tokens(name))]
+    heard = [(e, name, sure) for e in b.of("effect", "ambience") for name, sure in {x[0]: x[1] for key in ("names", "labels") for x in e["data"].get(key) or [] if not isinstance(x, str)}.items() if want and want in _joined(tokens(name))]
+    heard = sorted(heard, key=lambda h: -h[2])[:5]  # every sound is a little like everything
     like = not places and not noted and not heard
     if like and near:
         close = [(ratio, how, i, j) for how, row in rows.items() for ratio, i, j in _alike([token for token, _ in row], want, len(tokens(phrase)))]

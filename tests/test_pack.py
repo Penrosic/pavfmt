@@ -856,6 +856,31 @@ def test_a_sound_is_found_by_its_name_with_how_sure_that_is():
     assert "not said, shown or heard" in brief.find(made, [], "belt")
 
 
+def test_a_sound_is_found_by_any_of_its_likeliest_names_the_told_ones_first():
+    names = [["Ding", 0.52], ["Bell", 0.031], ["Chime", 0.02]]
+    made = timeline([*SHOTS, event("effect", 1500, 1600, "sound", shape="tone", labels=[["Ding", 0.52]], names=names)])
+    assert brief.find(made, [], "bell") == "1.50-1.60 heard in S02: tone, perhaps Bell~0.03"
+    assert brief.find(made, [], "ding") == "1.50-1.60 heard in S02: tone, perhaps Ding~0.52"  # once, though it is in both lists
+    assert "Bell" not in brief.render(made, [])
+    many = [event("effect", 100 * k, 100 * k + 50, "sound", id=f"x{k}", shape="pop", names=[["Bell", 0.01 * k]]) for k in range(1, 10)]
+    assert [line[-4:] for line in brief.find(timeline([*SHOTS, *many]), [], "bell").splitlines()] == ["0.05", "0.06", "0.07", "0.08", "0.09"]
+
+
+def test_what_is_only_roughly_known_says_how_roughly():
+    dips = [event("duck", 500, 900, "sound", id="d1", depth=14.2), event("fade_in", 0, 400, "sound"), event("fade_out", 2000, 3000, "sound") | {"err": 500}]
+    risers = [event("effect", t, t + 300, "sound", id=f"e{t}", shape="riser", earlier=early) for t, early in ((1000, 1240), (1500, 80))]
+    song = [event("music", a, b, "music", id=f"m{a}", tempo=98, same=1) for a, b in ((0, 1000), (2000, 3000))]
+    text = brief.render(timeline([*SHOTS, *dips, *risers, *song]), [])
+    assert "music pulled down 14 ±3 dB" in text and "sound fades out, start ±0.5 s" in text and "sound fades in\n" in text.replace(" · ", "\n")
+    assert text.count("may begin up to") == 1 and "riser, may begin up to 1.2 s earlier" in text
+    assert text.count("the song of 0.00 again") == 1 and "2.00-3.00 music, the song of 0.00 again, 98 BPM" in text
+
+
+def test_where_the_sound_is_loudest_is_told_only_when_one_moment_stands_out():
+    loud = lambda lead: brief.render(timeline([*SHOTS, event("loudness", 0, 3000, "sound", lufs=-14.0, loudest=[2100, 2500], loudest_lufs=-9.0, loudest_lead=lead)]), [])
+    assert "Measured loudness: -14.0 LUFS, loudest at 2.10-2.50, 2.5 dB over any other moment." in loud(2.5) and "loudest at" not in loud(0.4)
+
+
 def test_a_misquoted_phrase_is_found_and_called_near():
     said = "we brought nine green umbrellas to the ferry before the mill".split()
     words = [event("word", 200 * i, 200 * i + 150, "voice", id=f"word{i}", text=w, speaker="V1") for i, w in enumerate(said)]
