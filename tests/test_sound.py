@@ -12,7 +12,7 @@ def both(x):
 
 
 def job(x, words=()):
-    spoken = [SimpleNamespace(kind="word", start=a, end=b) for a, b in words]
+    spoken = [SimpleNamespace(kind="word", start=a, end=b, data={}) for a, b in words]
     return SimpleNamespace(audio=both(x), of=lambda *kinds: spoken if "word" in kinds else [])
 
 
@@ -86,7 +86,7 @@ def song(seconds=16):
 
 def playing(seconds=16, talk=(0, 0)):
     events = {
-        "word": [SimpleNamespace(start=a, end=a + 400) for a in range(talk[0], talk[1], 450)],
+        "word": [SimpleNamespace(start=a, end=a + 400, data={}) for a in range(talk[0], talk[1], 450)],
         "beat": [SimpleNamespace(start=500 * i) for i in range(2 * seconds)],
         "music": [SimpleNamespace(start=0, end=1000 * seconds, data={"beats_per_bar": 4})],
     }
@@ -109,12 +109,29 @@ def test_a_quiet_opening_under_a_long_voice_is_no_duck():
     assert sound.ducks(playing(talk=(100, 11800)), hearing.mel(turned_down(song(), 0, 12))[0]) == []
 
 
+def test_a_softer_verse_that_is_sung_is_no_duck():
+    asked = playing(talk=(5100, 8800))
+    for word in asked.of("word"):
+        word.data["sung"] = True
+    assert sound.ducks(asked, hearing.mel(turned_down(song(), 5, 9, by=5))[0]) == []
+
+
 def test_music_that_is_hardly_ever_free_of_talk_has_no_ducks():
     events = playing(12)
-    said = [SimpleNamespace(start=t, end=t + 250) for t in (*range(0, 4000, 300), *range(5700, 12000, 300))]
+    said = [SimpleNamespace(start=t, end=t + 250, data={}) for t in (*range(0, 4000, 300), *range(5700, 12000, 300))]
     beats = [SimpleNamespace(start=t) for t in np.arange(0, 12000, 60000 / 90)]
     job = SimpleNamespace(of=lambda kind: {"word": said, "beat": beats}.get(kind) or events.of(kind))
     assert sound.ducks(job, hearing.mel(song(12))[0]) == []
+
+
+def test_a_bar_of_two_beats_does_not_hide_a_fade():
+    x = song()
+    x[13 * RATE :] *= np.linspace(1, 0, 3 * RATE)
+    asked = playing()
+    asked.of("music")[0].data["beats_per_bar"] = 2
+    x[(np.arange(len(x)) // (RATE // 2) % 4) == 0] *= 0.3  # every fourth beat is softer
+    ((kind, start, _),) = sound.fades(sound.levels(both(x)), asked, hearing.mel(x)[0])
+    assert kind == "fade_out" and abs(start - 13000) < 300
 
 
 def test_a_song_that_fades_under_an_effect_is_heard_from_where_it_starts():
@@ -164,6 +181,74 @@ def test_a_chime_under_a_voice_is_found(monkeypatch):
     x = voice + chime + 0.0005 * rng.standard_normal(len(t))
     sure = [f for f in effects(x, words) if f["sure"] >= sound.SURE]
     assert [f["shape"] for f in sure] == ["tone"] and abs(sure[0]["start"] - 4000) < 10
+
+
+def over_music(monkeypatch, x, words=(), voice=None):
+    """The sure effects in `x`, a song with something on top."""
+    monkeypatch.setattr(sound.hearing, "voice_alone", lambda *_: np.zeros(len(x), np.float32) if voice is None else voice.astype(np.float32))
+    events = playing(len(x) // RATE)
+    said = [SimpleNamespace(start=a, end=b, data={}) for a, b in words]
+    asked = SimpleNamespace(of=lambda kind: said if kind == "word" else events.of(kind))
+    return [f for f in sound.find_effects(asked, both(x), sound.without_voice(both(x), said)) if f["sure"] >= sound.SURE]
+
+
+def pop(seconds=0.11):
+    t = np.arange(int(seconds * RATE)) / RATE
+    return np.sin(2 * np.pi * np.cumsum(320 + 900 * t / seconds) / RATE) * np.exp(-t * 38)
+
+
+def test_a_pop_that_fills_one_octave_is_heard_where_a_chord_rests(monkeypatch):
+    rng, at = np.random.default_rng(3), int(10.7 * RATE)
+    chord = hearing.filtered(rng.standard_normal(16 * RATE), hearing.butterworth(170, 420, 4))
+    x = song() + 0.3 * chord * (np.arange(16 * RATE) // (2 * RATE) != 5)  # so the other bars are louder than this one
+    x[at : at + len(pop())] += 0.18 * pop()
+    assert [round(f["start"], -1) for f in over_music(monkeypatch, x)] == [10700]
+
+
+def test_a_quiet_sound_under_a_voice_in_a_soft_part_is_heard_and_what_is_left_of_the_voice_is_not(monkeypatch):
+    t = np.arange(16 * RATE) / RATE
+    voice = 0.1 * sum(np.sin(2 * np.pi * 140 * k * t) / k for k in range(1, 20)) * np.clip(np.sin(2 * np.pi * 2.5 * t), 0, 1) * (t > 8)
+    words = [(400 * i, 400 * i + 200) for i in range(20, 40)]
+    x, part = turned_down(song(), 8, 16, by=10) + voice, slice(10 * RATE, 10 * RATE + RATE // 5)
+    left = np.zeros(len(t))
+    left[part] = 0.6 * voice[part]
+    assert over_music(monkeypatch, x, words, voice - left) == []
+    x[part] += 0.08 * np.random.default_rng(4).standard_normal(RATE // 5) * np.exp(-np.arange(RATE // 5) / 2000)
+    assert [round(f["start"], -1) for f in over_music(monkeypatch, x, words, voice)] == [10000]
+
+
+def test_tones_that_change_every_moment_are_a_glitch_though_no_gap_parts_them():
+    rng, step = np.random.default_rng(11), np.arange(int(0.022 * RATE)) / RATE
+    x = 0.001 * rng.standard_normal(4 * RATE)
+    grains = np.concatenate([np.sign(np.sin(2 * np.pi * f * step)) for f in (900, 3100, 500, 2300, 1300, 3700, 700, 2900, 400, 1900, 3300, 600)])
+    x[2 * RATE : 2 * RATE + len(grains)] += 0.2 * grains
+    assert [f["shape"] for f in effects(x)] == ["glitch"]
+
+
+def test_a_soft_sound_the_music_makes_all_along_is_no_effect(monkeypatch):
+    names = ["Music", "Scary music", "Cymbal", "Speech", "Singing", "Rapping", "Laughter", "Whoosh"]
+    monkeypatch.setattr(sound, "plain_names", lambda _: np.array([True] * 7 + [False]))
+    monkeypatch.setattr(sound.hearing, "names", lambda: names)
+    monkeypatch.setattr(sound.hearing, "name_sounds", lambda clips: np.array([[0.9, 0, 0.3, 0, 0, 0, 0, c.max()] for c in clips]))
+
+    def heard(at_effect, **change):
+        track = np.zeros(10 * 16000, np.float32)
+        track[5 * 16000 : 5 * 16000 + 4000] = at_effect
+        one = {"start": 5000, "end": 5250, "sure": 0.8, "music": True, "talk": 0, "hit": False, "shape": "whoosh"} | change
+        sound.name_effects([one], track, [])
+        return one["sure"] >= sound.SURE
+
+    assert not heard(0) and heard(0.8) and heard(0, hit=True) and heard(0, sure=0.95)
+
+
+def test_a_sound_used_again_has_one_number(monkeypatch):
+    rng = np.random.default_rng(9)
+    x, one, bell = 0.001 * rng.standard_normal(20 * RATE), whoosh(rng), np.exp(-np.arange(RATE) / 9000) * np.sin(np.arange(RATE) * 0.15)
+    for at, sound_, level in ((1, one, 0.4), (4, bell, 0.3), (7, one, 0.1), (10, bell, 0.2), (13, one, 0.3), (16, pop(), 0.4)):
+        x[at * RATE : at * RATE + len(sound_)] += level * sound_
+    found = effects(x)
+    sound.used_again(found)
+    assert [f.get("same") for f in found] == [1, 2, 1, 2, 1, None]
 
 
 def test_a_track_that_starts_and_stops_hard_has_no_effects():

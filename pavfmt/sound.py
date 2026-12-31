@@ -16,6 +16,7 @@ STEP = 5  # ms between rows of the spectrum effects are found in
 LEFT = 0.03  # share of the voice's power that may stay behind when it is taken out
 SURE = 0.7  # effects are reported from here on: on mixes with known effects this kept 94 % of the real ones and 92 % of what it kept was real
 GROUPS = ((0, 160), (160, 700), (700, 3000), (3000, 20000))  # Hz: a sound may fill only one of these
+OCTAVES = 160 * 2 ** (np.arange(11) / 2)  # Hz: from where to twice as high
 # Names that say nothing about an effect. The tagger lists all of music in one block, bells and gongs included.
 DULL = ["Speech", "Male speech", "Female speech", "Conversation", "Narration", "Speech synthesizer", "Silence", "Sound effect", "Inside", "Outside", "Vehicle", "Sine wave", "Field recording", "Noise", "Effects unit"]
 MUSIC_BLOCK = ("Music", "Scary music")
@@ -131,8 +132,9 @@ def most_bands(change: np.ndarray, heard: np.ndarray) -> np.ndarray:
 
 
 def bar_of(music: Event) -> int:
-    """Eighths of a beat in a bar."""
-    return 8 * music.data.get("beats_per_bar", 4)
+    """Eighths of a beat in a bar, or in two of two beats each: chords and drums mostly take four beats to come round."""
+    size = music.data.get("beats_per_bar", 4)
+    return 8 * (4 if size == 2 else size)
 
 
 def played_down(number: np.ndarray, level: np.ndarray, alone: np.ndarray, bar: int) -> np.ndarray:
@@ -168,9 +170,10 @@ def song_end(edges: np.ndarray, level: np.ndarray, bar: int) -> tuple[float, flo
         if np.median(line[-3:]) > -12:
             continue
         left = (edges[-1] - (edges[s:-1] + edges[s + 1 :]) / 2) / length
-        miss, flat, uneven = (float(np.minimum(np.abs(x), 8).mean()) for x in (line[bar:] - 20 * np.log10(left), line[bar:], line[:bar]))
-        if miss < 0.5 * flat and uneven < 2.5:
-            best = min(best, (miss + uneven / 2, (float(edges[s]), float(edges[-1]))))
+        miss = np.abs(line[bar:] - 20 * np.log10(left))
+        uneven = float(np.minimum(np.abs(line[:bar]), 8).mean())
+        if np.median(miss) < 0.35 * np.median(np.abs(line[bar:])) and uneven < 2.5:  # the middle one, for an effect may lie on some of it
+            best = min(best, (float(np.minimum(miss, 8).mean()) + uneven / 2, (float(edges[s]), float(edges[-1]))))
     return best[1]
 
 
@@ -190,7 +193,7 @@ def ducks(job: Job, power: np.ndarray) -> list[tuple[float, float, float]]:
     The music must be louder on both sides, or on one side when the other is its own start or end.
     """
     beats = np.array([e.start for e in job.of("beat")])
-    words = job.of("word")
+    words = [w for w in job.of("word") if not w.data.get("sung")]  # a softer verse is how the song goes
     if len(beats) < 8 or not words:
         return []
     talk = np.zeros(len(power) * STEP // 10 + 1, bool)
@@ -324,7 +327,8 @@ def find_effects(job: Job, whole: np.ndarray, heard: Heard, down: np.ndarray | f
     playing = np.zeros(len(over), bool)
     for m in job.of("music"):
         playing[int(m.start / STEP) : int(m.end / STEP)] = True
-    top = np.maximum(group.max(0), lines - np.where(playing, 15, 9))  # so they must stand out further, most of all among notes
+    octave = np.max([over[:, (centres >= a) & (centres < 2 * a)].mean(1) for a in OCTAVES], 0)  # a pop fills no more, and beside it the music may rest
+    top = np.maximum(np.maximum(group.max(0), octave), lines - np.where(playing, 15, 9))  # so they must stand out further, most of all among notes
     spans: list[list[int]] = []
     for a, b in runs(top > 5):
         if spans and a - spans[-1][1] < 8:
@@ -339,7 +343,7 @@ def find_effects(job: Job, whole: np.ndarray, heard: Heard, down: np.ndarray | f
     for a, b, first, last in (piece for span in spans for piece in at_attacks(jumps, *span)):
         if top[a:b].max() > 9 and b - a >= 3:
             i, j = reach_out(power - bed, a, b)
-            one = measure(mono, left, right, power, bed, over, centres, i if first else a, j if last else b, talk)
+            one = measure(mono, left, right, voice, power, bed, over, centres, i if first else a, j if last else b, talk)
             one["over"] = float(top[a:b].max())
             one["music"] = any(m.start <= one["peak"] <= m.end for m in job.of("music"))
             if (lines - group.max(0))[a + int(top[a:b].argmax())] > 22 and one["end"] - one["start"] > 150:
@@ -367,11 +371,12 @@ def is_edge(sound: np.ndarray, s: dict) -> bool:
 
 
 def one_each(found: list[dict]) -> list[dict]:
-    """Two stretches of one sound can widen into each other. The clearer one stays."""
+    """Two stretches of one sound can widen into each other, or one be the tail of the other. The clearer one stays."""
     kept: list[dict] = []
     for f in sorted(found, key=lambda f: -f["over"]):
         shared = [min(f["end"], k["end"]) - max(f["start"], k["start"]) for k in kept]
-        if not any(s > 0.5 * (f["end"] - f["start"]) for s in shared):
+        tail = any(k["start"] < f["start"] < k["end"] and alike(f["bands"], k["bands"]) > 0.8 for k in kept) and not f["hit"]
+        if not tail and not any(s > 0.5 * (f["end"] - f["start"]) for s in shared):
             kept.append(f)
     return sorted(kept, key=lambda f: f["start"])
 
@@ -393,6 +398,23 @@ def at_attacks(jumps: np.ndarray, a: int, b: int) -> list[tuple[int, int, bool, 
     return [(i, j, i == a, j == b) for i, j in zip(edges, edges[1:])]
 
 
+def used_again(kept: list[dict]) -> None:
+    """Numbers the sounds that are heard more than once: the same bands, the same shape, about the same length."""
+    kinds: list[list[dict]] = []
+    for f in kept:
+        length = f["end"] - f["start"]
+        for kind in kinds:
+            first = kind[0]
+            if first["shape"] == f["shape"] and 0.5 < length / (first["end"] - first["start"]) < 2 and alike(f["bands"], first["bands"]) > 0.95:
+                kind.append(f)
+                break
+        else:
+            kinds.append([f])
+    for number, kind in enumerate((k for k in kinds if len(k) > 1), 1):
+        for f in kind:
+            f["same"] = number
+
+
 def reach_out(extra: np.ndarray, a: int, b: int) -> tuple[int, int]:
     """Widen a stretch to where its own bands really start and end, at most 0.3 s: a voice hides the first and last of a sound."""
     band = extra[a:b].max(0)
@@ -409,12 +431,12 @@ def reach_out(extra: np.ndarray, a: int, b: int) -> tuple[int, int]:
 def trust(s: dict) -> float:
     """How likely this is an effect. A steep start counts for it, music under it and a very low level count against it.
 
-    Inside words it must stand well above what the voice may have left behind, and a short burst more so: it may be a p or a t.
+    Inside words it may be what the voice left behind: that is weak against its bed as a whole, and sits in the bands the voice is in.
     """
     if s["talk"] > 0.3:
-        score = s["over"] + s["loud"] - (19 if s["end"] - s["start"] < 70 else 13)
+        score = 8 + 0.4 * s["over"] + 0.6 * s["level"] - 12 * s["like"]
     else:
-        score = s["over"] + 4 * (s["steep"] > 9) - 4 * s["music"] + 0.3 * min(0, s["loud"] + 12)
+        score = s["over"] - 1 + 4 * (s["steep"] > 9) - 4 * s["music"] + 0.3 * min(0, s["loud"] + 12)
     return float(np.clip(1 / (1 + np.exp((9.5 - score) / 1.8)), 0.02, 0.97))
 
 
@@ -426,7 +448,7 @@ def band_level(mono: np.ndarray, low: float, high: float) -> np.ndarray:
     return np.sqrt(np.square(kept[: count * 48]).reshape(count, 48).mean(1) + 1e-14)
 
 
-def measure(mono, left, right, power, bed, over, centres, a: int, b: int, talk) -> dict:
+def measure(mono, left, right, voice, power, bed, over, centres, a: int, b: int, talk) -> dict:
     """Start, loudest moment, end, side, level and shape of the sound in rows a to b."""
     extra = np.maximum(power[a:b] - bed[a:b], 0)
     band = extra.max(0)
@@ -476,16 +498,27 @@ def measure(mono, left, right, power, bed, over, centres, a: int, b: int, talk) 
     row |= {"pan": round(float(ratio - 1 if ratio < 1 else 1 - 1 / ratio), 2), "talk": float(talk[a:b].mean())}
     row |= {"level": float(min(db(np.maximum(power[r0:r1] - bed[r0:r1], 0).sum() / max(bed[r0:r1].sum(), 1e-9)), 60)), "low": float(extra[:, centres < 160].sum() / weight.sum())}
     row["centre"] = float((extra @ centres).sum() / weight.sum())
+    kept = np.sqrt(extra[max(0, int(start / STEP) - a) : int(end / STEP) - a + 1])
+    kept /= np.linalg.norm(kept, axis=1, keepdims=True) + 1e-9
+    row["turns"] = len(runs((kept[4:] * kept[:-4]).sum(1) < 0.5))  # how often its bands become others within 20 ms
+    row["bands"] = extra.mean(0)
+    row["like"] = alike(row["bands"], voice[a:b].mean(0))
     row["shape"] = shape(row)
     return row
 
 
+def alike(one: np.ndarray, other: np.ndarray) -> float:
+    """0 to 1: how much two spectra have the same bands."""
+    return float(np.sqrt(one) @ np.sqrt(other) / np.sqrt(one.sum() * other.sum() + 1e-18))
+
+
 def shape(s: dict) -> str:
     length, attack, tail = s["end"] - s["start"], s["peak"] - s["start"], s["end"] - s["peak"]
-    if s["bursts"] >= 3 and length > 100:
+    if length > 100 and (s["bursts"] >= 3 or s["turns"] >= max(5, length / 60)):
         return "glitch"
-    if s["hit"] or attack < 60:
-        if s["low"] > 0.3 and length > 100:
+    deep = s["low"] > 0.3
+    if s["hit"] or attack < (120 if deep else 60):  # a deep boom needs a few waves to be at its loudest
+        if deep and length > 100:
             return "impact"
         return "click" if length < 35 else "pop" if length < 150 else "tone"
     if length > 250 and tail < max(50, 0.12 * length) or length > 500 and tail < 0.22 * length:
@@ -502,20 +535,30 @@ def plain_names(names: list[str]) -> np.ndarray:
 
 
 def name_effects(found: list[dict], mono16: np.ndarray, words: list[Event]) -> None:
-    """Give each effect the names that fit it better than what played just before. A voice that no word accounts for is not an effect."""
+    """Give each effect the names that fit it better than what played just before.
+
+    A voice that no word accounts for is not an effect. Neither is one in some doubt, without an attack, that sounds just like the same music a second or two away.
+    """
     size = 16000
 
     def crop(at: float) -> np.ndarray:
         a = max(0, min(int(at * 16), len(mono16) - size))
         return np.pad(mono16[a : a + size], (0, max(0, size - len(mono16[a : a + size]))))
 
-    clearest = sorted(found, key=lambda f: -f["sure"])[:80]
+    clearest = sorted((f for f in found if f["sure"] >= SURE), key=lambda f: -f["sure"])[:80]
     if not clearest:
         return
     names = hearing.names()
     dull = plain_names(names)
     now = hearing.name_sounds([crop(f["start"] - 150) for f in clearest])
     before = hearing.name_sounds([crop(f["start"] - 1050) for f in clearest])
+    last = len(mono16) / 16 - 1000
+    away = [(i, f["start"] - 150 + ms) for i, f in enumerate(clearest) if f["music"] and f["talk"] <= 0.3 and f["sure"] < 0.9 and not f["hit"] for ms in (-2000, -1000, 1000, 2000)]
+    away = [(i, at) for i, at in away if 0 <= at <= last and not any(f["start"] < at + 1000 and f["end"] > at for f in clearest)]
+    for (i, _), score in zip(away, hearing.name_sounds([crop(at) for _, at in away]) if away else []):
+        one, other = np.log1p(1000 * now[i]), np.log1p(1000 * score)
+        if one @ other > 0.89 * np.linalg.norm(one) * np.linalg.norm(other):
+            clearest[i]["sure"] = min(clearest[i]["sure"], 0.5)
     voice = [names.index(n) for n in ("Speech", "Singing", "Rapping", "Laughter")]
     for f, score, old in zip(clearest, now, before):
         if score[voice].max() > 0.4 and not any(w.start < f["end"] + 700 and w.end > f["start"] - 700 for w in words):
@@ -604,9 +647,10 @@ def run(job: Job) -> None:
     for a, b, data in ambience(job, level, found):
         add("ambience", a, b, 0.7, 100, "level, sound names", **data)
     kept = [f for f in found if f["sure"] >= SURE]
+    used_again(kept)
     for f in kept:
         data = {"shape": f["shape"], "onset": round(f["start"], 1), "peak": round(f["peak"], 1), "level": round(f["level"], 1), "pan": f["pan"]}
-        add("effect", f["start"], f["end"], f["sure"], 5 if f["hit"] else 25, "sound over its bed", **data, **({"labels": f["labels"]} if f.get("labels") else {}))
+        add("effect", f["start"], f["end"], f["sure"], 5 if f["hit"] else 25, "sound over its bed", **data, **{k: f[k] for k in ("same", "labels") if f.get(k)})
     if not kept:
         job.absent.append("sound effects")
     for m in job.of("music"):

@@ -37,7 +37,7 @@ Boxes are `[x, y, w, h]` in source pixels. Levels are dB. Pan runs from -1 (left
 | music | `music` | `tempo` (a low `conf` means the beat is hard to hear), `tempo_or`: some would count it so, at half or double. `tempo_range`: it drifts between these. `jumps`: ms where the beat starts anew at the same tempo, so the music was cut or held there. `beats_per_bar`, `bars_unsure`, `steady` (the tempo does not drift), `key`, `or_key` (the one with the same notes), `character`, `labels` |
 | music | `beat` | `down` (true on beat one of a bar), `bar` |
 | music | `section` | `label`: intro, build, drop, steady, break, outro. `level`, `bass` (has it) |
-| sound | `effect` | `shape`: whoosh, riser, impact, click, pop, glitch, tone, other. `onset`, `peak`, `level` (dB above what surrounds it), `pan`, `to_pan` (when it travels), `labels` |
+| sound | `effect` | `shape`: whoosh, riser, impact, click, pop, glitch, tone, other. `onset`, `peak`, `level` (dB above what surrounds it), `pan`, `to_pan` (when it travels), `same` (one number for the same sound used again), `labels` |
 | sound | `ambience` | `labels`, `level` (dBFS) |
 | sound | `duck` | music pulled down: `depth` |
 | sound | `silence`, `fade_in`, `fade_out` | |

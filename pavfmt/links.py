@@ -150,17 +150,19 @@ def cuts_and_voice(events: list[Event]) -> list[dict]:
     talk = sorted((e for e in events if e.kind == "speech"), key=lambda e: e.start)
     words = sorted((e for e in events if e.kind == "word"), key=lambda e: e.start)
     turns = [after for before, after in zip(talk, talk[1:]) if before.data.get("speaker") != after.data.get("speaker")]
+    arrive = np.array([t.start for t in turns])
+    word, line = (np.array([(e.start, e.end) for e in rows]).reshape(-1, 2).T for rows in (words, talk))
     rows = []
     for cut in (e for e in events if e.kind == "cut"):
         row = {"cut": cut.id}
-        turn = min(turns, key=lambda t: abs(t.start - cut.start), default=None)
+        turn = turns[np.abs(arrive - cut.start).argmin()] if turns else None
         if turn and 80 < abs(turn.start - cut.start) < SPILL:
             offset = round(turn.start - cut.start)
             row |= {"voice": "early" if offset < 0 else "late", "offset": offset, "speech": turn.id}
-        said = next((w for w in words if w.start + 20 < cut.start < w.end - 20), None)
-        if said:
-            row["inside_word"] = said.data["text"]
-        elif any(s.start < cut.start < s.end for s in talk):
+        said = np.flatnonzero((word[0] + 20 < cut.start) & (cut.start < word[1] - 20))
+        if len(said):
+            row["inside_word"] = words[said[0]].data["text"]
+        elif ((line[0] < cut.start) & (cut.start < line[1])).any():
             row["between_words"] = True
         if len(row) > 1:
             rows.append(row)
