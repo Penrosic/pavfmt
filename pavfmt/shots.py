@@ -12,6 +12,7 @@ from .scan import BLOCK, Scan, chain, likeness, tiles, warp
 
 LAGS = (1600, 1000, 530, 270, 130)  # ms between frames compared for slow changes. Longest first, to see each change whole
 INSERT = 5  # frames
+PAGE = 0.25  # share of the picture that must be plain for it to be a page with things on it
 CHUNK = 500  # frames worked on at once, so memory does not grow with the video
 
 
@@ -26,7 +27,8 @@ def run(job: Job) -> None:
     found = [film.event("flash", a, b, conf, **data) for a, b, conf, data in flashes]
     found += [film.event("transition", a, b, conf, **data) for a, b, conf, data in joins]
     found += [film.event("cut", t, t, conf, frame=int(t), **data) for t, (conf, data) in sorted(cuts.items())]
-    edges = sorted(set(cuts) | {a for a, _, _, data in joins if data["type"] != "fade_out"} - {0})
+    begins = {a for a, _, _, data in joins if data["type"] != "fade_out" and not (data["type"] == "fade_in" and a <= INSERT)}  # the first shot may rise out of black
+    edges = sorted(set(cuts) | begins - {0})
     job.events += found + film.shots(edges, joins, {t for t, (_, data) in cuts.items() if "jump_cut" in data})
     for kind, words in (("cut", "straight cut"), ("transition", "dissolve, wipe, push, whip, zoom or fade between shots"), ("flash", "flash")):
         if not any(e.kind == kind for e in found):
@@ -118,6 +120,32 @@ class Film:
         # An upside-down picture shows how well these two would match by luck.
         return fit > 0.7 and fit > 0.22 + max(cropped(one, two[::-1]), cropped(two, one[::-1]))
 
+    def page(self, a: int, b: int) -> float:
+        """Share of the picture that is one plain page in both frames."""
+        one, two = tiles(self.scan.luma[[a, b]])
+        return float(((one.std(1) < 2) & (two.std(1) < 2) & (np.abs(one.mean(1) - two.mean(1)) < 1.5)).mean())
+
+    def goes_on(self, a: int, b: int) -> bool:
+        """Drawn things leap about on one plain page, or the page turns from light to dark: no other shot begins."""
+        one, two = self.scan.luma[a], self.scan.luma[b]
+        if self.page(a, b) < PAGE:
+            return bool(likeness(255 - one[None], two[None])[0] > 0.45)
+        there = max(found_again(one, two), found_again(two, one))
+        return there > 0.6 and there > 0.2 + found_again(one, two[::-1])  # upside down shows how much is found by luck
+
+    def leaps(self, found: dict[int, tuple[float, dict]]) -> set[int]:
+        """Cuts that are none: things that leap on a page, and the steps of stop motion or a time lapse, taken from one spot and shown quickly."""
+        times = sorted(t for t in found if "jump_cut" not in found[t][1])
+        out = {t for t in found if "punch_in" not in found[t][1] and self.goes_on(t - 1, t)}
+        for a, b in runs(np.diff(times) * self.frame_ms < 350):
+            group = times[a : b + 1]
+            pairs = [(self.scan.luma[t - 1], self.scan.luma[t]) for t in group]
+            stays = np.array([found_again(one, two) - found_again(one, two[::-1]) for one, two in pairs])
+            if len(group) > 2 and np.median(stays) > 0.2:
+                stays[1:-1] = 1  # in the middle of the series
+                out |= {t for t, much in zip(group, stays) if much > 0.1}
+        return out
+
     def carried(self, a: int, b: int) -> bool:
         """The camera's own path from frame a leads to what frame b shows."""
         step = chain(self.scan.step[a + 1 : b + 1]) * (self.scan.luma.shape[2] / self.w, self.scan.luma.shape[2] / self.w, 1, 1)
@@ -204,6 +232,8 @@ class Film:
             one_way = abs(travel[side]) > 0.8 * np.abs((x, y)[side]).sum()
             if side and self.recoloured(a - 1, end) < 6 and np.abs(grow).sum() < 0.25:
                 continue  # a page scrolled up or down by a screen
+            if self.page(a - 1, end) > PAGE:
+                continue  # things that move on a plain page
             if (np.abs(grow) > 0.015).sum() > 3 and np.abs(grow).sum() > 0.25:
                 if any(self.same(a - 1, k) and self.same(k, end) for k in range(a + 1, end, 2)):
                     continue  # one scene all the way: the camera went closer
@@ -253,19 +283,21 @@ class Film:
             moving = [k for k in around if not self.scan.repeat[k]]
             beside = [k for k in (t - 1, t + 1) if 0 < k < self.n]
             rushing = len(moving) > 4 and np.median(self.jump[moving]) > 0.25 or packed[t]
-            if rushing and self.recoloured(t - 1, t) < 6:
+            if rushing and self.recoloured(t - 1, t) < 6 and self.jump[t] < 1.8 * max((self.jump[k] for k in moving if abs(k - t) < 4), default=0):
                 continue  # a page rushing past or heavy shake: nothing here is a new shot
             usual = np.median(self.alien[max(1, t - 8) : t + 9])
-            if self.jump[t] > 0.5 and self.alien[t] > 0.4 + usual and self.area[t] > 0.25:
-                if all(self.jump[k] > 0.5 or self.area[k] < 0.75 * self.area[t] for k in beside):
+            if self.jump[t] > 0.5 and self.alien[t] > min(0.4 + usual, max(0.6, 2 * usual)) and self.area[t] > 0.25:
+                clear = self.scan.diff[t] > 1.4 * np.max(self.scan.diff[beside])
+                if all(self.jump[k] > 0.5 or self.area[k] < 0.75 * self.area[t] or clear and self.jump[k] < 0.6 * self.jump[t] for k in beside):
                     found[t] = (0.98 if self.alien[t] > 0.7 else 0.8), {}
             elif self.alien[t] < 0.4 and self.leap[t] > max(0.025, 4 * np.max(self.leap[[k for k in around if abs(k - t) < 4]])):
                 if self.jump[t] > 2 * np.max(self.jump[beside]) and self.scan.diff[t] > 1.7 * np.max(self.scan.diff[beside]):
                     size = float(np.exp(self.scan.step[t, 2]))
                     found[t] = 0.9, {"jump_cut": True} | ({"punch_in": round(size, 2)} if abs(size - 1) > 0.02 else {})
-        found = self.settled(found)
+        leaps = self.leaps(found)
+        found = self.settled({t: how for t, how in found.items() if t not in leaps})
         for t in np.flatnonzero(free & (self.scan.diff > 0.7)):
-            if not any(k in found for k in range(t - 2, t + 3)) and self.jumped(int(t)):
+            if not any(k in found or k in leaps for k in range(t - 2, t + 3)) and self.jumped(int(t)):
                 found[int(t)] = 0.6, {"jump_cut": True}
         return found
 
@@ -364,7 +396,7 @@ class Film:
         if min(blend, cover) > 0.25:
             return None
         conf = float(np.clip(1 - min(blend, cover), 0.5, 0.95))
-        if self.same(a, b):
+        if self.same(a, b) or self.goes_on(a, b):
             return None
         if blend < cover or (b - a) * self.frame_ms < 120:
             return a + 1, b, conf, {"type": "dissolve"}
@@ -460,6 +492,18 @@ def reach(signal: np.ndarray, least: float) -> int:
         return 0
     high = np.append(signal > 1.3 * np.percentile(signal, 60) + least, [False, False])
     return int(np.argmax(~high[:-1] & ~high[1:]))
+
+
+def found_again(one: np.ndarray, two: np.ndarray) -> float:
+    """Share of the blocks with detail in thumb `one` that are in thumb `two` as well, a little further on at most."""
+    there, reach = [], BLOCK * 3 // 2
+    for y in range(0, one.shape[0] - BLOCK + 1, BLOCK):
+        for x in range(0, one.shape[1] - BLOCK + 1, BLOCK):
+            block = one[y : y + BLOCK, x : x + BLOCK]
+            if block.std() > 4:
+                near = two[max(0, y - reach) : y + BLOCK + reach, max(0, x - reach) : x + BLOCK + reach]
+                there.append(cv2.matchTemplate(near, block, cv2.TM_CCOEFF_NORMED).max() > 0.8)
+    return float(np.mean(there)) if there else 0.0
 
 
 def cropped(wide: np.ndarray, tight: np.ndarray) -> float:

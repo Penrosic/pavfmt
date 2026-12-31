@@ -88,6 +88,20 @@ def test_a_zoom_is_seen_in_a_96_pixel_video(tmp_path):
     assert np.exp(Scan(save(tmp_path / "a.mp4", frames)).step[:, 2].sum()) == pytest.approx(1.12, abs=0.015)
 
 
+def test_a_quick_zoom_on_fine_print_is_measured_whole(tmp_path):
+    page = np.full((900, 700), 240, np.uint8)
+    for k in range(48):
+        cv2.putText(page, "the quick brown fox jumps over it 0123456789"[k % 9 :], (10, 20 + 18 * k), cv2.FONT_HERSHEY_SIMPLEX, 0.5, 40, 1, cv2.LINE_AA)
+    scan = Scan(save(tmp_path / "a.mp4", [view(page, 1.1 * 1.013**k) for k in range(20)]))
+    assert np.exp(scan.step[:, 2].sum()) == pytest.approx(1.013**19, abs=0.01)
+
+
+def test_a_whip_too_quick_to_track_is_measured(tmp_path):
+    wide = np.hstack([textured(k) for k in (9, 10, 11)])
+    frames = [wide[100 : 100 + H, x : x + W] for x in (0, 0, 0, 60, 170, 330, 530, 720, 850, 920, 940, 940)]
+    assert -Scan(save(tmp_path / "a.mp4", frames)).step[:, 0].sum() == pytest.approx(940, rel=0.06)
+
+
 def test_something_sliding_along_upright_stripes_is_not_the_camera(tmp_path):
     stripes = np.tile(np.repeat(np.array([40, 200, 90, 160, 60, 230, 120, 180], np.uint8), 60), (H, 1))
     frames = [stripes.copy() for _ in range(30)]

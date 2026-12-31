@@ -199,7 +199,7 @@ def _fit(one: _View, two: _View) -> tuple[np.ndarray, float]:
     if far or best[1] < 0.98:
         still = _agree(one.thumb, two.thumb)
         # Straight lines look the same wherever they slide along themselves, so a long step has to explain more than none.
-        if still > best[1] + (-0.01 if far else 0.02):
+        if still > best[1] + (-0.01 if far else 0.02) and (found is None or not _explains(one.image, two.image, found)):
             best = np.zeros(4), still
     if best[1] < 0.6:
         for dx, dy in _slides(one.thumb, two.thumb):
@@ -208,6 +208,26 @@ def _fit(one: _View, two: _View) -> tuple[np.ndarray, float]:
             if trust > best[1] + 0.1:
                 best = slide, trust
     return best
+
+
+def _explains(one: np.ndarray, two: np.ndarray, step: np.ndarray) -> bool:
+    """Whether a step tells clearly more of the change between two pictures than standing still does, and not in one spot only.
+
+    Counted in pixels: moving a small thumb blurs fine print more than a small step shifts it, so thumbs lean to standing still.
+    """
+    (mean, spread), (level, contrast) = ([v.item() for v in cv2.meanStdDev(x)] for x in (one, two))
+    gain = contrast / max(spread, 1)
+    now, old, along = (cv2.blur(x, (3, 3)) for x in (two, *(cv2.convertScaleAbs(x, None, gain, level - gain * mean) for x in (one, warp(one, step)))))
+    stays, slides = cv2.absdiff(now, old), cv2.absdiff(now, along)
+    went, held, changed = (cv2.compare(x, 3, cv2.CMP_GT) for x in (cv2.subtract(stays, slides), cv2.subtract(slides, stays), stays))
+    if cv2.countNonZero(went) < max(2 * cv2.countNonZero(held), 0.2 * cv2.countNonZero(changed), 12):
+        return False
+    return _wide(cv2.findNonZero(went).reshape(-1, 2), one.shape)
+
+
+def _wide(points: np.ndarray, shape: tuple[int, int]) -> bool:
+    """Points in one spot or along one line belong to an object, not to the picture."""
+    return np.linalg.eigvalsh(np.cov(points.T))[0] > (0.06 * min(shape)) ** 2
 
 
 def _slides(one: np.ndarray, two: np.ndarray) -> list[tuple[float, float]]:
@@ -243,8 +263,7 @@ def _track(one: _View, two: _View, centre: np.ndarray) -> np.ndarray | None:
     inside = inside.ravel() == 1
     if inside.sum() < max(12, 0.3 * len(a)):
         return None
-    # Points along one line belong to an object, not to the picture.
-    if np.linalg.eigvalsh(np.cov(a[inside].T))[0] < (0.12 * centre.min()) ** 2:
+    if not _wide(a[inside], one.image.shape):
         return None
     dx, dy = m[:, :2] @ centre + m[:, 2] - centre
     return np.array([dx, dy, np.log(np.hypot(m[0, 0], m[1, 0])), np.arctan2(m[1, 0], m[0, 0])])

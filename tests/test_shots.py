@@ -101,3 +101,50 @@ def test_a_card_that_fades_in_on_an_empty_page_joins_no_pictures(tmp_path):
     full[200:420, 90:390] = cv2.resize(textured(12), (300, 220))
     events, _ = found(tmp_path / "a.mp4", [page] * 15 + [cv2.addWeighted(page, 1 - k / 10, full, k / 10, 0) for k in range(1, 10)] + [full] * 20)
     assert [e[0] for e in events] == ["shot"]
+
+
+def page(*things, ink=60):
+    """A plain page with drawings (x, y, size, seed) on it."""
+    frame = np.full((640, 480), 245, np.uint8)
+    for x, y, size, seed in things:
+        frame[y : y + size, x : x + size] = np.where(cv2.resize(textured(seed)[:200, :200], (size, size)) > 120, 200, ink)
+    return frame
+
+
+def test_drawings_that_leap_about_on_one_page_are_no_new_shot_and_other_drawings_are(tmp_path):
+    leaping = [page((60 + 36 * (k // 4 % 3), 200 - 27 * (k // 4 % 2), 200, 21), (280, 400 + 36 * (k // 4 % 2), 160, 22)) for k in range(40)]
+    events, _ = found(tmp_path / "a.mp4", leaping + [page((150, 80, 240, 23), (40, 400, 170, 24))] * 20)
+    assert [e[:2] for e in events if e[0] != "shot"] == [("cut", 40)]
+
+
+def test_a_page_that_turns_dark_is_the_same_page(tmp_path):
+    light = page((40, 60, 200, 25), (260, 60, 180, 26), (40, 330, 290, 27))
+    assert not [e for e in found(tmp_path / "a.mp4", [light] * 20 + [255 - light] * 20)[0] if e[0] != "shot"]
+
+
+def test_pictures_taken_from_one_spot_and_shown_quickly_are_one_shot(tmp_path):
+    def crowd(k):
+        frame = view(textured(30))
+        frame[260:, :] = view(textured(31 + k))[260:, :]
+        return frame
+
+    steps = [crowd(k // 4) for k in range(32)]
+    events, _ = found(tmp_path / "a.mp4", [view(textured(50))] * 20 + steps + [view(textured(51))] * 20)
+    assert [e[1] for e in events if e[0] == "cut"] == [20, 52]
+
+
+def test_a_cut_amid_quick_action_is_found(tmp_path):
+    def action(seed, k):
+        frame = view(textured(seed), dx=8 * k - 80)
+        for n, x in enumerate(range(0, 480, 160)):  # smoke, spray, a crowd: most of the picture is new in every frame
+            frame[80:600, x : x + 92] = view(textured(seed + 5), dy=60 * (k % 5) - 120 + 50 * n)[80:600, x : x + 92]
+        return frame
+
+    events, _ = found(tmp_path / "a.mp4", [action(60, k) for k in range(20)] + [action(66, k) for k in range(20)])
+    assert [e[1] for e in events if e[0] == "cut"] == [20]
+
+
+def test_a_film_that_rises_out_of_black_begins_with_its_first_shot(tmp_path):
+    picture = view(textured(70))
+    events, _ = found(tmp_path / "a.mp4", [(picture * min(k / 20, 1)).astype(np.uint8) for k in range(50)])
+    assert [e[:3] for e in events if e[0] == "shot"] == [("shot", 0, 50)]
