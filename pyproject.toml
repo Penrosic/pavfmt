@@ -5,7 +5,7 @@ description = "Turns a video and its sound into a pack an AI can read, see and c
 readme = "README.md"
 requires-python = ">=3.11"
 dependencies = [
-    "av>=14",
+    "av>=17",
     "huggingface-hub>=0.30",
     "numpy>=2",
     "onnx-asr>=0.14",

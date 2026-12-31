@@ -506,7 +506,7 @@ dev = [
 
 [package.metadata]
 requires-dist = [
-    { name = "av", specifier = ">=14" },
+    { name = "av", specifier = ">=17" },
     { name = "huggingface-hub", specifier = ">=0.30" },
     { name = "numpy", specifier = ">=2" },
     { name = "onnx-asr", specifier = ">=0.14" },

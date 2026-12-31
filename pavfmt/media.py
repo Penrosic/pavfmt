@@ -347,7 +347,8 @@ class Media:
         if fmt == "gray" and not hdr and frame.format.name in PLANAR:
             image = _luma(frame, size)
         else:
-            image = frame.reformat(*size, "rgb24" if hdr else fmt, src_colorspace=space, interpolation=Interpolation.AREA).to_ndarray()
+            threads = 0 if width else 2  # all there are only pay where it shrinks: in full size they take up to four times the CPU
+            image = frame.reformat(*size, "rgb24" if hdr else fmt, src_colorspace=space, interpolation=Interpolation.AREA, threads=threads).to_ndarray()
         if hdr:
             image = _to_sdr(image, frame.color_trc)
             if fmt != "rgb24":
