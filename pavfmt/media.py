@@ -10,6 +10,7 @@ from typing import NamedTuple
 import av
 import numpy as np
 from av.video.reformatter import ColorTrc, Colorspace, Interpolation
+from scipy import ndimage
 
 HDR = (ColorTrc.SMPTE2084, ColorTrc.ARIB_STD_B67)
 
@@ -130,32 +131,63 @@ class Media:
         return np.ascontiguousarray(np.rot90(image, frame.rotation // 90)) if frame.rotation else image
 
     def audio(self, rate: int, channels: int, start: float = 0, end: float | None = None) -> np.ndarray:
-        """Sound in [start, end) ms as float32 (n, channels). Sample 0 is heard at `start` on the picture's clock."""
+        """Sound in [start, end) ms as float32 (n, channels). Sample 0 is heard at `start` on the picture's clock.
+
+        Two channels can be added without losing what they hold in opposite phase.
+        """
         end = self.duration_ms if end is None else min(end, self.duration_ms)
         total = round((end - start) * rate / 1000)
-        out = np.zeros((total, channels), np.float32)
         if not self.has_audio:
-            return out
+            return np.zeros((total, channels), np.float32)
         with av.open(str(self.path)) as box:
             stream = box.streams.audio[0]
             if start > 1000:
                 box.seek(int((start + self.origin - 500) / 1000 / stream.time_base), stream=stream, backward=True)
-            resampler = av.AudioResampler(format="flt", layout="stereo" if channels == 2 else "mono", rate=rate)
-            at = None
+            at, out = None, np.zeros((total, 1), np.float32)
             for frame in chain(self._decoded(box, stream), [None]):
                 if at is None:
                     if frame is None:
                         break
                     at = round((float(frame.pts * frame.time_base) * 1000 - self.origin - start) * rate / 1000)
+                    sides = min(frame.layout.nb_channels, 2)
+                    resampler = av.AudioResampler(format="flt", layout=("mono", "stereo")[sides - 1], rate=rate)
+                    out = np.zeros((total, sides), np.float32)
                 if at >= total:
                     break
                 for part in resampler.resample(frame):
-                    block = part.to_ndarray().reshape(-1, channels)
+                    block = part.to_ndarray().reshape(-1, sides)
                     low, high = max(at, 0), min(at + len(block), total)
                     if high > low:
                         out[low:high] = block[low - at : high - at]
                     at += len(block)
-        return out
+        if out.shape[1] == 1:
+            return np.repeat(out, channels, 1)
+        _agree(out, rate)
+        return out if channels == 2 else out.sum(1, keepdims=True) * np.float32(0.5**0.5)
+
+
+def _agree(sound: np.ndarray, rate: int) -> None:
+    """Lets the right channel follow the left at the times and pitches where the two are in opposite phase, so that adding them keeps what they hold.
+
+    One microphone wired with crossed poles does this: heard on two speakers, gone in mono. Ordinary stereo stays as it is, sample for sample.
+    """
+    hop, long = rate // 50, 30 * rate
+    window = np.sin(np.pi * (np.arange(2 * hop) + 0.5) / (2 * hop)).astype(np.float32)
+    change = np.zeros(len(sound), np.float32)
+    for at in range(0, len(sound), long):  # with a second on each side, which the averages below reach into
+        low, high = max(0, at - rate), min(len(sound), at + long + rate)
+        rows = np.lib.stride_tricks.sliding_window_view(np.pad(sound[low:high].T, ((0, 0), (hop, 3 * hop))), 2 * hop, axis=1)[:, ::hop]
+        left, right = np.fft.rfft(rows * window)
+        near = (25, 9)  # half a second and 225 Hz
+        both = ndimage.uniform_filter(np.square(np.abs(left)) + np.square(np.abs(right)), near)
+        against = ndimage.uniform_filter((left * right.conj()).real, near) < -0.15 * both  # sounds of their own on each side come to 0 +- 0.05
+        against &= both > 1e-5 * both.max()  # codecs fill what nobody hears with noise of any phase
+        if against.any():
+            parts = (np.fft.irfft((left - right) * against) * window)[: len(rows[0]) // 2 * 2]
+            whole = parts[::2].reshape(-1)
+            whole[hop:] += parts[1::2].reshape(-1)[:-hop]
+            change[at : at + long] = whole[hop + at - low :][: len(change[at : at + long])]
+    sound[:, 1] += change
 
 
 def _to_sdr(image: np.ndarray, curve: int) -> np.ndarray:

@@ -61,6 +61,44 @@ def test_a_stretch_of_sound_is_the_same_as_that_part_of_the_whole(tmp_path):
     assert len(part) == 2400 and np.allclose(part, whole[3200:5600], atol=1e-3)
 
 
+def heard(path, sound):
+    """What is read back from a clip that holds `sound`, float32 (n, channels) at 48 kHz."""
+    with av.open(str(path), "w") as box:
+        v, a = box.add_stream("ffv1", 10, width=16, height=16, pix_fmt="yuv420p"), box.add_stream("pcm_f32le", 48000, layout=("mono", "stereo")[sound.shape[1] - 1])
+        for _ in range(len(sound) // 4800):
+            box.mux(v.encode(av.VideoFrame.from_ndarray(np.zeros((16, 16, 3), np.uint8), "rgb24")))
+        frame = av.AudioFrame.from_ndarray(sound.astype(np.float32).reshape(1, -1), "flt", ("mono", "stereo")[sound.shape[1] - 1])
+        frame.sample_rate = 48000
+        box.mux([*a.encode(frame), *v.encode(None), *a.encode(None)])
+    return Media(path)
+
+
+def strength(sound, hz, rate):
+    return 2 * abs(np.mean(sound * np.exp(-2j * np.pi * hz * np.arange(len(sound)) / rate)))
+
+
+def test_a_voice_in_opposite_phase_is_kept_and_so_is_the_music(tmp_path):
+    t = np.arange(4 * 48000) / 48000
+    voice, music = 0.1 * np.sin(2 * np.pi * 700 * t) * (t > 2), 0.2 * np.sin(2 * np.pi * 200 * t)
+    media = heard(tmp_path / "a.mkv", np.stack([music + voice, music - voice], 1))
+    for rate, sound, whole in ((48000, media.audio(48000, 2).mean(1), 1), (16000, media.audio(16000, 1)[:, 0], 2**0.5)):
+        late = sound[round(2.5 * rate) : round(3.5 * rate)]
+        assert strength(late, 700, rate) == pytest.approx(0.1 * whole, rel=0.03)
+        assert strength(late, 200, rate) == pytest.approx(0.2 * whole, rel=0.03)
+
+
+def test_ordinary_stereo_is_not_touched(tmp_path):
+    rng = np.random.default_rng(0)
+    left, right, middle = 0.1 * rng.standard_normal((3, 2 * 48000)).astype(np.float32)
+    sound = np.stack([left + middle, right + middle], 1)
+    assert np.array_equal(heard(tmp_path / "a.mkv", sound).audio(48000, 2), sound)
+
+
+def test_one_channel_plays_on_both_sides_at_its_own_level(tmp_path):
+    sound = 0.5 * np.sin(np.arange(48000) * 0.1)[:, None].astype(np.float32)
+    assert np.array_equal(heard(tmp_path / "a.mkv", sound).audio(48000, 2), np.repeat(sound, 2, 1))
+
+
 def test_a_damaged_spot_is_skipped_and_mentioned(tmp_path):
     film(tmp_path / "a.mkv", [40 * i for i in range(20)], codec="libx264", size=(320, 240))
     data = bytearray((tmp_path / "a.mkv").read_bytes())
