@@ -68,11 +68,7 @@ def test_name_or_ai():
 @pytest.fixture
 def captions(tmp_path):
     """Two captions over a plain picture: one arrives word by word at frames 10 and 20, one replaces it at 40."""
-    try:
-        text.models.hf_hub_download(text.READ[0], "inference.onnx", revision=text.READ[1], local_files_only=True)
-        text.models.hf_hub_download(text.DETECT[0], "inference.onnx", revision=text.DETECT[1], local_files_only=True)
-        text.models.hf_hub_download(text.DRAFT[0], "inference.onnx", revision=text.DRAFT[1], local_files_only=True)
-    except Exception:
+    if not all(text.models.kept(repo, "inference.onnx", revision).is_file() for repo, revision in (text.READ, text.DETECT, text.DRAFT)):
         pytest.skip("model files are not on this machine")
     path = tmp_path / "a.mp4"
     with av.open(str(path), "w") as box:

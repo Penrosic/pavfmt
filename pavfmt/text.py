@@ -93,7 +93,8 @@ class Reader:
 
     @cache
     def net(self, repo: str, revision: str):
-        known = yaml.safe_load(models.fetch(repo, "inference.yml", revision).read_text("utf-8"))
+        listed = models.fetch(repo, "inference.yml", revision).read_text("utf-8")
+        known = yaml.load(listed, getattr(yaml, "CSafeLoader", yaml.SafeLoader))  # the loader in Python takes seconds for 18,000 letters
         letters = ["", *map(str, known["PostProcess"]["character_dict"]), " "]
         return models.session(models.fetch(repo, "inference.onnx", revision), THREADS), letters
 
