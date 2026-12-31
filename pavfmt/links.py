@@ -35,7 +35,7 @@ def anchors(events: list[Event]) -> list[tuple[float, str, Event]]:
     """Every picture moment a sound could belong to: (ms, what happens there, event)."""
     found = []
     for e in events:
-        if e.kind in ("cut", "flash", "appear", "change"):
+        if e.kind in ("cut", "flash", "appear", "change") and e.err < REACH / 2:  # what begins this vaguely lines up with nothing
             found.append((e.start, e.kind, e))
         elif e.kind == "text":
             if e.data.get("role") != "scene":  # filmed print does not arrive, the camera finds it

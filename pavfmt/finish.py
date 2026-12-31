@@ -1,0 +1,222 @@
+"""What a viewer knows at once and no single event says: how each shot was made, its colours, the part of the frame it fills, how its light changes, how it ends."""
+
+from __future__ import annotations
+
+import cv2
+import numpy as np
+
+from .core import Event, Job
+from .scan import BLOCK, Scan, block_likeness, chain, tiles, warp
+
+SQUARE = 6  # thumb pixels
+SAME = 5  # grey levels a square may change by while the picture counts as still
+HELD = 1000  # ms
+BAR = 0.03  # of the frame's height or width
+PLAIN = 3  # how far from grey a pixel of a black and white video may be, of 128
+SLOW = 500  # ms
+CLEAR = 12  # of 100, a change of light nobody misses
+STOPS = tuple(".!?…。！？।؟\"”’»)")
+LEAST = 1000  # ms a shot must last before a still picture can be told from people who hardly move
+
+
+def run(job: Job) -> None:
+    scan, threads = job.scan, cv2.getNumThreads()
+    cv2.setNumThreads(1)  # on pictures this small its own threads cost more than they save
+    try:
+        describe(job, scan)
+    finally:
+        cv2.setNumThreads(threads)
+    if (last := ending(job, blocks(scan.luma))).data:
+        job.events.append(last)
+
+
+def describe(job: Job, scan: Scan) -> None:
+    views = []
+    for shot in job.of("shot"):
+        a, b = clear(job, shot)
+        box = lit(scan.luma[a:b][:: max(1, (b - a) // 7)])
+        if min(box[1] - box[0], box[3] - box[2]) >= BLOCK:  # not one line of text on an empty page
+            shot.data |= made(scan, a, b, box)
+            if shot.data.get("made") != "graphics":
+                shot.data |= area(scan, a, b) | grey(scan, a, b)
+                views.append((shot.data, a, b))
+        known = job.of("transition") + [e for e in job.of("change") if "light" in e.data]
+        job.events += [e for e in light(scan, a, b) if not any(k.start < e.end and e.start < k.end for k in known)]
+    areas = [d["area"] for d, _, _ in views if "area" in d]
+    for d, a, b in views if areas else ():
+        if "area" not in d:  # its edge against the bars is too dark to be seen
+            d |= area(scan, a, b, areas)
+    # One brown wall is no old film: a tint has to lie over different views, and over every one.
+    if not all("grey" in d for d, _, _ in views) or len({d.get("setup") for d, _, _ in views}) < 2:
+        for d, _, _ in views:
+            if d.get("grey") == "tinted":
+                del d["grey"]
+
+
+def clear(job: Job, shot: Event) -> tuple[int, int]:
+    """First frame and frame after the last of a shot, without the joins at its ends."""
+    start = max([shot.start, *(j.end for j in job.of("transition") if j.start <= shot.start < j.end)])
+    end = min([shot.end, *(j.start for j in job.of("transition") if j.start < shot.end <= j.end)])
+    a, b = np.searchsorted(job.scan.ms, (start - 0.01, end - 0.01))
+    if b - a < 1:
+        a, b = np.searchsorted(job.scan.ms, (shot.start - 0.01, shot.end - 0.01))
+    return int(a), max(int(b), int(a) + 1)
+
+
+def made(scan: Scan, a: int, b: int, box: tuple[int, int, int, int]) -> dict:
+    """Pages, titles and flat animation, one picture that is held or moved, or a scene that lives. Nothing when it could be either."""
+    inside = slice(*box[:2]), slice(*box[2:])
+    # What light made has many greys and is never quite the same twice.
+    counts = [np.sort(np.bincount(f[inside].ravel(), minlength=256)) for f in scan.luma[a:b][:: max(1, (b - a) // 7)]]
+    few = np.median([c[-4:].sum() / c.sum() for c in counts])
+    at = np.unique(np.linspace(a + 1, b - 1, 100).astype(int)) if b - a > 1 else np.zeros(0, int)
+    changed = (scan.luma[at][:, *inside] != scan.luma[at - 1][:, *inside]).mean((1, 2))
+    life = np.median(changed[changed > 0.0005]) if (changed > 0.0005).any() else 0
+    if few - life > 0.25 or (smooth := plain(scan, a, b, box)) > 0.5 > life:
+        return {"made": "graphics"}
+    worst, low = steady(scan, a, b)
+    if worst > 0.9 and scan.ms[b - 1] - scan.ms[a] >= LEAST:
+        return {"made": "still"}
+    return {"made": "scene"} if few < 0.3 and few - life < 0.1 and smooth < 0.35 and low < 0.85 else {}
+
+
+def plain(scan: Scan, a: int, b: int, box: tuple[int, int, int, int]) -> float:
+    """Share of the picture without any grain or detail, as in a drawn gradient. The smallest copies cannot show it."""
+    if scan.small is None:
+        return 0.0
+    frames = scan.small[a:b][:: max(1, (b - a) // 3)]
+    top, bottom, left, right = (round(v * frames.shape[2] / scan.luma.shape[2]) for v in box)
+    return float((tiles(frames[:, top:bottom, left:right]).std(2) < 0.7).mean())
+
+
+def lit(frames: np.ndarray) -> tuple[int, int, int, int]:
+    """The part of the frames that is picture and not plain bars, as top, bottom, left, right. Empty when all is plain."""
+    rows, cols = (np.flatnonzero(np.ptp(frames, axis=axis).max(0) > 8) for axis in (2, 1))
+    return (int(rows[0]), int(rows[-1]) + 1, int(cols[0]), int(cols[-1]) + 1) if len(rows) and len(cols) else (0, 0, 0, 0)
+
+
+def area(scan: Scan, a: int, b: int, known: list[list[int]] = ()) -> dict:
+    """The box the picture fills, when plain bars stand on two sides of it, or the `known` box it does not leave."""
+    small = scan.luma if scan.small is None else scan.small
+    frames = small[a:b][:: max(1, (b - a) // 12)]
+    high, wide = frames.shape[1:]
+    top, bottom, left, right = lit(frames)
+    size, near = scan.media.width / wide, BAR * scan.media.height
+    box = [round(v * size) for v in (left, top, right - left, bottom - top)]
+    bars = min(top, high - bottom) >= BAR * high or min(left, wide - right) >= BAR * wide
+    if bars and min(edge(frames, top), edge(frames, bottom), edge(frames.swapaxes(1, 2), left), edge(frames.swapaxes(1, 2), right)) >= 0.3:
+        return {"area": box}
+    x, y, w, h = box
+    inside = lambda k: x > k[0] - near and y > k[1] - near and x + w < k[0] + k[2] + near and y + h < k[1] + k[3] + near
+    return next(({"area": k} for k in known if inside(k)), {})
+
+
+def edge(frames: np.ndarray, at: int) -> float:
+    """Share of a line across the frames where picture and bar meet sharply. The rim of the frame is as sharp as can be."""
+    if at in (0, frames.shape[1]):
+        return 1.0
+    return float((np.abs(frames[:, at].astype(int) - frames[:, at - 1]) > 6).any(0).mean())
+
+
+def grey(scan: Scan, a: int, b: int) -> dict:
+    """Is the picture black and white, perhaps with one tint over all of it, as old film has?"""
+    tint = scan.chroma[a:b][:: max(1, (b - a) // 4)].astype(np.float32) - 128
+    if np.percentile(np.abs(tint), 99) < PLAIN:
+        return {"grey": "plain"}
+    rows, cols = tint.shape[1:3]
+    luma = scan.luma[a:b][:: max(1, (b - a) // 4), : rows * 2, : cols * 2].reshape(-1, rows, 2, cols, 2).mean((2, 4)).ravel() / 255
+    fit = np.stack([np.ones_like(luma), luma, luma**2], 1)
+    flat = tint.reshape(-1, 2)
+    off = flat - fit @ np.linalg.lstsq(fit, flat, rcond=None)[0]
+    return {"grey": "tinted"} if np.percentile(np.abs(off), 99) < PLAIN else {}
+
+
+def steady(scan: Scan, a: int, b: int) -> np.ndarray:
+    """How exactly the picture goes where the camera takes it, 0..1, in the block one in 20 and one in 7 are worse than, at the worst moment."""
+    middle, found = (a + b) // 2, [np.ones(2)]
+    for i in np.unique(np.linspace(a, b - 1, 7).astype(int)):
+        one, two, seen = carried(scan, min(i, middle), max(i, middle))
+        alike = block_likeness(one[None], two[None])[0][seen]
+        alike = alike[~np.isnan(alike)]
+        if len(alike) >= 4:
+            found.append(np.percentile(alike, (5, 15)))
+    return np.min(found, axis=0)
+
+
+def carried(scan: Scan, a: int, b: int) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Frame a moved to where the camera is in frame b, frame b, and which blocks both show."""
+    small = scan.luma.shape[2] / scan.media.width
+    step = chain(scan.step[a + 1 : b + 1]) * (small, small, 1, 1)
+    seen = tiles(warp(np.full_like(scan.luma[a], 255), step, cv2.BORDER_CONSTANT)[None])[0].min(1) > 250
+    return warp(scan.luma[a], step), scan.luma[b], seen
+
+
+def blocks(luma: np.ndarray) -> np.ndarray:
+    """Average brightness of every small square of every frame."""
+    n, rows, cols = len(luma), luma.shape[1] // SQUARE, luma.shape[2] // SQUARE
+    return luma[:, : rows * SQUARE, : cols * SQUARE].reshape(n, rows, SQUARE, cols, SQUARE).mean((2, 4), dtype=np.float32).reshape(n, -1)
+
+
+def light(scan: Scan, a: int, b: int) -> list[Event]:
+    """Light that slowly rises, sinks or comes and goes on the whole picture, not something bright that moves through it."""
+    every = max(1, round(200 / scan.media.frame_ms))
+    level = blocks(scan.luma[a:b:every]) / 2.55
+    if len(level) < 5:
+        return []
+    mean = level.mean(1)
+    mean = np.median([np.r_[mean[0], mean[:-1]], mean, np.r_[mean[1:], mean[-1]]], 0)  # without single flashes
+    turns, up = [0], 0
+    for i in range(1, len(mean)):  # turning points, small ripples aside
+        last = turns[-1]
+        if up * (mean[i] - mean[last]) > 0:
+            turns[-1] = i
+        elif abs(mean[i] - mean[last]) > max(5, 0.15 * max(mean[i], mean[last])):
+            up = np.sign(mean[i] - mean[last])
+            turns.append(i)
+    found = []
+    for i, j in zip(turns, turns[1:]):
+        change = level[j] - level[i]
+        if abs(mean[j] - mean[i]) < CLEAR or (change * (mean[j] - mean[i]) > 0).mean() < 0.8:
+            continue
+        done = np.abs(mean[i : j + 1] - mean[i]) / abs(mean[j] - mean[i])
+        start = a + (i + np.flatnonzero(done < 0.05)[-1]) * every
+        end = a + (i + np.flatnonzero(done > 0.95)[0]) * every
+        if scan.ms[end] - scan.ms[start] < SLOW:
+            continue
+        one, two, seen = carried(scan, start, end)
+        one, two = (t - t.mean(1, keepdims=True) for t in (tiles(f[None])[0][seen] for f in (one, two)))
+        alike = (one * two).sum(1) / np.sqrt((one**2).sum(1) * (two**2).sum(1) + 1)
+        if len(alike) and np.median(alike) > 0.5:  # the same things in another light
+            data = {"box": [0, 0, scan.media.width, scan.media.height], "light": round(float(mean[j] / max(mean[i], 1)), 2)}
+            found.append(Event("picture", "change", float(scan.ms[start]), float(scan.ms[end]), 0.8, 200, "finish", data))
+    return found
+
+
+def ending(job: Job, level: np.ndarray) -> Event:
+    """How the video stops: how long the last picture stands, whether it leads into the first, what is cut off."""
+    end, data = job.media.duration_ms, {}
+    back = level[::-1]
+    apart = (np.maximum.accumulate(back) - np.minimum.accumulate(back)).max(1)
+    held = int((apart < SAME).sum())
+    start = float(job.scan.ms[len(level) - held])
+    if any(e.end > start for e in job.of("camera", "move")):
+        start = max(e.end for e in job.of("camera", "move"))
+    if end - start >= HELD:
+        data["still_for"] = round(end - start)
+    if loops(level, job.scan.luma):
+        data["loops"] = True
+    said = job.of("speech")
+    whole = [e.data["text"].rstrip().endswith(STOPS) for e in said]
+    if said and end - said[-1].end < 700 and any(whole) and not whole[-1]:  # some recognisers never write a stop
+        data["cut_off"] = "speech"
+    return Event("picture", "ending", start, end, 0.9, job.media.frame_ms, "finish", data)
+
+
+def loops(level: np.ndarray, luma: np.ndarray) -> bool:
+    """The picture goes away from the first frame and comes back: the step from the last to the first is no larger than those beside it."""
+    if len(level) < 10 or min(luma[0].std(), luma[-1].std()) < 3:
+        return False
+    far = lambda one, two: np.abs(one - two).max(-1)  # where it differs most: one changed word is no loop
+    near = np.concatenate([far(level[1:6], level[:5]), far(level[-5:], level[-6:-1])])
+    least = max(1.5 * float(np.median(near)), 4)
+    return bool(far(level[-1], level[0]) < least and far(level, level[0]).max() > max(1.5 * least, 20))

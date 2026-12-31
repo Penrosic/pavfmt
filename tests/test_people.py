@@ -1,7 +1,7 @@
 import numpy as np
 
 from pavfmt.core import Event
-from pavfmt.people import Face, _describe, _name, _near
+from pavfmt.people import Face, _describe, _name, _near, _size
 
 
 def face(x, y, size, mark=None) -> Face:
@@ -12,6 +12,13 @@ def face(x, y, size, mark=None) -> Face:
 def test_the_same_face_moves_a_little_between_frames():
     a, b, c = (face(*at).rows[0] for at in ((100, 100, 80), (120, 110, 84), (400, 100, 80)))
     assert _near(a, b) and not _near(a, c)
+
+
+def test_a_turned_face_counts_when_it_stays_and_a_single_doubtful_hit_does_not():
+    row = lambda score: np.array([0, 0, 40, 50, *[0.0] * 10, score])
+    stays = lambda tries, *scores: Face([row(s) for s in scores]).stays(tries)
+    assert stays(8, 0.75, 0.72, 0.78, 0.71) and stays(1, 0.9)
+    assert not stays(1, 0.78) and not stays(8, 0.75, 0.75)
 
 
 def test_one_person_keeps_a_number_across_shots_and_two_in_a_shot_differ():
@@ -25,8 +32,17 @@ def test_one_person_keeps_a_number_across_shots_and_two_in_a_shot_differ():
 def test_size_ignores_the_bars_of_a_letterboxed_clip():
     shot = Event("picture", "shot", 0, 1000)
     _describe(shot, [face(400, 700, 380)], np.array([0, 340, 1080, 1580]), 1)
-    assert (shot.data["faces"], shot.data["size"]) == (1, "close")
+    assert (shot.data["faces"], shot.data["size"]) == (1, "medium close-up")
     assert shot.data["people"][0]["where"] == "centre"
     empty = Event("picture", "shot", 0, 1000)
     _describe(empty, [], np.array([0, 0, 1080, 1920]), 1)
     assert empty.data == {"faces": 0}
+
+
+def test_size_is_where_the_lower_edge_cuts_the_body_in_a_tall_and_in_a_wide_picture():
+    said = lambda box, picture: _size(np.array(box, float), np.array(picture))
+    for picture in ([0, 0, 1920, 1080], [0, 0, 608, 1080]):
+        at = {below: said([300, 1080 - below * 100, 80, 100], picture) for below in (1.4, 2.6, 4, 6.5, 9)}
+        assert list(at.values()) == ["close-up", "medium close-up", "medium shot", "medium long shot", "long shot"]
+        assert said([200, 20, 800, 1000], picture) == "extreme close-up"
+        assert said([300, 500, 12, 15], picture) == "extreme long shot"

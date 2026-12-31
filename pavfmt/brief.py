@@ -37,6 +37,12 @@ MOVES = {
     "shake": "picture shakes",
 }
 ACROSS = ("camera", "music", "section", "ambience", "duck", "silence")  # kinds that may run over many shots
+LOOKS = {  # what is told of a shot only once for the whole video
+    ("made", "graphics"): "Probably drawn or rendered on a computer",
+    ("made", "still"): "Probably one still picture, held or moved",
+    ("grey", "plain"): "Black and white",
+    ("grey", "tinted"): "Black and white with a tint, as old film",
+}
 STAGES = {
     "shots": "cuts and joins",
     "motion": "camera and motion",
@@ -124,6 +130,10 @@ def tell(e: dict, link: str = "", where=box, way=way) -> str:
         parts.append(f"{d.get('colour', '')} flash".strip())
     elif kind == "freeze":
         parts.append("picture frozen, as if playback stopped")
+    elif kind == "ending":
+        parts += [f"the last picture stands still for {d['still_for'] / 1000:.1f} s"] if d.get("still_for") else []
+        parts += ["the last sentence breaks off"] if d.get("cut_off") else []
+        parts += ["the last frame leads into the first, so it loops"] if d.get("loops") else []
     elif kind == "speed":
         parts.append(f"playback speed goes from x{d['from']:g} to x{d['to']:g}")
     elif kind == "text":
@@ -929,6 +939,7 @@ class Brief:
                 f"Pace: median shot {median(lengths) / 1000:.2f} s, shortest {clock(min(lengths))} s ({order[0]['id']}), "
                 f"longest {clock(max(lengths))} s ({order[-1]['id']}). Mean by thirds of the video: {means[0]:.2f}, {means[1]:.2f}, {means[2]:.2f} s."
             )
+        lines += self.looks()
         again = [f"person {who} in {', '.join(ids[:12])}{' and more' if len(ids) > 12 else ''}" for who, ids in sorted(self.faces.items()) if len(ids) > 1]
         if again:
             lines.append(f"Faces that come back: {'; '.join(again[:12])}.")
@@ -959,7 +970,7 @@ class Brief:
             mine = [e for e in self.of("speech") if str(e["data"].get("speaker")) == who]
             share = long(who) / (self.end - self.start)
             usual = f", usually {self.norms[who]:.0f} words a minute" if who in self.norms else ""
-            voices.append(f"{who} talks {share:.0%} of the time in {many(len(mine), 'sentence')}{usual}")
+            voices.append(f"{who} talks {share:.0%} of the time in {many(len(mine), 'sentence')}{usual}{self.unseen(mine)}")
         voices += [f"and {len(self.speakers) - 8} more"] if len(self.speakers) > 8 else []
         lines += [f"Voices: {'; '.join(voices)}."] if voices else []
         for e in self.of("loudness"):
@@ -973,10 +984,43 @@ class Brief:
             when = "right when" if abs(gap) < 17 else f"{abs(gap)} ms {'after' if gap > 0 else 'before'}"
             what = {"cut": "a cut", "appear": "something appears", "stop": "something stops", "change": "something changes", "zoom": "a zoom starts"}
             lines.append(f"Habit: {h['times']} of {many(h['of'], h['shape'])} come {when} {what.get(h['moment'], 'a ' + h['moment'])}.")
+        lines += [f"Ends: {tell(e)}." for e in self.of("ending")]
         alone = [self.by_id[i] for i in self.sync.get("unpaired_sounds", []) if i in self.by_id and self.start <= self.by_id[i]["start"] < self.end]
         if alone and not self.overview:
             lines.append("Effects with nothing on screen to match: " + ", ".join(f"{e['data'].get('shape', 'sound')} {clock(e['start'])}" for e in alone[:12]) + ".")
         return [f"- {line}" for line in lines]
+
+    def looks(self) -> list[str]:
+        """How the shots were made, their lack of colour, and bars around the picture."""
+        kinds = {name: [s["id"] for s in self.shots if s["data"].get(key) == value] for (key, value), name in LOOKS.items()}
+        near, areas = 0.03 * max(self.source["width"], self.source["height"]), []
+        for s in self.shots:
+            if area := s["data"].get("area"):
+                area = next((a for a in areas if max(abs(x - y) for x, y in zip(a, area)) < near), area)
+                areas.append(area)
+                kinds.setdefault(f"Plain bars around the picture, which fills only {box(area)}", []).append(s["id"])
+        return [f"{name}: {self.row(ids)}." for name, ids in kinds.items() if ids]
+
+    def unseen(self, said: list[dict]) -> str:
+        """In which shots a voice is heard while nobody's face is on screen."""
+        inside = lambda s: sum(max(0, min(e["end"], s["end"]) - max(e["start"], s["start"])) for e in said)
+        heard = [s for s in self.shots if inside(s) > 300]
+        unseen = [s["id"] for s in heard if not s["data"].get("faces")]
+        if not self.faces or not unseen:  # that no face was found at all is said elsewhere
+            return ""
+        return ", never with a face on screen" if len(unseen) == len(heard) else f", no face on screen meanwhile in {self.row(unseen)}"
+
+    def row(self, ids: list[str]) -> str:
+        """Shots by name, neighbours as one stretch: S01-S04, S06. Only counted when the list would be long."""
+        runs: list[list[str]] = []
+        for i in ids:
+            if runs and self.place[i] == self.place[runs[-1][-1]] + 1:
+                runs[-1].append(i)
+            else:
+                runs.append([i])
+        if len(ids) == len(self.shots) > 1:
+            return "every shot"
+        return f"{len(ids)} of {len(self.shots)} shots" if len(runs) > 8 else ", ".join("-".join(dict.fromkeys((r[0], r[-1]))) for r in runs)
 
 
 def items(timeline: dict, start: float = 0, end: float = float("inf"), prefix: str = "W", part: int | None = None) -> list[dict]:

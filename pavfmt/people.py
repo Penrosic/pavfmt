@@ -14,7 +14,16 @@ from .text import inside_bars
 FIND = "opencv/face_detection_yunet", "face_detection_yunet_2023mar.onnx", "3cc26e7f1014a5ee5d74a42acee58bafc9d0a310"
 TELL = "opencv/face_recognition_sface", "face_recognition_sface_2021dec.onnx", "3d7082438a6e4551e840c9b2bb60b71e8da4b524"
 SIDE = 640  # longest side faces are looked for at
+SIZES = (  # face heights seen from the top of the face down
+    (0, "extreme close-up"),
+    (1.8, "close-up"),  # neck
+    (3, "medium close-up"),  # chest
+    (5, "medium shot"),  # waist
+    (7.5, "medium long shot"),  # knees
+    (12, "long shot"),  # feet
+)
 SAME = 0.4  # likeness of two faces above which they are one person
+MAYBE, SURE = 0.7, 0.8  # what the finder must score: turned faces lie between the two, and once in a while a round thing
 
 
 @dataclass
@@ -29,6 +38,11 @@ class Face:
     def box(self) -> np.ndarray:
         return np.median([r[:4] for r in self.rows], axis=0)
 
+    def stays(self, tries: int) -> bool:
+        """Seen in enough of the frames looked at, and more than once if no frame was sure."""
+        sure = max(r[14] for r in self.rows) >= SURE
+        return len(self.rows) >= max(1 if sure else 2, 0.4 * tries)
+
 
 def run(job: Job) -> None:
     media, shots = job.media, job.of("shot")
@@ -37,7 +51,7 @@ def run(job: Job) -> None:
     picks = {i: n for n, shot in enumerate(shots) for i in _moments(job, shot)}
     ratio = min(1, SIDE / max(media.width, media.height))
     cv2.utils.logging.setLogLevel(cv2.utils.logging.LOG_LEVEL_ERROR)  # it warns about a GPU nobody asked for
-    finder = cv2.FaceDetectorYN.create(str(models.fetch(*FIND)), "", (320, 320), 0.8, 0.3, 50)
+    finder = cv2.FaceDetectorYN.create(str(models.fetch(*FIND)), "", (320, 320), MAYBE, 0.3, 50)
     teller = cv2.FaceRecognizerSF.create(str(models.fetch(*TELL)), "")
     seen: list[list[Face]] = [[] for _ in shots]
     looked = [0] * len(shots)
@@ -56,7 +70,7 @@ def run(job: Job) -> None:
                 face.marks.append(teller.feature(teller.alignCrop(bgr, row)).ravel().copy())
     _name(seen)
     for shot, faces, tries in zip(shots, seen, looked):
-        steady = [f for f in faces if len(f.rows) >= max(1, 0.4 * tries)]
+        steady = [f for f in faces if f.stays(tries)]
         _describe(shot, sorted(steady, key=lambda f: -f.box[3]), inside_bars(job, shot.start, shot.end), 1 / ratio)
     if not any(s.data.get("faces") for s in shots):
         job.absent.append(f"No faces: {len(picks)} frames were searched, at least one per shot.")
@@ -95,10 +109,8 @@ def _describe(shot: Event, faces: list[Face], picture: np.ndarray, ratio: float)
     shot.data["faces"] = len(faces)
     if not faces:
         return
-    x, (w, h) = picture[0], picture[2:] - picture[:2]
-    tall = min(h, 1.25 * w)  # a tall phone picture shows more body for the same face
-    share = faces[0].box[3] * ratio / tall
-    shot.data["size"] = "close" if share > 0.27 else "medium" if share > 0.1 else "wide"
+    x, w = picture[0], picture[2] - picture[0]
+    shot.data["size"] = _size(faces[0].box * ratio, picture)
     shot.data["people"] = [
         {
             "person": f.person,
@@ -108,6 +120,17 @@ def _describe(shot: Event, faces: list[Face], picture: np.ndarray, ratio: float)
         }
         for f in faces
     ]
+
+
+def _size(face: np.ndarray, picture: np.ndarray) -> str:
+    """The editor's word for how close a shot is, from where the lower edge of the picture cuts the body.
+
+    Counted in face heights from the top of the face, so that a tall phone picture and a wide one are judged alike.
+    """
+    if face[3] > 0.85 * (picture[3] - picture[1]):
+        return SIZES[0][1]
+    seen = (picture[3] - face[1]) / face[3]
+    return next((name for most, name in SIZES[1:] if seen < most), "extreme long shot")
 
 
 def _where(at: float, start: float, length: float) -> str:

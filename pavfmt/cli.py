@@ -123,7 +123,13 @@ def measure(job: Job, video: Path, folder: Path) -> dict:
         t.join()
     for side in sides:  # what one chain has read once is not read again for the pictures
         vars(job).update({k: v for k, v in vars(side).items() if k in ("scan", "audio", "mono16")})
-    events = number([e for side in sides for e in side.events])
+    job.events = [e for side in sides for e in side.events]
+    if job.of("shot"):
+        try:
+            import_module(".finish", __package__).run(job)
+        except Exception as problem:  # the rest stands without it
+            job.warnings.append(f"Measuring how the shots were made and how it ends failed: {type(problem).__name__}: {problem}"[:300])
+    events = number(job.events)
     if "scan" in vars(job):
         tint(events, job.scan, (job.media.width, job.media.height))
     links, sync = join(events, job.media.duration_ms, job.media.frame_ms)
