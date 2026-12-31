@@ -55,6 +55,8 @@ class Media:
     Sound that starts before the picture or outlasts it is kept: the first or last picture stands still for that long, as in a player.
     """
 
+    threads = 8  # of a decoder. Each holds a few frames, and while other work goes on, as in a run, 4 are as fast
+
     def __init__(self, path: Path, track: int | None = None):
         """`track` is the sound track to read, counted from 1. Without it: the one a player starts with, or the next one if that is silent."""
         self.path = Path(path)
@@ -269,7 +271,7 @@ class Media:
     def _open(self):
         box = av.open(str(self.path))
         code = box.streams[self.picture].codec_context
-        code.thread_type, code.thread_count = "AUTO", 4  # each holds a few frames: 20 were no faster and took 150 MB more at 1080p
+        code.thread_type, code.thread_count = "AUTO", self.threads
         return box
 
     def _reach(self, box, first: int, pick: Iterable[int] | None = None) -> tuple:

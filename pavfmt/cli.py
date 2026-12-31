@@ -168,6 +168,7 @@ def measure(job: Job, video: Path, folder: Path) -> dict:
     say(f"{video.name}: {job.media.duration_ms / 1000:.1f} s, {len(job.media.times)} frames")
     mark, saved, done = f"{SCHEMA} {tool()} {fingerprint(video)} {job.media.track}", folder / ".work", []
     names = ("shots", "speech") if job.media.has_audio else ("shots",)
+    job.media.threads = 4
     with ThreadPoolExecutor(len(AHEAD)) as early:
         for name, beside in AHEAD.items():
             if beside in names and not (saved / f"{name}.json").is_file():
@@ -215,6 +216,7 @@ def finish(timeline: dict, job: Job, folder: Path) -> dict:
     from .check import doubled
 
     begun = time.time()
+    job.media.threads = 8  # nothing else runs by now
     if parts := brief.split(timeline):
         timeline["parts"] = parts
     short = job.media.duration_ms <= sheets.SHORT
