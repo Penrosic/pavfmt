@@ -486,3 +486,25 @@ def test_a_card_that_fades_while_it_moves_has_its_own_colour(arrives):
     card = Event("picture", "move", 0, 400, data={"box_from": low, "box_to": high} if arrives else {"box_from": high, "box_to": low})
     tint([card], scan, (540, 960))
     assert brief.colour(card.data["colour"]) == "orange"
+
+
+def test_a_misquoted_phrase_is_found_and_called_near():
+    said = "we brought nine green umbrellas to the ferry before the mill".split()
+    words = [event("word", 200 * i, 200 * i + 150, "voice", id=f"word{i}", text=w, speaker="V1") for i, w in enumerate(said)]
+    made = timeline([*SHOTS, *words, event("text", 100, 900, "text", text="log in", role="ui"), event("text", 1200, 1900, "text", id="t2", text="前提是你得自己配", role="caption")])
+    exact = brief.find(made, [], "green umbrellas")
+    assert exact.startswith("0.60-0.95 said") and "Near" not in exact and "\n" not in exact
+    near = brief.find(made, [], "nine grey umbrella")
+    assert near.splitlines()[0].endswith("Near it:") and near.splitlines()[1].startswith("0.40-0.95 said") and len(near.splitlines()) == 2
+    assert brief.find(made, [], "login").startswith("0.10-0.90 shown") and brief.find(made, [], "你得自己").startswith("1.20-1.90 shown")
+    assert brief.find(made, [], "purple elephant") == "" == brief.find(made, [], "nine grey umbrella", near=False)
+
+
+def test_what_is_unlike_the_rest_is_pointed_out_and_nothing_else():
+    shots = [event("shot", t, t + 1000, id=f"S{t // 1000 + 1:02d}", n=t // 1000 + 1) for t in range(0, 9000, 1000)]
+    joins = [event("cut", t, id=f"cut{t}") for t in range(1000, 9000, 1000)]
+    assert "Unlike the rest" not in brief.render(timeline(shots + joins, 9000), [])
+    joins[4] = event("transition", 4900, 5100, id="join", type="dissolve")
+    flicker = [event("text", t, t + (900 if t else 120), "text", id=f"text{t}", text=f"line {t}", role="title") for t in range(0, 8000, 1000)]
+    text = brief.render(timeline(shots + joins + flicker, 9000), [])
+    assert "## Unlike the rest\n0.00 text of 3 frames, “line 0”, the only one · 4.90 dissolve, the only one\n" in text

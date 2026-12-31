@@ -41,7 +41,7 @@ def asked(pack: Pack, what: list[str]) -> list[str]:
             found += [t for w in run for t in w.split(",") if t]
         else:
             whole = " ".join(run)
-            found += [whole] if len(run) == 1 or find(pack.timeline, pack.findings, whole) else run
+            found += [whole] if len(run) == 1 or find(pack.timeline, pack.findings, whole, near=False) else run
     return found
 
 

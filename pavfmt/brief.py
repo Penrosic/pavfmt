@@ -9,7 +9,9 @@ import colorsys
 import re
 from bisect import bisect_left, bisect_right
 from collections import Counter, defaultdict
+from difflib import SequenceMatcher
 from functools import cached_property
+from itertools import accumulate
 from statistics import median
 
 from . import screens
@@ -832,6 +834,36 @@ class Brief:
         parts = [f"{clock(e['start'])} {tell(e).removeprefix('music: ')}" for e in self.of("section") if e["end"] - e["start"] >= least]
         return lines + ([f"- music, part by part: {' · '.join(parts)}"] if parts else [])
 
+    def odd(self) -> list[str]:
+        """The few moments that are unlike all others of their sort: where a joke, a trick or a mistake hides."""
+        frame, beats = 1000 / self.source["fps"], self.sync.get("beats") or {}
+        joins, sounds, texts = self.of("cut", "transition"), self.of("effect"), [e for e in self.of("text") if e["data"].get("role") != "scene"]
+        alone = set(self.sync.get("unpaired_sounds", []))
+        sorts = [  # what is compared, and what each is called
+            [(e, "straight cut" if e["kind"] == "cut" else tell(e)) for e in joins],
+            [(e, "sound without anything on screen" if e["id"] in alone else "") for e in sounds],
+            [(e, e["data"].get("shape", "")) for e in sounds],
+            [(e, f"text of {many(round((e['end'] - e['start']) / frame), 'frame')}, “{named(e['data']['text'])}”" if e["end"] - e["start"] < 5.5 * frame else "") for e in texts],
+            [(e, f"{round((e['end'] - e['start']) / frame)}-frame shot" if e["data"].get("insert") and e["end"] < self.end - 1 and e["start"] > self.start else "") for e in self.shots],
+            [(e, f"sentence of {e['data'].get('speaker')}") for e in self.of("speech")],
+            [(e, "cut off the beat" if self.beat_at(e["start"]) == ", off the beat" else "") for e in self.of("cut") if beats.get("on_purpose")],
+        ]
+        found = []
+        for sort in sorts:
+            groups = defaultdict(list)
+            for e, name in sort:
+                groups[name].append(e)
+            usual = max(map(len, groups.values()), default=0)
+            found += [(len(sort) / len(group), group, name) for name, group in groups.items() if name and len(group) <= 2 and usual >= 5 and usual > len(sort) / 2]
+        rare = {"flash": "flash", "freeze": "frozen picture", "speed": "change of playback speed"}
+        found += [(8 / len(group), group, name) for kind, name in rare.items() if 0 < len(group := self.of(kind)) <= 2]
+        best, taken = [], set()
+        for _, group, name in sorted(found, key=lambda f: -f[0]):
+            if group[0]["start"] not in taken and len(best) < 3:
+                taken.add(group[0]["start"])
+                best.append((group[0]["start"], f"{' and '.join(clock(e['start']) for e in group)} {name}, the only {('one', 'two')[len(group) - 1]}"))
+        return [line for _, line in sorted(best)]
+
     def patterns(self) -> list[str]:
         lines = []
         lengths = [s["end"] - s["start"] for s in self.shots]
@@ -990,6 +1022,7 @@ def _write(timeline: dict, findings: list[dict], detail: int, part: int | None =
     out = [title, "\n".join([*b.facts(), b.reading(everything)]).rstrip(), "## How to read this\n" + how]
     out += [f"## Pictures\n{files}"] if (files := b.files()) else []
     out += ["## Across shots\n" + "\n".join(w)] if (w := b.whole()) else []
+    out += ["## Unlike the rest\n" + " · ".join(o)] if (o := b.odd()) else []
     place = len(out)
     if not overview:
         usual = f"Unless told otherwise: {', '.join(b.usual.values())}.\n" if b.usual else ""
@@ -1093,22 +1126,60 @@ def around(timeline: dict, start: float, end: float) -> str:
     return "\n".join(lines)
 
 
-def find(timeline: dict, findings: list[dict], phrase: str) -> str:
-    """Every time a phrase is said, shown or noted. It may run over several captions or words."""
-    plain = lambda text: re.findall(r"\w+", text.lower())
-    want = plain(phrase)
+def find(timeline: dict, findings: list[dict], phrase: str, near: bool = True) -> str:
+    """Every time a phrase is said, shown or noted. It may run over several captions or words.
+
+    When it is nowhere, what comes `near` it: names are misheard and people misquote."""
+    want = "".join(_tokens(phrase))
     b = Brief(timeline, findings, FULL, 0, timeline["source"]["duration"])
-    lines = []
-    for how, kind in (("said", "word"), ("shown", "text")):
-        row = [(token, e) for e in b.of(kind) for token in plain(e["data"]["text"])]
-        for i in range(len(row) - len(want) + 1):
-            if want and [token for token, _ in row[i : i + len(want)]] == want:
-                first, last = row[i][1], row[i + len(want) - 1][1]
-                if last["start"] - first["end"] > 2000:
-                    continue
-                around = " ".join(dict.fromkeys(e["data"]["text"] for _, e in row[max(0, i - 4) : i + len(want) + 4])) if kind == "word" else first["data"]["text"]
-                shot = b.shots[max(0, bisect_right(b.starts, first["start"] + 1) - 1)]["id"]
-                who = f" by {first['data']['speaker']}" if kind == "word" and len(b.speakers) > 1 else ""
-                lines.append((first["start"], f"{clock(first['start'])}-{clock(last['end'])} {how}{who} in {shot}: “{around}”"))
-    lines += [(f["start"], f"{span(f)} a reader saw: {f['text']}") for f in findings if phrase.lower() in f["text"].lower()]
-    return "\n".join(line for _, line in sorted(lines))
+    rows = {how: [(token, e) for e in b.of(kind) for token in _tokens(e["data"]["text"])] for how, kind in (("said", "word"), ("shown", "text"))}
+    hits = [(how, i, j) for how, row in rows.items() for i, j in _places([token for token, _ in row], want)]
+    noted = [f for f in findings if phrase.lower() in f["text"].lower()]
+    like = not hits and not noted
+    if like and near:
+        close = [(ratio, how, i, j) for how, row in rows.items() for ratio, i, j in _alike([token for token, _ in row], want, len(_tokens(phrase)))]
+        hits = [hit for _, *hit in sorted(close, reverse=True)[:5]]
+    lines = [(f["start"], f"{span(f)} a reader saw: {f['text']}") for f in noted]
+    for how, i, j in hits:
+        row = rows[how]
+        first, last = row[i][1], row[j][1]
+        if last["start"] - first["end"] > 2000:
+            continue
+        around = " ".join(dict.fromkeys(e["data"]["text"] for _, e in row[max(0, i - 4) : j + 5])) if how == "said" else first["data"]["text"]
+        shot = b.shots[max(0, bisect_right(b.starts, first["start"] + 1) - 1)]["id"]
+        who = f" by {first['data']['speaker']}" if how == "said" and len(b.speakers) > 1 else ""
+        lines.append((first["start"], f"{clock(first['start'])}-{clock(last['end'])} {how}{who} in {shot}: “{around}”"))
+    head = [f"“{phrase}” is not said or shown as measured. Near it:"] if like and lines else []
+    return "\n".join(head + [line for _, line in sorted(lines)])
+
+
+def _tokens(text: str) -> list[str]:
+    return re.findall(r"\w+", text.lower())
+
+
+def _places(tokens: list[str], want: str) -> list[tuple[int, int]]:
+    """First and last token of every place where the letters of `want` stand, from one word's start to another's end."""
+    text, starts = "".join(tokens), [0, *accumulate(map(len, tokens))]
+    found, at = [], text.find(want) if want else -1
+    while at >= 0:
+        i, j = bisect_right(starts, at) - 1, bisect_left(starts, at + len(want)) - 1
+        if NO_SPACES.search(want) or starts[i] == at and starts[j + 1] == at + len(want):
+            found.append((i, j))
+        at = text.find(want, at + 1)
+    return found
+
+
+def _alike(tokens: list[str], want: str, count: int) -> list[tuple[float, int, int]]:
+    """Runs of about as many words that share at least three quarters of their letters with `want`, best first, none twice."""
+    match = SequenceMatcher(None, "", want, autojunk=False)
+    close = []
+    for size in {max(1, count - 1), count, count + 1} if len(want) > 3 else ():
+        for i in range(len(tokens) - size + 1):
+            match.set_seq1("".join(tokens[i : i + size]))
+            if match.real_quick_ratio() >= 0.75 and match.quick_ratio() >= 0.75 and (ratio := match.ratio()) >= 0.75:
+                close.append((ratio, i, i + size - 1))
+    found: list[tuple[float, int, int]] = []
+    for ratio, i, j in sorted(close, key=lambda c: -c[0]):
+        if all(j < a or i > b for _, a, b in found):
+            found.append((ratio, i, j))
+    return found
