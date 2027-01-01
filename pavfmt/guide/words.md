@@ -5,12 +5,12 @@ For "our product is spelled X, fix the transcript", "did I say everything in my 
     pavfmt words VIDEO script.txt                            a script, or subtitles (.srt, .vtt): told apart by what is in them
     pavfmt words VIDEO "Kettleby" "lumen fox -> Lumenvox"    names as they are spelled; with an arrow, what was heard for it
 
-It takes a second. The brief, `at`, `export` and the subtitles have the right words from then on, at the times that were measured, and the pack keeps what you gave it. For a video that is not measured yet: `pavfmt VIDEO --words script.txt`.
+It takes some seconds. The brief, `at`, `export` and the subtitles have the right words from then on, at the times that were measured, and the pack keeps what you gave it. For a video that is not measured yet: `pavfmt VIDEO --words script.txt`.
 
 **Names.** Give them all at once, in the spelling the user wrote. It finds them by their sound where the hearing was unsure, and prints every change with its time.
 
 - "?" behind a change: it only sounds alike. Read the sentence, and say so if you are not sure.
-- "Alike, but heard clearly, so left", or "Not heard": look in the brief for how it was misheard, then give that with an arrow. An arrow changes it everywhere.
+- "Alike, but heard clearly, so left", or "Not heard": look in the brief for how it was misheard, then give that with an arrow. An arrow changes it everywhere. The same arrow the other way round takes it back.
 
 **A script.** The print answers "did I say everything?":
 

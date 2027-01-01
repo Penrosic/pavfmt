@@ -11,13 +11,17 @@ from typing import NamedTuple
 
 from .brief import NO_SPACES, UNSURE, many
 from .pack import Pack, write
+from .times import told as on_clock
 from .words import tokens
 
+KINDS = "srt", "vtt", "ass"
 TALL, WIDE = 24, 42  # signs in a line of an upright and of a wide picture
 DOUBT = 0.6  # words heard with less than this are told to be looked over
 GAP = 700  # ms of silence that end a caption
 LONGEST, SHORTEST, LINGER = 7000, 1000, 500  # ms. A caption stays a little after its last word, if the next one leaves it the time
+SPEED = 17  # signs a second that everybody can read
 STOP, COMMA = re.compile(r"[.!?…。！？।؟۔][\"'”’)»]*$"), re.compile(r"[,;:–—،؛、，；：][\"'”’)»]*$")
+HESITATES = {"um", "umm", "uh", "uhm", "erm", "er", "euh", "äh", "ähm", "eeh", "ehm"}  # other fillers, such as "hmm" and "ah", may say something
 SMALL = re.compile(r"[A-Za-zÀ-ÿ']{1,3}$")  # the, of, and, der, la: they belong to what follows
 
 
@@ -35,7 +39,7 @@ class Cue(NamedTuple):
 
 
 def spoken(events: list[dict]) -> list[list[Said]]:
-    """The sure words, in stretches that one voice says without a stop."""
+    """What is said, in stretches that one voice says without a stop. "Um" and "uh" are left out, as in published subtitles."""
     words = sorted((e for e in events if e["kind"] == "word"), key=lambda e: e["start"])
     starts = [w["start"] for w in words]
     found: list[list[Said]] = []
@@ -43,15 +47,36 @@ def spoken(events: list[dict]) -> list[list[Said]]:
     for said in sorted((e for e in events if e["kind"] == "speech"), key=lambda e: e["start"]):
         who = said["data"].get("speaker")
         near = words[bisect_left(starts, said["start"]) : bisect_left(starts, said["end"])]
-        own = [w for w in near if w["data"].get("speaker") == who and not w["data"].get("doubt")]
-        for w in own:
-            word = Said(w["start"], w["end"], w["data"]["text"], w is own[-1] and STOP.search(w["data"]["text"]) is not None)
-            if last == who and 0 <= word.start - found[-1][-1].end < GAP:
+        own = fluent([w for w in near if w["data"].get("speaker") == who])
+        for word in own:
+            gap = word.start - found[-1][-1].end if found else GAP
+            slipped = gap < 300 and word.text[0].islower() and not STOP.search(found[-1][-1].text) and 1 in (len(own), len(found[-1]))  # one word of a sentence that was given to another voice
+            if 0 <= gap < GAP and (last == who or slipped):
                 found[-1].append(word)
             else:
                 found.append([word])
             last = who
     return found
+
+
+def fluent(words: list[dict]) -> list[Said]:
+    """The words of a sentence without its fillers, whose capital or stop goes to the word beside them."""
+    left: list[Said] = []
+    capital = False
+    for w in words:
+        text = w["data"]["text"]
+        if hesitates(w):
+            capital |= not left and text[0].isupper()
+            if left and (stop := STOP.search(text)):
+                left[-1] = left[-1]._replace(text=left[-1].text.rstrip(",;:") + stop[0])
+            continue
+        left.append(Said(w["start"], w["end"], text[0].upper() + text[1:] if capital else text))
+        capital = False
+    return left[:-1] + [left[-1]._replace(last=bool(STOP.search(left[-1].text)))] if left else []
+
+
+def hesitates(word: dict) -> bool:
+    return bool(word["data"].get("filler")) and " ".join(tokens(word["data"]["text"])) in HESITATES
 
 
 def text(words: list[Said]) -> str:
@@ -73,11 +98,26 @@ def width(text: str) -> int:
     return sum(2 if unicodedata.east_asian_width(c) in "WF" else unicodedata.category(c) != "Mn" for c in text)
 
 
-def captions(talk: list[list[Said]], line: int) -> list[Cue]:
-    cues = sorted((cue for words in talk for cue in cut(words, line)), key=lambda c: c.start)
-    nexts = [c.start for c in cues[1:]] + [float("inf")]
-    ends = [min(after, max(c.end + LINGER, c.start + SHORTEST)) for c, after in zip(cues, nexts)]
-    return [c._replace(end=after if after - end < 200 else end) for c, end, after in zip(cues, ends, nexts)]  # a shorter hole only flickers
+def captions(talk: list[list[Said]], line: int, length: float = float("inf")) -> list[Cue]:
+    """The captions of a video of this length in ms."""
+    cues: list[Cue] = []
+    for cue in sorted((cue for words in talk for cue in cut(words, line)), key=lambda c: c.start):
+        if cues and cue.start < cues[-1].end - 100 and (both := together(cues[-1], cue, line)):
+            cues[-1] = both
+        else:
+            cues.append(cue)
+    timed = []
+    for c, after in zip(cues, [*(c.start for c in cues[1:]), float("inf")]):
+        end = max(c.end + LINGER, c.start + SHORTEST, c.start + sum(width(text(part)) for part in c.lines) * 1000 / SPEED)
+        end = max(after if after - end < 200 else end, c.end)  # a shorter hole only flickers, and who is cut in on is read to the end
+        timed.append(c._replace(end=max(c.start, min(end, length))))
+    return timed
+
+
+def together(one: Cue, other: Cue, line: int) -> Cue | None:
+    """Two who talk at the same time in one caption, a line and a dash for each, if there is room."""
+    lines = [[part[0]._replace(text=f"- {part[0].text}"), *part[1:]] for cue in (one, other) for part in cue.lines]
+    return Cue(one.start, max(one.end, other.end), lines) if len(lines) == 2 and max(width(text(part)) for part in lines) <= line else None
 
 
 def one_by_one(talk: list[list[Said]]) -> list[Cue]:
@@ -123,7 +163,7 @@ def _break(before: Said, after: Said) -> float:
         return 0
     if COMMA.search(before.text) or after.start - before.end > 300:
         return 0.5
-    return 4 if SMALL.match(before.text) else 1.5
+    return 4 if SMALL.match(before.text) or before.text[0].isupper() and after.text[0].isupper() else 1.5
 
 
 # ---- the three kinds of files
@@ -166,13 +206,15 @@ def ass(cues: list[Cue], size: tuple[int, int]) -> str:
     """Captions as part of the picture, with the word that is being said in yellow."""
     wide, high = size
     letters, low = drawn(size)
-    style = f"Words,Arial,{letters},&H00FFFFFF,&H00FFFFFF,&H00000000,&H80000000,-1,0,0,0,100,100,0,0,1,{letters / 14:.1f},{letters / 28:.1f},2,{wide // 20},{wide // 20},{low},1"
+    style = f"Words,Arial,{letters},&H00FFFFFF,&H00FFFFFF,&H00000000,&H80000000,-1,0,0,0,100,100,0,0,1,{letters / 14:.1f},{letters / 28:.1f},2,{wide // 20},{wide // 20},{low},-1"  # -1: each line in the direction of its script
     rows = []
     for cue in cues:
-        words = [w for part in cue.lines for w in part]
+        words = sorted(w for part in cue.lines for w in part)
+        wide_as = max(sum(1.3 if c.isupper() else width(c) for c in text(part)) for part in cue.lines)
+        small = f"{{\\fs{letters * line_of(size) / wide_as:.0f}}}" if wide_as > line_of(size) else ""  # else it runs out of the picture
         for now, after in zip(words, [*words[1:], Said(cue.end, 0, "")]):
             lit = r"\N".join(text([w._replace(text=_lit(w.text, w is now)) for w in part]) for part in cue.lines)
-            rows.append(f"Dialogue: 0,{_short(now.start)},{_short(after.start)},Words,,0,0,0,,{lit}")
+            rows.append(f"Dialogue: 0,{_short(now.start)},{_short(after.start)},Words,,0,0,0,,{small}{lit}")
     return "\n".join([
         "[Script Info]", "ScriptType: v4.00+", f"PlayResX: {wide}", f"PlayResY: {high}", "WrapStyle: 2", "ScaledBorderAndShadow: yes", "",
         "[V4+ Styles]",
@@ -193,55 +235,52 @@ def _short(ms: float) -> str:
     return f"{hundredths // 360000}:{hundredths // 6000 % 60:02}:{hundredths // 100 % 60:02}.{hundredths % 100:02}"
 
 
-def mended(talk: list[list[Said]], fixes: list[str]) -> list[list[Said]]:
-    """The talk with words written otherwise: each fix is `as heard=as it should be`."""
+def mend(pack: Pack, fixes: list[str]) -> Pack:
+    """The pack with words written otherwise, for good: each fix is `as heard=as it should be`."""
+    from .script import words
+
     for fix in fixes:
-        heard, found, right = fix.partition("=")
-        want, new, count = tokens(heard), right.split(), 0
-        if not (found and want and new):
+        heard, _, right = fix.partition("=")
+        if not (tokens(heard) and right.strip()):
             raise SystemExit(f'--fix takes what was heard, a sign and what it should be: --fix "Joan Doe=Joanne Dow", not {fix!r}.')
-        for words in talk:
-            at = 0
-            while at < len(words):
-                stop, said = at, []
-                while stop < len(words) and len(said) < len(want):
-                    said += tokens(words[stop].text)
-                    stop += 1
-                if said == want:
-                    start, each = words[at].start, (words[stop - 1].end - words[at].start) / len(new)
-                    sign = re.search(r"[^\w'’]*$", words[stop - 1].text)[0] if new[-1][-1].isalnum() else ""
-                    words[at:stop] = [Said(start + i * each, start + (i + 1) * each, w) for i, w in enumerate(new)]
-                    at += len(new) - 1
-                    words[at] = words[at]._replace(text=new[-1] + sign, last=bool(STOP.search(new[-1] + sign)))
-                    count += 1
-                at += 1
-        if not count:
-            raise SystemExit(f"--fix {fix!r}: nobody says “{heard}”, as measured. Write it as it stands in the captions.")
-    return talk
+    if fixes:
+        words(pack, [" -> ".join(part.strip() for part in fix.split("=", 1)) for fix in fixes], sure=True)
+    return pack
 
 
-def save(pack: Pack, kind: str, fixes: list[str] = [], film: Path | None = None) -> str:
+def save(pack: Pack, kind: str, fixes: list[str] = [], out: Path | None = None) -> str:
+    """Writes the captions as a file, and into a new video if `out` is the name of one."""
     source, name = pack.timeline["source"], Path(pack.timeline["source"]["file"]).stem
-    events, size = pack.timeline["events"], (source["width"], source["height"])
+    size, film = (source["width"], source["height"]), out
     if kind == "ass" and not size[0]:
         raise SystemExit(f"{source['file']} has no picture to burn captions into. Take --as srt.")
-    cues = captions(mended(spoken(events), fixes), line_of(size))
+    path = pack.folder / "export" / f"{name}.{kind}"
+    if out and out.suffix.lower()[1:] in KINDS:
+        if out.exists():
+            raise SystemExit(f"{out} is there already. Give a name that is free: nothing is overwritten.")
+        path, kind, film = out, out.suffix.lower()[1:], None
+    events = mend(pack, fixes).timeline["events"]
+    cues = captions(spoken(events), line_of(size), source["duration"])
     if not cues:
         raise SystemExit(f"Nobody talks in {source['file']}, as measured: there is nothing to write down.")
-    path = pack.folder / "export" / f"{name}.{kind}"
     write(path, {"srt": srt, "vtt": vtt}[kind](cues) if kind != "ass" else ass(cues, size))
-    told = [f"{many(len(cues), 'caption')} in {path}, at most two lines of {line_of(size)} signs."]
-    unsure = [f"{clock(e['start'])[3:-4]} {e['data']['text']}" for e in events if e["kind"] == "word" and e.get("conf", 1) < DOUBT and not e["data"].get("doubt")]
-    if unsure:
-        told.append(f"Look over these words, they may be misheard: {', '.join(unsure[:30])}. --fix \"as heard=as it should be\" mends them everywhere.")
+    told = [f"ONLY {' to '.join(map(on_clock, source['part']))} was measured: these captions are for that part, in the times of the whole video. `pavfmt VIDEO` measures the rest."] if "part" in source else []
+    told.append(f"{many(len(cues), 'caption')} in {path}, at most two lines of {line_of(size)} signs.")
+    words = [e for e in events if e["kind"] == "word"]
+    if unsure := [f"{on_clock(e['start'] // 1000 * 1000)} {e['data']['text'].strip(' .,;:!?…')}" for e in sorted(words, key=lambda e: not e["data"].get("doubt")) if e["data"].get("doubt") or e.get("conf", 1) < DOUBT]:
+        told.append(f"Look over these words, they may be misheard: {', '.join(unsure[:30])}{f' and {len(unsure) - 30} more' if len(unsure) > 30 else ''}. --fix \"as heard=as it should be\" mends them everywhere.")
+    if left := sum(map(hesitates, words)):
+        told.append(f"Left out, as in published subtitles: {left} “um” and the like.")
     if sum(e["kind"] == "text" and e["data"].get("role") == "caption" for e in events) > 2:
         told.append("The picture shows captions already, so these would be there twice if they are burnt in.")
     elif kind == "ass" and (under := covered(events, cues, size)):
-        at = list(dict.fromkeys(clock(e["start"])[3:-4] for e in under))
+        at = list(dict.fromkeys(on_clock(e["start"] // 1000 * 1000) for e in under))
         told.append(f"They lie over text of the picture at {', '.join(at[:8])}{' and later' if len(at) > 8 else ''}: look there, and tell the user.")
     if film:
+        from .film import hdr
+
         burn(pack, path, film)
-        told.append(f"{film} has them in the picture. {source['file']} is as it was.")
+        told.append(f"{film} has them in the picture. {source['file']} is as it was.{hdr(pack.media)}")
     elif kind == "ass":
         told.append("To burn them into the picture: the same again with --save NEW.mp4.")
     return "\n".join(told)

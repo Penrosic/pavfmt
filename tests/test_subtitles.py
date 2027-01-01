@@ -11,8 +11,8 @@ from pavfmt.media import Media
 from pavfmt.subtitles import TALL, WIDE, one_by_one, spoken
 
 
-def captions(events, line):
-    return subtitles.captions(spoken(events), line)
+def captions(events, line, *length):
+    return subtitles.captions(spoken(events), line, *length)
 
 
 def told(events, line=WIDE) -> list[str]:
@@ -24,6 +24,10 @@ def test_a_caption_ends_with_a_thought_and_its_lines_are_of_one_length():
     assert told(events) == ["We went up the hill in the morning,", "and nobody was there / to open the gate for us."]
     for line in told(events, TALL):
         assert all(len(part) <= TALL and " " in part for part in line.split(" / "))
+
+
+def test_a_name_stays_in_one_caption():
+    assert any("Maria Joana Lopes" in cue for cue in told(said("we sent all of it to our friend Maria Joana Lopes last week", 0, 250), TALL))
 
 
 def test_no_line_ends_with_the():
@@ -45,11 +49,36 @@ def test_a_caption_stays_a_moment_but_never_into_the_next():
     assert [(c.start, c.end) for c in one_by_one(spoken(events))][:2] == [(0, 250), (5000, 5250)]
 
 
-def test_doubtful_words_are_left_out_and_two_voices_never_overlap():
+def test_two_who_talk_at_once_share_a_caption_or_are_both_read_to_the_end():
     events = said("Yes I am sure", 3_600_000)
     events[2]["data"]["doubt"] = True
     events += said("No", 3_600_900, speaker="V2")
-    assert subtitles.srt(captions(events, WIDE)) == "1\n01:00:00,000 --> 01:00:00,900\nYes am sure\n\n2\n01:00:00,900 --> 01:00:01,900\nNo\n"
+    assert subtitles.srt(captions(events, WIDE)) == "1\n01:00:00,000 --> 01:00:01,650\n- Yes I am sure\n- No\n"
+    long = said("Yes I am sure that we left the key of the old boat house under the blue pot", 0)
+    cues = captions(long + said("No", 900, speaker="V2"), WIDE)
+    assert cues[0].end == long[-1]["end"] and [subtitles.text(part) for part in cues[1].lines] == ["No"]
+
+
+def test_the_last_caption_ends_with_the_video():
+    assert captions(said("We wait here.", 1000), WIDE, 1900)[0].end == 1900
+
+
+def test_one_word_that_was_given_to_another_voice_goes_to_its_sentence():
+    events = said("The", 0, 200, speaker="V2") + said("beekeeper waits", 200, 300) + said("here.", 800, 300, speaker="V2") + said("Why?", 1100, 300, speaker="V3")
+    assert told(events) == ["The beekeeper waits here.", "Why?"]
+
+
+def test_hesitation_is_left_out_and_its_capital_and_stop_are_not():
+    events = said("Um, most cats, uh, sleep a lot, um. Hmm, yes.", 0)
+    for e in events:
+        if e["kind"] == "word" and e["data"]["text"] in ("Um,", "uh,", "um.", "Hmm,"):
+            e["data"]["filler"] = True
+    assert told(events) == ["Most cats, sleep a lot. Hmm, yes."]
+
+
+def test_a_line_too_long_for_the_picture_is_written_smaller():
+    size = lambda text: re.search(r",,0,0,0,,(?:\{\\fs(\d+)\})?", subtitles.ass(captions(said(text, 0), TALL), (1080, 1920)))[1]
+    assert size("Short words") is None and int(size("Donaudampfschifffahrtsgesellschaft")) <= 50 and int(size("WE WANT MORE ROOM NOW")) < 72
 
 
 def test_chinese_has_no_spaces_and_counts_twice():
@@ -69,13 +98,36 @@ def test_the_word_that_is_said_is_lit():
     assert [r.split(",")[1:3] for r in rows] == [["0:00:01.00", "0:00:01.30"], ["0:00:01.30", "0:00:01.60"], ["0:00:01.60", "0:00:02.35"]]
 
 
-def test_a_misheard_name_is_mended_everywhere_and_keeps_its_time():
-    talk = subtitles.mended(spoken(said("Ask Joan Doe, or Mister Lee. Joan Doe knows.", 0)), ["joan doe=Joanne van Dow", "Mister Lee=Li"])
-    words = [w for part in talk for w in part]
-    assert " ".join(w.text for w in words) == "Ask Joanne van Dow, or Li. Joanne van Dow knows."
-    assert (words[1].start, words[3].end, words[5]) == (300, 850, (1200, 1750, "Li.", True))
-    with pytest.raises(SystemExit, match="nobody says"):
-        subtitles.mended(talk, ["Jane=Joan"])
+def test_a_fix_is_kept_for_every_later_file(tmp_path, capsys):
+    events = said("Ask Joan Doe, or Mister Lee. Joan Doe knows.", 0)
+    for e in events:
+        e["data"]["language"] = "en"
+    pack_of(film(tmp_path / "a.mp4", 25, seconds=2), events, "a.mp4.pavfmt")
+    video, new = str(tmp_path / "a.mp4"), tmp_path / "talk.srt"
+    main(["captions", video, "--fix", "joan doe=Joanne van Dow", "Mister Lee=Li"])
+    main(["captions", video, "--save", str(new)])
+    assert "Ask Joanne van Dow, or Li. Joanne van Dow knows." in " ".join(row for row in new.read_text("utf-8").split("\n") if row.strip("0123456789") and "-->" not in row)
+    assert str(new) in capsys.readouterr().out
+    for given, says in ((["--fix", "Jane=Joan"], "Not heard.*Jane"), (["--fix", "Jane"], "--fix takes"), (["--save", str(new)], "there already")):
+        with pytest.raises(SystemExit, match=says):
+            main(["captions", video, *given])
+
+
+def test_what_was_hardly_heard_stays_and_is_named(tmp_path):
+    events = said("We went to Sousse.", 0)
+    events[-1]["data"]["doubt"] = True
+    pack = pack_of(film(tmp_path / "a.mp4", 25, seconds=2), events)
+    pack.timeline["source"]["part"] = [60_000, 120_000]
+    told = subtitles.save(pack, "srt")
+    assert "We went to Sousse." in next(pack.folder.glob("export/*.srt")).read_text("utf-8")
+    assert "misheard: 0:00 Sousse." in told and told.startswith("ONLY 1:00 to 2:00 was measured")
+
+
+def test_a_quick_look_that_knows_no_voices_has_captions_too():
+    events = said("We wait here. Then we go.", 0)
+    for e in events:
+        del e["data"]["speaker"]
+    assert told(events) == ["We wait here. Then we go."]
 
 
 def test_text_under_the_captions_is_named():

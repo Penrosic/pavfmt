@@ -128,6 +128,16 @@ def test_an_arrow_puts_right_what_no_ear_would_guess():
     assert told(events) == (["We run on Quillandash today."], {"quill on dish": "Quillandash"}) and "2" not in lines[0]
 
 
+def test_a_number_is_put_right_like_any_word():
+    events, lines = script.put_right(spoken(("V1", "It took 80 days and 6.64 m of rope, 80 of them.")), "80 -> 18\n6.64 -> 6.46", "typed.txt")
+    assert told(events)[0] == ["It took 18 days and 6.46 m of rope, 18 of them."] and "Put right, 3" in lines[1]
+
+
+def test_what_nobody_says_is_told_as_it_was_asked():
+    _, lines = script.put_right(spoken(("V1", "We go home now.")), "cart -> Karth", "typed.txt")
+    assert lines[-1].startswith("Not heard, nor anything like it: “cart”.")
+
+
 def test_an_hour_of_talk_is_lined_up_at_once():
     import random
 
@@ -158,9 +168,15 @@ def test_a_finished_pack_takes_files_and_typed_names_and_keeps_them(pack, tmp_pa
     now = Pack(pack.folder)
     text = (pack.folder / "brief.md").read_text("utf-8")
     assert "## Your words\n- talk.txt was read as a script." in text and "yes,? have a listen".replace(",?", ",") in " ".join(e["data"]["text"] for e in now.timeline["events"] if e["kind"] == "speech")
-    assert (pack.folder / "words" / "typed.txt").read_text("utf-8").split("\n") == ["yeah -> yes", "Ferrybridge", "look -> listen"] and [t["file"] for t in now.timeline["words"]] == ["talk.txt", "typed.txt"]
+    kept = lambda: (pack.folder / "words" / "typed.txt").read_text("utf-8").split("\n")
+    assert kept() == ["yeah -> yes", "Ferrybridge", "look -> listen"] and [t["file"] for t in now.timeline["words"]] == ["talk.txt", "typed.txt"]
     ids = [e["id"] for e in now.timeline["events"]]
     assert len(ids) == len(set(ids)) and "S01" in ids
+    says = lambda: " ".join(e["data"]["text"] for e in Pack(pack.folder).timeline["events"] if e["kind"] == "speech")
+    cli.main(["words", str(pack.folder), "listen -> look"])
+    assert "have a look" in says() and kept() == ["yeah -> yes", "Ferrybridge", "listen -> look"]  # taken back, not to and fro
+    cli.main(["words", str(pack.folder), "Ostend"])
+    assert "have a look" in says()
 
 
 @pytest.mark.parametrize(("given", "says"), [(["my words.SRT"], "There is no file my words.SRT"), ([], "Say which"), (["other.txt"], "does not fit"), (["talk.docx"], "not plain text")])

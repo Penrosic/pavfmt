@@ -24,6 +24,7 @@ FOLDER, TYPED = "words", "typed.txt"  # where a pack keeps what it was given, an
 RUN, FITS = 3, 0.25  # words in a row that count as the same text, and the least share of the letters of the shorter one, script or voice, that must lie in such runs
 SMALL = 3  # letters. Shorter words a recogniser drops or adds at will
 ALIKE = 0.8  # of the sound of a term
+LOST = "Not heard, nor anything like it"
 ARROW = re.compile(r"\s*(?:->|=>|→)\s*")
 CUE = re.compile(r"\d+:\d\d[.,]\d+\s*-->")
 STAMP = re.compile(r"^\W*\d{1,2}:\d\d(?::\d\d)?(?:[.,]\d+)?\b\W*")
@@ -53,33 +54,41 @@ class Found(NamedTuple):
     same: list[tuple[Unit, Unit]]
 
 
-def taken(folder: Path, files: list[str]) -> dict[str, str]:
-    """What the files say that were given, and as a file of its own what was typed into the command, now and before."""
+def taken(files: list[str]) -> dict[str, str]:
+    """What the files say that were given, and as a file of its own what was typed into the command."""
     texts, typed = {}, []
     for what in files:
         if Path(what).is_file():
             texts[Path(what).name] = plain(Path(what))
         elif re.search(r"\.(txt|srt|vtt|md|docx?|pdf|csv)$", what, re.I):
             raise SystemExit(f"There is no file {what}.")
-        else:
-            typed.append(what)
+        elif what.strip():
+            typed.append(what.strip())
     if typed:
-        kept = folder / FOLDER / TYPED
-        texts[TYPED] = "\n".join(dict.fromkeys([*(kept.read_text("utf-8").splitlines() if kept.is_file() else []), *typed]))
+        texts[TYPED] = "\n".join(typed)
     if not texts:
         raise SystemExit('Say which words: pavfmt words PACK script.txt, or the names as they are spelled: pavfmt words PACK "Kettleby" "lumen fox -> Lumenvox"')
     return texts
 
 
 def save(folder: Path, files: list[str]) -> None:
-    """Lays them into the pack, for when its video is measured."""
-    for name, text in taken(folder, files).items():
-        write(folder / FOLDER / name, text)
+    """Lays them into the pack, for when its video is measured again. What was typed comes behind what was typed before: who changes a word again means the last."""
+    for name, text in taken(files).items():
+        kept = folder / FOLDER / name
+        if name == TYPED and kept.is_file():
+            new = {letters(heard): now for heard, now in (ARROW.split(line, maxsplit=1) for line in text.splitlines() if ARROW.search(line))}
+            lines = []
+            for line in kept.read_text("utf-8").splitlines():
+                heard, now = ARROW.split(line, maxsplit=1) if ARROW.search(line) else ("", line)
+                if heard != (now := new.get(letters(now), now)):
+                    lines.append(f"{heard} -> {now}" if heard else now)
+            text = "\n".join(dict.fromkeys([*lines, *text.splitlines()]))
+        write(kept, text)
 
 
-def words(pack: Pack, files: list[str]) -> str:
-    """Puts the words of a finished pack right."""
-    texts, timeline = taken(pack.folder, files), pack.timeline
+def words(pack: Pack, files: list[str], sure: bool = False) -> str:
+    """Puts the words of a finished pack right. `sure`: what nobody says changes nothing."""
+    texts, timeline = taken(files), pack.timeline
     events = [Event(**e) for e in timeline["events"]]
     told = {t["file"]: t for t in timeline.get("words", [])}
     for name, text in texts.items():
@@ -87,8 +96,11 @@ def words(pack: Pack, files: list[str]) -> str:
             events, lines = put_right(events, text, name, "part" in timeline["source"])
         except ValueError as problem:
             raise SystemExit(str(problem)) from None
-        told[name] = {"file": name, "lines": lines}
-        write(pack.folder / FOLDER / name, text)
+        if sure and lines[-1].startswith(LOST):
+            raise SystemExit(lines[-1])
+        typed_before = told[name]["lines"] if name == TYPED and name in told else []
+        told[name] = {"file": name, "lines": list(dict.fromkeys([*typed_before, *lines]))}
+    save(pack.folder, files)
     before = dict(timeline)
     timeline |= {"events": [e.to_json() for e in numbered(events)], "words": list(told.values())}
     respell(pack.folder, before, timeline)
@@ -384,13 +396,14 @@ def is_name(row: list[Unit], first: int, last: int) -> bool:
 
 def by_terms(heard: list[Unit], terms: list[str]) -> Found:
     """Each term where it was heard, in whatever spelling, or where something that sounds like it was heard without being sure."""
-    names, offers, left, already = [], [], [], Counter()
+    names, asked, offers, left, already = [], {}, [], [], Counter()
     for term in terms:
         wrong, now = ARROW.split(term, maxsplit=1) if ARROW.search(term) else ("", term)
-        want = letters(wrong or now)
+        want = joined(units(Event("text", "text", 0, 0, data={"text": wrong or now})))  # numbers as they are said
         if not want or not letters(now):
             continue
         names.append(now)
+        asked[now] = wrong or now
         most = len((wrong or now).split()) + 2
         like, alike = SequenceMatcher(None, "", sound(want), autojunk=False), SequenceMatcher(None, "", want, autojunk=False)
         for k in range(len(heard)):
@@ -435,7 +448,7 @@ def by_terms(heard: list[Unit], terms: list[str]) -> Found:
     if left:
         found.told.append("Alike, but heard clearly, so left: " + " · ".join(list(dict.fromkeys(f"{clock(heard[k].start)} “{phrase(heard[k:l])}” for “{now}”" for _, k, l, now, _ in left))[:6]))
     if lost := [n for n in names if n not in done | {OWNS.sub("", o[3]) for o in left} and not already[n]]:
-        found.told.append(f"Not heard, nor anything like it: {listed([f'“{n}”' for n in lost])}. If the brief has it misheard, say how: pavfmt words PACK \"as it was heard -> {lost[0]}\"")
+        found.told.append(f"{LOST}: {listed([f'“{asked[n]}”' for n in lost])}. Look in the brief how it was misheard, and give that as it stands there: pavfmt words PACK \"as it was heard -> {lost[0]}\"")
     return found
 
 
