@@ -8,22 +8,7 @@ from pathlib import Path
 
 from .brief import LIMIT, all_items, around, clock, find, hits, left, settle, shots_of
 from .pack import Pack
-
-
-def when(text: str) -> tuple[float, float]:
-    """`6.4-7.1` or `6.75` in seconds, as ms."""
-    found = re.fullmatch(r"(\d+(?:\.\d+)?)(?:-(\d+(?:\.\d+)?))?", text.strip())
-    if not found:
-        raise SystemExit(f"Give a time as 6.75 or a range as 6.4-7.1, in seconds, not {text!r}.")
-    start = float(found[1]) * 1000
-    end = float(found[2]) * 1000 if found[2] else start
-    if end < start:
-        raise SystemExit(f"{text} ends before it starts.")
-    return start, end
-
-
-def is_time(text: str) -> bool:
-    return bool(re.fullmatch(r"[\d.\s-]+", text))
+from .times import read, when
 
 
 def inside(pack: Pack, start: float, end: float) -> tuple[float, float]:
@@ -35,7 +20,8 @@ def inside(pack: Pack, start: float, end: float) -> tuple[float, float]:
 def asked(pack: Pack, what: list[str]) -> list[str]:
     """Times and phrases as they were meant: words in a row are one phrase, or several when nobody says them together."""
     found: list[str] = []
-    for timed, run in groupby(what, key=lambda w: all(map(is_time, filter(None, w.split(","))))):
+    length = pack.timeline["source"]["duration"]
+    for timed, run in groupby(what, key=lambda w: all(read(t, length) for t in w.split(",") if t)):
         run = list(run)
         if timed:
             found += [t for w in run for t in w.split(",") if t]
@@ -48,11 +34,10 @@ def asked(pack: Pack, what: list[str]) -> list[str]:
 def at(pack: Pack, given: str, heard: bool = False) -> str:
     """What was measured at a time, or only what is `heard` then, or where a phrase is said or shown."""
     length = pack.timeline["source"]["duration"]
-    late = given.isdigit() and int(given) * 1000 >= length  # "2026" is a word here
-    if late or not is_time(given):
-        advice = f"And the video is only {clock(length)} s long." if late else "Try one word of it: names are often misheard."
+    if not (time := read(given, length)):
+        advice = f"And the video is only {clock(length)} s long." if read(given) else "Try one word of it: names are often misheard."
         return find(pack.timeline, pack.findings, given) or f"“{given}” is not said, shown or heard as measured. {advice}"
-    text = around(pack.timeline, *inside(pack, *when(given)), heard)
+    text = around(pack.timeline, *inside(pack, *time), heard)
     if len(text) > LIMIT:
         text = text[:LIMIT].rsplit("\n", 1)[0] + "\nMore than fits. Ask for a shorter stretch."
     return text
@@ -62,12 +47,12 @@ def moments(pack: Pack, what: list[str], spans: bool, around: float = 0) -> list
     """What `look` and `listen` are asked for, phrases turned into the time they are said or shown: a stretch, or a moment in each shot it runs through."""
     found: list[str] = []
     for given in asked(pack, what):
-        if is_time(given):
-            found.append(given)
+        if time := read(given, pack.timeline["source"]["duration"]):
+            found.append("-".join(f"{ms / 1000:.3f}" for ms in dict.fromkeys(time)))
             continue
         like, rows = hits(pack.timeline, pack.findings, given)
         if like:
-            raise SystemExit(f"{at(pack, given)}\nGive a time as 6.75, a range as 6.4-7.1, or words as they are said.")
+            raise SystemExit(f"{at(pack, given)}\nGive a time as 6.75 or 1:15, a range as 6.4-7.1, or words as they are said.")
         times: list[tuple[float, float]] = []
         for start, end, _ in sorted(rows, key=lambda row: row[1] - row[0]):  # what is said and shown at once counts where it is said
             if end - start < 60_000 and all(end <= a or start >= b for a, b in times):

@@ -405,10 +405,10 @@ def test_look_and_listen_take_words_for_the_time_they_are_said(tmp_path, monkeyp
     said = [event("word", t, t + 200, "voice", id=f"w{t}", text=w) for t, w in ((800, "a"), (900, "couple"), (1100, "hours"), (2500, "hours"))]
     caption = event("text", 850, 1350, "text", text="couple hours", role="caption", box=[0, 0, 9, 9])
     pack = Pack(tmp_path, timeline([*SHOTS, *said, caption]))
-    assert notes.moments(pack, ["1.5", "couple hours"], spans=False) == ["1.5", "0.95", "1.15"]  # one in each shot, the caption adds none
-    assert notes.moments(pack, ["hours", "2-3"], spans=True) == ["1.10-1.30", "2.50-2.70", "2-3"]
+    assert notes.moments(pack, ["1.5", "couple hours"], spans=False) == ["1.500", "0.95", "1.15"]  # one in each shot, the caption adds none
+    assert notes.moments(pack, ["hours", "2-3"], spans=True) == ["1.10-1.30", "2.50-2.70", "2.000-3.000"]
     with pytest.raises(SystemExit, match="not said, shown or heard(.|\n)*Give a time"):
-        notes.moments(pack, ["6.5s"], spans=False)
+        notes.moments(pack, ["6.5x"], spans=False)
     asked = []
     monkeypatch.setattr(Pack, "open", lambda given: pack)
     monkeypatch.setattr(look, "look", lambda pack, given, *rest: asked.append(given) or "")

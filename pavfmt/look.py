@@ -10,9 +10,10 @@ import numpy as np
 from PIL import Image, ImageDraw
 
 from .brief import clock, many, shots_of
-from .notes import at, inside, when
+from .notes import at, inside
 from .pack import Pack
 from .sheets import INK, TILE, Cell, Track, capacity, fits, frame_at, full, grid, save, shape_for, sheet, shrink, slot, sound_picture, strip_times, tokens, write
+from .times import when
 
 SHEETS = 4  # the most one `look` may write
 
