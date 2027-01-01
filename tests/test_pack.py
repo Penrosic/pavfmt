@@ -829,6 +829,7 @@ WHOLE = [0, 0, 180, 320]
         ("text", {"text": "HP 90 → 40 → 10", "counts": {"from": "90", "to": "10", "stays": [["90", 0, 1500], ["40", 1500, 3000], ["10", 3000, 4000]]}}, "“HP 90 → 40 → 10”, 90 from 0.00, 40 from 1.50, 10 from 3.00"),
         ("text", {"text": "Rain in the north", "scrolls": {"to": "left", "per_second": 180, "repeats": True}}, "“Rain in the north”, runs to the left at 180 px a second, over and over"),
         ("freeze", {}, "picture frozen, as if playback stopped"),
+        ("effect", {"shape": "other", "band": [180, 2400], "level": 14}, "sound of 180 to 2400 Hz, 14 dB over the rest"),
         ("overlap", {"speaker": "V2"}, "V2 talks at the same time"),
         ("singing", {}, "somebody sings, the words could not be made out"),
         ("overlap", {"speaker": "V2", "begins": True}, "V2 begins to talk here, under the other voice, so the first words could not be read"),
