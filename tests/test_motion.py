@@ -8,7 +8,7 @@ import pytest
 
 from pavfmt import motion
 from pavfmt.core import Job
-from pavfmt.motion import fit_ease, run
+from pavfmt.motion import Stretch, fit_ease, run
 
 W, H = 480, 640
 
@@ -347,3 +347,16 @@ def test_a_thing_over_a_still_picture_is_its_own_doing_and_over_a_moving_one_it_
     still, moving = (moved(tmp_path / f"{n}.mp4", frames(n)).of("appear") for n in (0, 3))
     assert len(still) == 1 and "loose" not in still[0].data
     assert all(e.data.get("loose") for e in moving)
+
+
+@pytest.mark.parametrize("up", [5, 20, 35])
+def test_a_page_that_only_gets_brighter_keeps_its_contrast(up):
+    """Seen from either side the gain is 1 give or take a rounding, and looking back must come to an end."""
+    for seed in range(12):
+        rng = np.random.default_rng(seed)
+        ground = cv2.resize(rng.normal(0, 1, (60, 80)).astype(np.float32), (320, 240)) * rng.uniform(10, 35) + 110
+        s = object.__new__(Stretch)
+        s.luma, s.lights, s.moved = np.clip([ground, ground + up], 0, 255).astype(np.uint8), {}, lambda *_: 0.0
+        (_, s.h, s.w), s.level, s.contrast = s.luma.shape, s.luma.mean((1, 2)), s.luma.std((1, 2))
+        for one, two, more in ((0, 1, up), (1, 0, -up)):
+            assert s.light(one, two) == pytest.approx((1, more), abs=0.6)

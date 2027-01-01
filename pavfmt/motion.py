@@ -191,7 +191,7 @@ class Stretch:
             self.lights[i, j] = None if same else self._fit_light(i, j)
         return self.lights[i, j]
 
-    def _fit_light(self, i: int, j: int) -> tuple[float, float] | None:
+    def _fit_light(self, i: int, j: int, turn: bool = True) -> tuple[float, float] | None:
         old, now = self.luma[i], self.luma[j]
         if self.moved(i, j) >= 0.05:
             old = cv2.warpAffine(old, self.carry(i, j)[:2], (self.w, self.h), borderMode=cv2.BORDER_REPLICATE)
@@ -220,7 +220,7 @@ class Stretch:
         down, across = np.divmod(rough[fits], self.w // 3 + (self.w % 3 > 0))
         if np.ptp(np.percentile(down, (3, 97))) * np.ptp(np.percentile(across, (3, 97))) * 9 < 0.4 * self.h * self.w:
             return None  # one thing that fades in, not the page around it
-        if gain > 1 and (back := self.light(j, i)) and back[0] < 1:
+        if turn and gain > 1 and (back := self._fit_light(j, i, turn=False)) and back[0] < 1:
             return 1 / back[0], -back[1] / back[0]  # read from the picture with more contrast, where rounding costs less
         return float(gain), float(offset)
 
