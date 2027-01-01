@@ -294,6 +294,14 @@ def test_music_with_a_beat_is_not_told_to_have_no_hits():
     assert "no clear hits" in music.describe(power, centres, False) and "hits" not in music.describe(power, centres, True)
 
 
+def test_music_that_fades_ends_where_its_fade_ends():
+    song = np.full((3000, 40), 1e-2)
+    song[2700:] *= np.linspace(1, 0, 300)[:, None] ** 2  # three seconds down to nothing, as an editor draws it
+    assert music.trim((0.0, 30.0), song)[1] == 30
+    chime = np.concatenate([song, np.full((100, 40), 1e-12), np.full((200, 40), 1e-3)])
+    assert 29.7 < music.trim((0.0, 33.0), chime)[1] <= 30
+
+
 def test_music_ends_where_it_sinks_into_what_is_left():
     rng, rows = np.random.default_rng(3), 3600  # of 10 ms
     street = 10 ** rng.normal(-5, 0.3, (rows, 40))

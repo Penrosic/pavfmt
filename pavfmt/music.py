@@ -56,9 +56,10 @@ def trim(span: tuple[float, float], power: np.ndarray) -> tuple[float, float]:
     rows = hearing.db(power[: len(power) // 5 * 5].reshape(-1, 5, power.shape[1]).mean(1))
     low, high = int(span[0] * 20), min(int(span[1] * 20), len(rows))
     top = np.percentile(rows[low:high], 95, axis=0)
-    for a, b in hearing.runs((rows[low:high] < top - 45).all(1)):
+    after = rows[high : high + 60]
+    for a, b in hearing.runs((rows[low:high] < top - 60).all(1)):
         if b - a > 15 and high - low - b < 60:  # a chime after 0.8 s of silence is not the music any more
-            span, high = (span[0], (low + a) / 20), low + a
+            span, high, after = (span[0], (low + a) / 20), low + a, rows[:0]
             break
 
     def holds(a: int, b: int) -> np.ndarray:
@@ -70,7 +71,8 @@ def trim(span: tuple[float, float], power: np.ndarray) -> tuple[float, float]:
         return np.flatnonzero(np.sort(holds(a, b) - ground, 1)[:, -3:].mean(1) > 6)  # in the bands where it stands out most
 
     first = apart(low, min(low + 240, high), holds(max(low - 60, 0), low) if low else rows[:0], 40)
-    last = apart(max(high - 240, low), high, holds(high, high + 60) if high < len(rows) else rows[:0], 30)
+    # with nothing after it a fade is heard to its very end, in the noise of a street only its first 30 dB
+    last = apart(max(high - 240, low), high, holds(high, high + 60), 30) if len(after) > 10 else apart(max(high - 240, low), high, after, 60)
     end = (max(high - 240, low) + last[-1] + 1) / 20 + 0.3 if len(last) else span[1]
     start = (low + first[0]) / 20 - 0.3 if len(first) else 0.0  # four fifths of the second must be music before it counts, 0.3 s in
     if low > 60 and len(first) and not first[0]:  # the music is there already: it starts where most comes in, near by
