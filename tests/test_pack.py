@@ -1174,7 +1174,7 @@ def test_over_a_picture_that_moves_only_texts_laid_on_it_and_drawn_pages_keep_th
     texts = [Event("text", "text", 0, 900, 1, 0, "text", {"text": "SALE", "role": "title"}), Event("text", "text", 0, 900, 1, 0, "text", {"text": "EXIT", "role": "scene"})]
     flare, sign, title, still = event("appear", 100, loose=True), event("move", 200, loose=True, what="“EXIT”"), event("move", 300, loose=True, what="“SALE”"), event("appear", 400)
     passing, page, somebody, perhaps = event("move", 2000, 2500), event("appear", 6000, loose=True), event("move", 11000, 2500), event("appear", 12000)
-    job = SimpleNamespace(events=[*shots, *texts, event("camera", 1900, 2800, move="zoom_out"), flare, sign, title, still, passing, page, somebody, perhaps])
+    job = SimpleNamespace(media=SimpleNamespace(width=1920, height=1080), events=[*shots, *texts, event("camera", 1900, 2800, move="zoom_out"), flare, sign, title, still, passing, page, somebody, perhaps])
     job.of = lambda *kinds: [e for e in job.events if e.kind in kinds]
     sift(job)
     assert job.events[6:] == [title, still, page, perhaps] and [e.conf for e in job.events[6:]] == [0.95, 0.95, 0.5, 0.5]
@@ -1199,7 +1199,7 @@ def test_a_stage_that_ran_out_of_memory_runs_again_by_itself(tmp_path, monkeypat
         return SimpleNamespace(run=work)
 
     monkeypatch.setattr(cli, "import_module", lambda name, _: stage(name[1:]))
-    job = SimpleNamespace(events=[], absent=[], warnings=[], scan=None, mono16=None, alone=False)
+    job = SimpleNamespace(media=SimpleNamespace(width=1920, height=1080), events=[], absent=[], warnings=[], scan=None, mono16=None, alone=False)
     cli.run_all(job, ("shots", "speech"), tmp_path, "mark", done := [])
     assert {e.kind for e in job.events} == {"shots", "motion", "text", "pointer", "speech", "music", "sound"} == set(done) and len(done) == 7
     assert len(job.warnings) == 1 and "a fault of its own" in job.warnings[0]
@@ -1213,7 +1213,7 @@ def test_no_note_from_one_stage_to_the_next_is_left_in_the_timeline():
     from pavfmt.things import sift
 
     blink = Event("picture", "change", 100, 900, 0.9, 16, "motion", {"box": [0, 0, 9, 9], "times": 4, "loose": True})
-    job = SimpleNamespace(events=[blink], of=lambda *kinds: [])
+    job = SimpleNamespace(media=SimpleNamespace(width=1920, height=1080), events=[blink], of=lambda *kinds: [])
     sift(job)
     assert job.events == [blink] and "loose" not in blink.data
 

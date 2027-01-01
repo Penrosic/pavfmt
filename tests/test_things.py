@@ -67,7 +67,19 @@ def test_one_line_that_is_suddenly_there_is_never_called_a_blur_but_a_page_full_
 def test_what_goes_with_the_whole_scene_or_is_being_typed_is_no_thing_of_its_own():
     line = Event("text", "text", 5000, 9000, 1, 16, "text", {"text": "You: install it", "box": [300, 290, 900, 40], "enter": "type", "enter_ms": 1800})
     scene, gone, typing, other = event("transition", 2000, 2200, type="fade_out"), event("vanish", 1950, 1950, box=[10, 10, 90, 90]), event("appear", 4700, 6800, box=[270, 240, 1300, 150], style="slide"), event("appear", 5200, 5400, box=[300, 700, 900, 90], style="fade")
-    job = SimpleNamespace(events=[event("shot", 0, 9000, made="graphics"), line, scene, gone, typing, other])
+    job = SimpleNamespace(media=SimpleNamespace(width=1920, height=1080), events=[event("shot", 0, 9000, made="graphics"), line, scene, gone, typing, other])
     job.of = lambda *kinds: [e for e in job.events if e.kind in kinds]
     sift(job)
     assert gone not in job.events and typing not in job.events and other in job.events
+
+
+def test_the_scratches_of_an_old_film_are_no_things():
+    job = SimpleNamespace(media=SimpleNamespace(width=960, height=720), events=[event("shot", 0, 9000, made="graphics")])
+    job.of = lambda *kinds: [e for e in job.events if e.kind in kinds]
+    scratches = [event("vanish", t, t, box=[x, 0, w, 720], style="pop") for t, x, w in ((1000, 827, 45), (1400, 208, 8), (2100, 472, 627), (2500, 91, 37))]
+    bar, columns = event("appear", 3000, 3200, box=[0, 0, 60, 720], style="slide"), [event("appear", 9500 + t, 9600 + t, box=[t, 0, 240, 720], style="pop") for t in (0, 240, 480)]
+    job.events += [*scratches, event("shot", 9400, 12000, made="graphics"), *columns, event("shot", 12000, 14000, made="graphics")]
+    bar.start, bar.end = 12500, 12700
+    job.events.append(bar)
+    sift(job)
+    assert not any(e in job.events for e in scratches) and all(e in job.events for e in [*columns, bar])

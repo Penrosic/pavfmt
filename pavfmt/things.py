@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from itertools import pairwise
 from typing import TYPE_CHECKING
 
 import cv2
@@ -26,8 +27,10 @@ def sift(job: Job) -> None:
     shots, moves, laid = job.of("shot"), job.of("camera"), {f"“{e.data['text']}”" for e in job.of("text") if e.data.get("role") != "scene"}
     leaving = [(j.start - 100, j.end) for j in job.of("transition") if j.data["type"] == "fade_out"]
     typed = [(e.start, e.start + e.data.get("enter_ms", 0), e.data["box"]) for e in job.of("text") if e.data.get("enter") == "type"]
-    loose, kept = {id(e) for e in job.events if e.data.pop("loose", False)}, []
+    loose, kept, scratches = {id(e) for e in job.events if e.data.pop("loose", False)}, [], _scratches(job)
     for e in job.events:
+        if id(e) in scratches:
+            continue
         if e.kind == "change" and "what" not in e.data and any(a - 100 <= e.start <= b + 100 for a, b in lights):
             continue
         if e.kind in ("move", "vanish") and "what" not in e.data and any(a <= e.start <= b for a, b in leaving):
@@ -47,6 +50,18 @@ def sift(job: Job) -> None:
                     e.conf = min(e.conf, 0.5)
         kept.append(e)
     job.events[:] = kept
+
+
+def _scratches(job: Job) -> set[int]:
+    """What flashes up from top to bottom of the picture in three or more places of one shot, mostly narrow: the lines of a worn film."""
+    found = set()
+    for s in job.of("shot"):
+        tall = [e for e in job.of("appear", "vanish", "change") if s.start <= e.start < s.end and "what" not in e.data and e.data.get("box", [0] * 4)[3] >= 0.98 * job.media.height]
+        lefts = sorted(e.data["box"][0] for e in tall)
+        places = 1 + sum(b - a > 8 for a, b in pairwise(lefts))
+        if places > 2 and np.median([e.data["box"][2] for e in tall]) < job.media.width / 10:
+            found |= {id(e) for e in tall}
+    return found
 
 
 def _holds(box: list[float], inside: list[float]) -> bool:
