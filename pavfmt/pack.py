@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import glob
 import hashlib
 import json
 import os
@@ -28,8 +29,9 @@ def tool() -> str:
     return version("pavfmt")
 
 
-def folder_for(video: Path, out: Path | None = None) -> Path:
-    return (out or video.parent) / f"{video.name}.pavfmt"
+def folder_for(video: Path, out: Path | None = None, part: tuple[float, float] | None = None) -> Path:
+    only = f".part-{part[0] / 1000:g}-{part[1] / 1000:g}" if part else ""
+    return (out or video.parent) / f"{video.name}{only}.pavfmt"
 
 
 def fingerprint(video: Path) -> str:
@@ -89,7 +91,7 @@ class Kept:
 
 
 def describe_source(job: Job, folder: Path, stages: list[str]) -> dict:
-    media = job.media
+    media = job.media.whole
     video = media.path.resolve()
     try:
         path = Path(os.path.relpath(video, folder.resolve())).as_posix()
@@ -107,7 +109,7 @@ def describe_source(job: Job, folder: Path, stages: list[str]) -> dict:
         "duration": round(media.duration_ms, 1),
         "sound": media.has_audio,
         "measured": stages,
-    } | ({"track": media.track} if media.track else {}) | ({} if media.has_picture else {"picture": False})
+    } | ({"track": media.track} if media.track else {}) | ({} if media.has_picture else {"picture": False}) | ({"part": list(job.media.part)} if job.media is not media else {})
 
 
 class Pack:
@@ -142,6 +144,11 @@ class Pack:
                 if pack.timeline["version"] < SCHEMA:
                     print(f"{folder.name} was made by an older pavfmt and may lack something. `pavfmt VIDEO` measures the video again.", file=sys.stderr)
                 return pack
+        parts = sorted(Path(given).parent.glob(f"{glob.escape(Path(given).name)}.part-*.pavfmt"))
+        if len(parts) == 1:
+            return cls(parts[0])
+        if parts:
+            raise SystemExit(f"Only parts of {Path(given).name} were measured. Name the one you mean, or measure all of it with `pavfmt VIDEO`: {', '.join(map(str, parts))}")
         if Path(given).is_file():
             from . import cli
 

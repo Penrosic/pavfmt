@@ -62,9 +62,9 @@ def run(job: Job) -> None:
     hold(words, chance, sound)
     prosody.read_numbers(words)
     for name, spans in unknown.items():
-        job.warnings.append(f"Someone speaks {name} at {clock(spans)}. Its words are missing: no word recogniser for it here.")
+        job.warnings.append(f"Someone speaks {name} at {clock(spans, job.media.offset)}. Its words are missing: no word recogniser for it here.")
     if stray := unworded(words, chance, [s for v in unknown.values() for s in v]):
-        job.absent.append(f"Words: a voice-like sound with no clear words at {clock(stray)}.")
+        job.absent.append(f"Words: a voice-like sound with no clear words at {clock(stray, job.media.offset)}.")
     for a, b, sure in singing(*job.once(hearing.over_time), words):
         job.events.append(event("singing", a, min(b, len(sound) / RATE), sure, 1000, {}))
     if not words:
@@ -115,8 +115,8 @@ def event(kind: str, start: float, end: float, conf: float, err: float, data: di
     return Event("voice", kind, start * 1000, end * 1000, conf, err, "speech", data)
 
 
-def clock(spans: list[tuple[float, float]]) -> str:
-    told = [f"{int(a // 60)}:{a % 60:04.1f} to {int(b // 60)}:{b % 60:04.1f}" for a, b in spans[:6]]
+def clock(spans: list[tuple[float, float]], offset: float = 0) -> str:
+    told = [f"{int(a // 60)}:{a % 60:04.1f} to {int(b // 60)}:{b % 60:04.1f}" for a, b in np.array(spans[:6]) + offset / 1000]
     return ", ".join(told) + (f" and {len(spans) - 6} more" if len(spans) > 6 else "")
 
 

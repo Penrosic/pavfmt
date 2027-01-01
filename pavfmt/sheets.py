@@ -353,7 +353,7 @@ def choose(timeline: dict, times: np.ndarray, looks: np.ndarray, sharp: np.ndarr
     end = min(end, t[-1] + np.diff(t[-2:]).sum())  # the sound may go on without a picture
     shot = np.searchsorted(shots, t + 0.5, side="right")
     far = np.full(len(t), np.inf, np.float32)
-    reach = max(1, int(np.searchsorted(times, 250)))
+    reach = max(1, int(np.searchsorted(times, times[0] + 250)))
     best = np.lib.stride_tricks.sliding_window_view(np.pad(sharp, reach, "edge"), 2 * reach + 1).max(1)
     crisp = 0.5 + 0.5 * (sharp / np.maximum(best, 1e-6))[low:high]
     chosen: list[int] = []
@@ -409,8 +409,8 @@ def choose(timeline: dict, times: np.ndarray, looks: np.ndarray, sharp: np.ndarr
 
 def draw(timeline: dict, job: Job, folder: Path, samples: np.ndarray, rate: int) -> list[dict]:
     """Write sheets, stills and sound pictures. Returns the index of what each file shows."""
-    media, length = job.media, job.media.duration_ms
-    ratio, short, heard = media.width / media.height, length <= SHORT, media.has_audio
+    media, (begin, over) = job.media, job.media.part
+    ratio, short, heard = media.width / media.height, over - begin <= SHORT, media.has_audio
     shots, parts = shots_of(timeline), timeline.get("parts") or []
     starts = np.array([s["start"] for s in shots])
     names = [s["data"].get("n", i + 1) for i, s in enumerate(shots)]
@@ -429,13 +429,13 @@ def draw(timeline: dict, job: Job, folder: Path, samples: np.ndarray, rate: int)
         work.append(pool.submit(lambda: row.update(tokens=save(image(), folder / file))))
 
     # What goes where: (file, end, part, frame indexes) for every page
-    track = Track(timeline, samples, rate) if heard else None
+    track = Track(timeline, samples, rate, media.times[0]) if heard else None
     said = bool(track and track.words)
     w, h, cols, rows = plan(ratio, said)
     looks = features(job.scan)
     pages, stills = [], {}
     per = cols * rows
-    for start, end, part in [(0.0, length, None)] + [(a, b, n) for n, (a, b) in enumerate(parts)]:
+    for start, end, part in [(begin, over, None)] + [(a, b, n) for n, (a, b) in enumerate(parts)]:
         most = 3
         if part is not None or not parts:  # outside an overview: a page a minute, or as many as all shots and titles need
             shown = int(((starts >= start - 1) & (starts < end - 1)).sum())
@@ -447,7 +447,7 @@ def draw(timeline: dict, job: Job, folder: Path, samples: np.ndarray, rate: int)
             for k, s in enumerate(shots):
                 own = [i for i in picked if shot_at(media.times[i]) == k] or [frame_at(media, s["start"])]
                 stills.setdefault(min(own, key=lambda i: abs(media.times[i] - (s["start"] + s["end"]) / 2)), []).append(k)
-    edges = np.linspace(0, length, ceil(length / 33_000) + 1).tolist() if short and heard else []
+    edges = np.linspace(begin, over, ceil((over - begin) / 33_000) + 1).tolist() if short and heard else []
     strips = {frame_at(media, ms): ms for a, b in pairwise(edges) for ms in strip_times(ratio, a, b)}
 
     needed: dict[int, list[int]] = defaultdict(list)

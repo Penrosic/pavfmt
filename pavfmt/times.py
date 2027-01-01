@@ -31,9 +31,24 @@ def when(text: str) -> tuple[float, float]:
 
 def on_clock(ms: float) -> str:
     """The same moment as people read it, to stand behind the seconds from two minutes on."""
-    minutes, seconds = divmod(int(ms / 1000), 60)
-    hours, rest = divmod(minutes, 60)
-    return "" if minutes < 2 else f" ({hours}:{rest:02d}:{seconds:02d})" if hours else f" ({minutes}:{seconds:02d})"
+    return "" if ms < 120_000 else f" ({told(ms // 1000 * 1000)})"
+
+
+def within(start: float, end: float, length: float) -> tuple[float, float]:
+    """A part as far as a video of `length` ms has it."""
+    if start >= length:
+        raise SystemExit(f"The video is only {told(length)} long: there is nothing at {told(start)}.")
+    if end <= start:
+        raise SystemExit("A part needs a start and an end, such as --part 30:00-32:00.")
+    return start, min(end, length)
+
+
+def told(ms: float) -> str:
+    """A time as people write it: 0:07.5, 30:00 or 1:02:03."""
+    minutes, seconds = divmod(round(ms / 1000, 2), 60)
+    hours, rest = divmod(int(minutes), 60)
+    whole, _, part = f"{seconds:05.2f}".rstrip("0").partition(".")
+    return (f"{hours}:{rest:02d}" if hours else f"{rest}") + f":{whole:0>2}" + (f".{part}" if part else "")
 
 
 def _ends(text: str) -> tuple[float, float] | None:

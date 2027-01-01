@@ -153,7 +153,7 @@ class Scan:
             for rows in (self.luma, self.chroma, self.sharp, self.small):
                 if rows is not None:
                     rows[i] = rows[source[i]]
-        ends = np.append(self.ms, self.media.duration_ms)
+        ends = np.append(self.ms, self.media.duration_ms) + self.media.offset
         spans = [f"{ends[part[0]] / 1000:.2f}-{ends[part[-1] + 1] / 1000:.2f}" for part in np.split(lost, np.flatnonzero(np.diff(lost) > 1) + 1)]
         self.media.note(
             f"{len(lost)} of {len(self.ms)} frames cannot be read: {', '.join(spans[:6])}{' and more' if len(spans) > 6 else ''} s. "

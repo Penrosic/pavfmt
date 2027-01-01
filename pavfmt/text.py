@@ -260,7 +260,7 @@ def texts(job: Job, reader: Reader) -> list[Event]:
         events = [e for e in events if id(e) not in extra]
         job.warnings.append(f"{len(extra)} small labels on crowded screens are left out: the largest and longest-lived {room} are kept.")
     if not events:
-        job.absent.append(_nothing_read(len(moments), reader.glimpsed))
+        job.absent.append(_nothing_read(len(moments), [ms + job.media.offset for ms in reader.glimpsed]))
     return events
 
 

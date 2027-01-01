@@ -3,6 +3,7 @@ import io
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import time
@@ -15,7 +16,7 @@ import pytest
 from test_pack import SHOTS, pack, timeline, video  # noqa: F401  (fixtures)
 
 from pavfmt import cli, mcp
-from pavfmt.pack import Pack
+from pavfmt.pack import Pack, folder_for
 
 NEW = {"_meta": {"io.modelcontextprotocol/protocolVersion": "2026-07-28", "io.modelcontextprotocol/clientCapabilities": {}}}
 
@@ -300,6 +301,15 @@ def test_every_tool_that_reads_a_pack_runs(app, here, pack):  # noqa: F811
     assert "two or more different videos" in said(app.call("style", videos=[str(pack.folder)] * 2))
     sound = app.call("listen", video=str(pack.folder), what="0.5-1.5")
     assert sound["content"][-1]["type"] == "image" and ".wav" in said(sound)
+
+
+def test_a_part_of_a_video_comes_with_its_own_sheets(app, here, pack, video, tmp_path):  # noqa: F811
+    clip = Path(shutil.copy(video, tmp_path / "talk.mp4"))
+    part = Pack(shutil.copytree(pack.folder, folder_for(clip, None, (1000, 2000))))
+    part.timeline["source"] |= {"part": [1000, 2000], "file": clip.name, "path": f"../{clip.name}"}
+    part.save()
+    done = app.call("watch", video=str(clip), part="0:01-0:02")
+    assert "only 0:01-0:02" in said(done) and f"PACK is {part.folder}" in said(done) and any(c["type"] == "image" for c in done["content"])
 
 
 def test_every_command_is_a_tool():

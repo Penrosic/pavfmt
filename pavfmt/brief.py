@@ -17,6 +17,7 @@ from statistics import median
 
 from . import screens
 from .times import on_clock
+from .times import told as people_say
 from .words import tokens
 
 LIMIT = 28_000  # characters. The tightest reader cuts what a command prints at about 10,000 tokens
@@ -73,8 +74,16 @@ def clock(ms: float) -> str:
 
 
 def span(e: dict) -> str:
-    a, b = clock(e["start"]), clock(e["end"])
+    a, b, d = clock(e["start"]), clock(e["end"]), e.get("data") or {}
+    if d.get("from_before") or d.get("goes_on"):  # the edge of what was measured
+        return f"{'from before ' * bool(d.get('from_before'))}{a} to {'after ' * bool(d.get('goes_on'))}{b}"
     return a if a == b else f"{a}-{b}"
+
+
+def measured(source: dict) -> tuple[float, float]:
+    """From when to when the video was measured: all of it, or the part that was asked for."""
+    start, end = source.get("part") or (0, source["duration"])
+    return start, end
 
 
 def box(b: list[float]) -> str:
@@ -112,8 +121,8 @@ def labels(found: list) -> str:
 
 def shots_of(timeline: dict) -> list[dict]:
     shots = [e for e in timeline["events"] if e["kind"] == "shot"]
-    whole = {"id": "S01", "kind": "shot", "start": 0, "end": timeline["source"]["duration"], "data": {"n": 1}}
-    return sorted(shots, key=lambda e: e["start"]) or [whole]
+    start, end = measured(timeline["source"])
+    return sorted(shots, key=lambda e: e["start"]) or [{"id": "S01", "kind": "shot", "start": start, "end": end, "data": {"n": 1}}]
 
 
 def running(timeline: dict, start: float, end: float) -> list[dict]:
@@ -396,6 +405,7 @@ class Brief:
         self.timeline, self.detail = timeline, detail
         self.source, self.sync = timeline["source"], timeline.get("sync") or {}
         self.start, self.end = start, end
+        self.length = measured(self.source)[1] - measured(self.source)[0]
         self.shots = running(timeline, start, end)
         self.starts = [s["start"] for s in self.shots]
         self.told_shots = self.gathered({f["target"] for f in findings})
@@ -407,6 +417,8 @@ class Brief:
         self.heard = {link["picture"] for link in self.links.values() if link.get("conf", 1) >= 0.25}  # things that make a sound
         self.kinds = defaultdict(list)
         mine = [e for e in timeline["events"] if e["start"] < end and (e["end"] > start + 1 or e["start"] >= start - 1)]
+        if [start, end] == self.source.get("part"):  # sentences at its edges are there with all their words
+            mine = timeline["events"]
         for e in sorted(mine, key=lambda e: e["start"]):
             self.kinds[e["kind"]].append(e)
         self.findings = {f["target"]: f for f in findings}
@@ -530,7 +542,7 @@ class Brief:
         s, has = self.source, self.measured
         shape = "portrait" if s["height"] > s["width"] else "landscape" if s["width"] > s["height"] else "square"
         length = f"{s['duration'] / 1000:.2f} s"
-        lines = [f"{length} · {s['width']}x{s['height']} {shape} · {s['fps']:g} fps · {many(s['frames'], 'frame')}" if s.get("picture", True) else f"{length} · sound only, without a picture"]
+        lines = [*self.only_part(), f"{length} · {s['width']}x{s['height']} {shape} · {s['fps']:g} fps · {many(s['frames'], 'frame')}" if s.get("picture", True) else f"{length} · sound only, without a picture"]
         counts = []
         if "shots" in has:
             cuts = {round(e["start"]) for e in self.of("cut")}
@@ -549,7 +561,7 @@ class Brief:
             counts.append("no sound track")
         if "speech" in has and s["sound"]:
             sung = sum(bool(w["data"].get("sung")) for w in self.of("word"))
-            said = many(sum(map(clear, self.of("word"))), "spoken word") + (f" and {many(sung, 'sung word')}" if sung else "")
+            said = many(sum(clear(w) for w in self.of("word") if self.start <= w["start"] < self.end), "spoken word") + (f" and {many(sung, 'sung word')}" if sung else "")
             nobody = any(line == "speech" or line.startswith("Voice: no") for line in self.timeline.get("absent", []))
             counts.append(f"{said} by {'about ' * (len(self.speakers) > 2)}{many(len(self.speakers), 'voice')}" if self.speakers else "no spoken words made out" if nobody else "no clear words")
         if "music" in has and s["sound"]:
@@ -567,6 +579,18 @@ class Brief:
         part = next((f["text"] for f in self.findings.values() if re.fullmatch(r"P\d+", f["target"]) and abs(f["start"] - self.start) < 1), "") if self.is_part else ""
         video = self.findings.get("video", {}).get("text", "")
         return "\n".join([f"What it is, as a reader saw it: {video}"] * bool(video) + [f"What this part is, as a reader saw it: {part}"] * bool(part))
+
+    def only_part(self) -> list[str]:
+        """That this is not the whole video, and what can only be known from the whole."""
+        part, length = self.source.get("part"), self.source["duration"]
+        if not part and not self.only:
+            return []
+        (start, end), of = part or (self.start, self.end), f"of {clock(length)} s ({people_say(length)})"
+        what = f"{clock(start)}-{clock(end)} ({people_say(start)} to {people_say(end)}) {of}"
+        if not part:
+            return [f"ONLY A PART is told here: {what}. The rest is measured too."]
+        sound = "tempo, loudness and sections of the music, the number of a voice (V1) or a " if self.source["sound"] else "the number of a "
+        return [f"ONLY A PART was measured: {what}. Times are those of the whole video. Nothing here says what comes before or after. Counts, {sound}person, and who is who are true of this part: the whole video may have others."]
 
     def reading(self) -> str:
         if not self.findings:
@@ -636,7 +660,7 @@ class Brief:
             rows.append(f"- {name}: {about[kind]}. {max(p['tokens'] for p in group):,} tokens{' each' if len(group) > 1 else ''}")
         return "\n".join(rows)
 
-    is_part = overview = False
+    is_part = overview = only = False
 
     # Timeline
 
@@ -1108,14 +1132,14 @@ class Brief:
         lines = [f"  saw: {self.findings[shot['id']]['text']}"] if shot["id"] in self.findings else []
         for f in self.findings.values():
             inside = shot["start"] - 1 <= f["start"] < shot["end"] - 1
-            if inside and not re.fullmatch(r"S\d+|P\d+|video", f["target"]) and f["target"] != shot["id"] and f["end"] - f["start"] < self.source["duration"] - 1:
+            if inside and not re.fullmatch(r"S\d+|P\d+|video", f["target"]) and f["target"] != shot["id"] and f["end"] - f["start"] < self.length - 1:
                 lines.append(f"  saw {f['target'] if f['target'][0] == 'S' else span(f)}: {f['text']}")
         return lines
 
     # Whole video
 
     def whole(self) -> list[str]:
-        lines = [f"- saw: {f['text']}" for f in self.findings.values() if f["end"] - f["start"] >= self.source["duration"] - 1 and not re.fullmatch(r"S\d+|video", f["target"])]
+        lines = [f"- saw: {f['text']}" for f in self.findings.values() if f["end"] - f["start"] >= self.length - 1 and not re.fullmatch(r"S\d+|video", f["target"])]
         least = 0.3 * (self.end - self.start) if self.overview else 0
         wide = [e for e in self.wide if e["end"] - e["start"] >= least and e["kind"] != "section"]
         told = lambda e: "camera wobbles slightly" if self.faint(e) else self.plain(e) + (self.look(e) if e["kind"] == "text" else "")
@@ -1167,7 +1191,7 @@ class Brief:
             begin = [sum(n <= (s["start"] - self.start) / third < n + 1 for s in self.shots) for n in range(3)]
             lines.append(
                 f"Pace{', with the unsure cuts counted in' if any(map(doubt, self.of('cut'))) else ''}: median shot {median(lengths) / 1000:.2f} s, shortest {clock(min(lengths))} s ({order[0]['id']}), "
-                f"longest {clock(max(lengths))} s ({order[-1]['id']}). Shots that begin in each third of the video: {begin[0]}, {begin[1]}, {begin[2]}."
+                f"longest {clock(max(lengths))} s ({order[-1]['id']}). Shots that begin in each third of the {'part' if self.only or self.is_part or self.source.get('part') else 'video'}: {begin[0]}, {begin[1]}, {begin[2]}."
             )
         lines += self.looks()
         again = [f"person {who} in {', '.join(ids[:12])}{' and more' if len(ids) > 12 else ''}" for who, ids in sorted(self.faces.items()) if len(ids) > 1]
@@ -1198,7 +1222,7 @@ class Brief:
             wording = f"{many(fixed, 'word')} heard otherwise stand under said as the captions write them." if fixed else "Where the two differ, a caption is more often right than what was heard."
             lines.append(f"Captions appear {when} the spoken word (median of {caps['words']} words; 9 in 10 within {caps['spread']} ms). {wording}")
         voices = []
-        long = lambda who: sum(e["end"] - e["start"] for e in self.of("speech") if str(e["data"].get("speaker")) == who)
+        long = lambda who: sum(min(e["end"], self.end) - max(e["start"], self.start) for e in self.of("speech") if str(e["data"].get("speaker")) == who)
         for who in sorted(self.speakers, key=long, reverse=True)[:8]:
             mine = [e for e in self.of("speech") if str(e["data"].get("speaker")) == who]
             share = long(who) / (self.end - self.start)
@@ -1311,7 +1335,7 @@ def items(timeline: dict, start: float = 0, end: float = float("inf"), prefix: s
 def all_items(timeline: dict) -> list[dict]:
     """The items of the whole video and of every part."""
     parts = enumerate(timeline.get("parts") or [])
-    return items(timeline) + [i for n, (a, b) in parts for i in items(timeline, a, b, f"P{n + 1}W", n)]
+    return items(timeline, *measured(timeline["source"])) + [i for n, (a, b) in parts for i in items(timeline, a, b, f"P{n + 1}W", n)]
 
 
 def told(findings: Iterable[dict]) -> set[str]:
@@ -1336,7 +1360,8 @@ def settle(items: list[dict]) -> str:
 
 def split(timeline: dict) -> list[list[float]]:
     """Stretches of a few minutes that end at a cut in a pause, or nothing when one brief can hold it all."""
-    length, shots = timeline["source"]["duration"], shots_of(timeline)
+    (first, last), shots = measured(timeline["source"]), shots_of(timeline)
+    length = last - first
     if length <= SHORT or length <= LONG and len(_write(timeline, [], 1, room=2000)) <= LIMIT:
         return []
     size = min(max(PART, length / 16), length / 2)
@@ -1344,35 +1369,37 @@ def split(timeline: dict) -> list[list[float]]:
         count = max(2, round(length / size))
         talk = sorted((e["start"], e["end"]) for e in timeline["events"] if e["kind"] == "speech")
         begun, over = [a for a, _ in talk], [0, *accumulate((b for _, b in talk), max)]  # until when somebody talks who has begun
-        edges = [0.0]
+        edges = [float(first)]
         for n in range(1, count):
-            goal = n * length / count
+            goal = first + n * length / count
             near = [s["start"] for s in shots if abs(s["start"] - goal) < length / count / 3 and s["start"] > edges[-1]]
             edges.append(min(near, key=lambda ms: abs(ms - goal) + 60_000 * (over[bisect_left(begun, ms)] > ms), default=goal))
-        parts = [list(p) for p in zip(edges, [*edges[1:], length])]
+        parts = [list(p) for p in zip(edges, [*edges[1:], last])]
         if size < 30_000 or all(len(_write(timeline, [], FULL, n, parts, room=4000)) <= LIMIT for n in range(len(parts))):
             return parts
         size /= 1.5
 
 
-def render(timeline: dict, findings: list[dict], part: int | None = None) -> str:
+def render(timeline: dict, findings: list[dict], part: int | None = None, only: tuple[float, float] | None = None) -> str:
+    """The brief, that of one of its parts, or `only` what lies between two times."""
     for detail in range(FULL, -1, -1):
         for room in (12_000, 7_000, 4_000, 2_000):
-            text = _write(timeline, findings, detail, part, room=room)
+            text = _write(timeline, findings, detail, part, room=room, only=only)
             if len(text) <= LIMIT:
                 return text
     cut = text[: LIMIT - 200].rsplit("\n", 1)[0]
     return f"{cut}\n\nCut here to fit. `pavfmt at PACK A-B` prints the rest.\n"
 
 
-def _write(timeline: dict, findings: list[dict], detail: int, part: int | None = None, parts: list | None = None, room: int = 12_000) -> str:
+def _write(timeline: dict, findings: list[dict], detail: int, part: int | None = None, parts: list | None = None, room: int = 12_000, only: tuple[float, float] | None = None) -> str:
     parts = parts or timeline.get("parts") or []
-    length = timeline["source"]["duration"]
-    start, end = parts[part] if part is not None else (0, length)
+    start, end = only or (parts[part] if part is not None else measured(timeline["source"]))
     b = Brief(timeline, findings, detail, start, end)
-    b.is_part, b.overview, b.text_room = part is not None, bool(parts) and part is None, room
+    b.is_part, b.overview, b.only, b.text_room = part is not None or bool(only and parts), bool(parts) and part is None and not only, bool(only), room
     title = f"# {b.source['file']} · pavfmt brief"
-    if b.is_part:
+    if told := only or b.source.get("part"):
+        title += f" · only {people_say(told[0])}-{people_say(told[1])}"
+    if part is not None:
         title += f" · part {part + 1} of {len(parts)}, {clock(start)}-{clock(end)}{on_clock(start)}"
     how = b.how() + ("\n- This is the overview. Find the moment under Parts, then open that part and the picture that shows the moment, both in one step." if b.overview else "")
     out = [title, "\n".join(filter(None, [b.about(), *b.facts(), b.reading()])), "## How to read this\n" + how]

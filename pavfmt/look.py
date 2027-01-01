@@ -11,7 +11,7 @@ import cv2
 import numpy as np
 from PIL import Image, ImageDraw
 
-from .brief import clock, many, shots_of
+from .brief import clock, many, measured, shots_of
 from .notes import at, inside
 from .pack import Pack
 from .sheets import INK, ROW, STRIP, TILE, WIDE, Cell, Track, capacity, fits, frame_at, full, grid, heat, save, shape_for, sheet, shrink, slot, sound_picture, strip_times, tokens, write
@@ -45,8 +45,10 @@ def growth(w: int, h: int) -> int:
 
 
 def shot_of(pack: Pack, ms: float) -> tuple[int, bool]:
-    """Number of the shot on screen, and whether this is its first frame."""
-    shots = shots_of(pack.timeline)
+    """Number of the shot on screen, 0 where nothing was measured, and whether this is its first frame."""
+    shots, (start, end) = shots_of(pack.timeline), measured(pack.timeline["source"])
+    if not min(start, shots[0]["start"]) <= ms + 0.5 < end + 1:
+        return 0, False
     k = max((i for i, s in enumerate(shots) if s["start"] <= ms + 0.5), default=0)
     return shots[k]["data"].get("n", k + 1), k > 0 and abs(shots[k]["start"] - ms) < 1
 

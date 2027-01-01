@@ -57,6 +57,9 @@ class Media:
     """
 
     threads = 8  # of a decoder. Each holds a few frames, and while other work goes on, as in a run, 4 are as fast
+    offset = 0.0  # these three are others where only a part of the video is measured: see part.py
+    whole = property(lambda self: self)
+    part = property(lambda self: (0.0, self.duration_ms))
 
     def __init__(self, path: Path, track: int | None = None):
         """`track` is the sound track to read, counted from 1. Without it: the one a player starts with, or the next one if that is silent."""

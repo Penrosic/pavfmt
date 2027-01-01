@@ -8,11 +8,11 @@ from collections import defaultdict
 from itertools import groupby
 from pathlib import Path
 
-from .brief import LIMIT, all_items, around, clock, left, settle, shots_of
+from .brief import LIMIT, all_items, around, clock, left, measured, settle, shots_of
 from .find import hits, lines
 from .library import shelf, unseen
 from .pack import Pack
-from .times import read, when
+from .times import read, told, when
 
 
 def inside(pack: Pack, start: float, end: float) -> tuple[float, float]:
@@ -37,10 +37,13 @@ def asked(pack: Pack, what: list[str]) -> list[str]:
 
 def at(pack: Pack, given: str, heard: bool = False) -> str:
     """What was measured at a time, or only what is `heard` then, or where a phrase is said or shown."""
-    length = pack.timeline["source"]["duration"]
+    length, part = pack.timeline["source"]["duration"], pack.timeline["source"].get("part")
     if not (time := read(given, length)):
         advice = f"And the video is only {clock(length)} s long." if read(given) else "Try one word of it: names are often misheard."
+        advice += f" Only {clock(part[0])}-{clock(part[1])} of the video was measured." if part else ""
         return lines(pack.timeline, pack.findings, given) or f"“{given}” is not said, shown or heard as measured. {advice}"
+    if part and not (time[0] < part[1] and time[1] >= part[0]):
+        return f"{given} was not measured: this pack holds only {clock(part[0])}-{clock(part[1])} ({told(part[0])} to {told(part[1])}) of the video, in the times of the whole video. For another part: pavfmt VIDEO --part 30:00-32:00"
     text = around(pack.timeline, *inside(pack, *time), heard)
     if len(text) > LIMIT:
         text = text[:LIMIT].rsplit("\n", 1)[0] + "\nMore than fits. Ask for a shorter stretch."
@@ -156,13 +159,13 @@ def parsed(line: str) -> tuple[str, str, str]:
 
 def finding(pack: Pack, line: str, known: dict[str, dict]) -> dict:
     target, source, text = parsed(line)
-    length = pack.timeline["source"]["duration"]
+    length, (first, last) = pack.timeline["source"]["duration"], measured(pack.timeline["source"])
     if not text:
         raise ValueError("it says nothing. Write it as: S04 what you saw")
     if len(text) > 400:
         raise ValueError(f"{len(text)} characters. Keep it under 400, or split it by shot or time")
     if target == "video":
-        start, end = 0, length
+        start, end = first, last
     elif target[0].isdigit():
         try:
             start, end = when(target)
@@ -177,7 +180,7 @@ def finding(pack: Pack, line: str, known: dict[str, dict]) -> dict:
             shots = shots_of(pack.timeline)
             raise ValueError(f"{lost[0]} is no {'shot' if lost[0][0] == 'S' else 'item'} of this video" + (f": it has {shots[0]['id']} to {shots[-1]['id']}" if lost[0][0] == "S" else ""))
         start, end = known[ends[0]]["start"], known[ends[-1]]["end"]
-    if source and end - start < length - 1 and not covers(pack, source, start, end):
+    if source and end - start < last - first - 1 and not covers(pack, source, start, end):
         raise ValueError(f"{source} does not show {clock(start)}-{clock(end)}. Name the picture you saw it in, or none")
     return {"target": target, "start": start, "end": end, "from": source, "text": " ".join(text.split())}
 

@@ -948,11 +948,12 @@ def run(job: Job) -> None:
     known: list[tuple[float, np.ndarray, list[Event]]] = []
     for low, high, mine in found:
         if not mine:
-            data, conf, where = {"tempo": None}, 0.6, f"music from {low:.0f} to {high:.0f} s"
+            late = job.media.offset / 1000
+            data, conf, where = {"tempo": None}, 0.6, f"music from {low + late:.0f} to {high + late:.0f} s"
             if even := pulse(mono, [(e.start / 1000, e.end / 1000) for e in job.of("word")], low, high):
                 tempo, conf = 60 / even[0], 0.5
                 data = {"tempo": round(tempo, 1), "steady": True} if tempo < 151 else {"tempo": round(tempo / 2, 1), "tempo_or": round(tempo, 1), "steady": True}
-                job.absent.append(f"the beats of the {where}: no drums, only notes on an even grid of {even[0]:.3f} s, one at {even[1]:.2f} s")
+                job.absent.append(f"the beats of the {where}: no drums, only notes on an even grid of {even[0]:.3f} s, one at {even[1] + late:.2f} s")
             else:
                 job.absent.append(f"a beat in the {where}")
             add_music(job, low, high, data, notes, bass, power, centres, alone, names, conf)

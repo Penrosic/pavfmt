@@ -35,7 +35,7 @@ class Film:
             assert start <= self.times[i] < end
             yield SimpleNamespace(index=i, image=[image for since, image in self.pictures if since <= self.times[i]][-1])
 
-    def audio(self, rate, channels):
+    def audio(self, rate, channels, start, end):
         return self.sound
 
 
@@ -124,7 +124,7 @@ def test_the_sound_is_checked_a_minute_at_a_time(tmp_path):
     film = Film()
     film.sound = np.random.default_rng(1).normal(0, 0.05, (130 * 48000 + 77, 2)).astype(np.float32)
     levels = []
-    asked = SimpleNamespace(pack=SimpleNamespace(media=film), length=130_000, of=lambda *_: [], tell=lambda *_: None, gaps=levels.append, jumps=lambda _: None)
+    asked = SimpleNamespace(pack=SimpleNamespace(media=film), begin=0, over=130_000, source={"duration": 130_000}, of=lambda *_: [], tell=lambda *_: None, gaps=levels.append, jumps=lambda _: None)
     tracemalloc.start()
     Check.sound(asked)
     most = tracemalloc.get_traced_memory()[1]

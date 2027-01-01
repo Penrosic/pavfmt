@@ -370,7 +370,7 @@ def test_notes_on_one_grid_are_a_pulse_without_drums():
 
 def test_a_pulse_without_drums_is_told_as_a_maybe(monkeypatch):
     sound = plucked(0.2 + 0.4 * np.arange(99))
-    job = SimpleNamespace(audio=np.stack([sound, sound], 1), mono16=np.zeros(16000, np.float32), events=[], absent=[], of=lambda *k: [])
+    job = SimpleNamespace(audio=np.stack([sound, sound], 1), mono16=np.zeros(16000, np.float32), events=[], absent=[], media=SimpleNamespace(offset=0), of=lambda *k: [])
     job.once = lambda work: work(job)
     monkeypatch.setattr(music, "music_spans", lambda job: ([(0.0, 40.0)], np.zeros(527)))
     monkeypatch.setattr(music, "beat_logits", lambda mono: np.full((2, 2000), -5.0, np.float32))

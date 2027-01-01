@@ -71,6 +71,8 @@ class Edit:
             self.before = sum(s.codec_context.channels for s in box.streams.audio if sound and s.index < media.sound)  # channels of the tracks ahead of it
         middles = {e["start"]: (e["start"] + e["end"]) / 2 for e in timeline["events"] if e["kind"] == "transition" and "fade" not in e["data"]["type"]}
         shots = shots_of(timeline)
+        if part := timeline["source"].get("part"):  # the rest of the video stays in one piece on either side
+            shots = [{"id": "not measured", "start": 0}, *shots, {"id": "not measured", "start": part[1]}]
         edges = [0, *(frame(middles.get(s["start"], s["start"]), self.own) * self.fill for s in shots[1:]), self.length]
         self.clips = [(s["id"], a, b) for s, a, b in zip(shots, edges, edges[1:]) if b > a]
         self.markers, self.counts = self.mark(timeline["events"])

@@ -8,8 +8,9 @@ from itertools import groupby
 import cv2
 import numpy as np
 
-from .brief import UNSURE, clock, many, shots_of, span
+from .brief import UNSURE, clock, many, measured, shots_of, span
 from .pack import Pack
+from .times import told
 from .words import tokens
 
 MOST = 12  # lines
@@ -28,7 +29,7 @@ class Check:
     def __init__(self, pack: Pack):
         self.pack, self.timeline, self.source = pack, pack.timeline, pack.timeline["source"]
         self.events, self.shots = pack.timeline["events"], shots_of(pack.timeline)
-        self.tick, self.length = 1000 / self.source["fps"], self.source["duration"]
+        self.tick, (self.begin, self.over) = 1000 / self.source["fps"], measured(self.source)
         self.found: list[tuple[float, str]] = []
 
     def of(self, *kinds: str) -> list[dict]:
@@ -47,7 +48,7 @@ class Check:
         found = []
         for k, s in enumerate(self.shots):
             frames, dark = max(1, round((s["end"] - s["start"]) / self.tick)), s["data"].get("brightness", 100) < 2
-            if frames > (5 if dark else 2) or len(self.shots) == 1:
+            if frames > (5 if dark else 2) or len(self.shots) == 1 or s["data"].keys() & {"from_before", "goes_on"}:
                 continue
             try:
                 film = self.pack.media
@@ -102,12 +103,12 @@ class Check:
         captions = (self.timeline.get("sync") or {}).get("captions") or {"median_offset": 0}
         gap = captions["median_offset"]
         if abs(gap) > 250 and captions["words"] >= 8 and captions["spread"] < abs(gap) + 150:  # all of them by about the same
-            self.tell(0, f"The captions come {abs(gap)} ms {'before' if gap > 0 else 'after'} the voice: move all of them.")
+            self.tell(self.begin, f"The captions come {abs(gap)} ms {'before' if gap > 0 else 'after'} the voice: move all of them.")
 
     # Sound
 
     def sound(self) -> None:
-        both = self.pack.media.audio(48000, 2)
+        both = self.pack.media.audio(48000, 2, self.begin, self.over)
         block, minute = 48 * HOP, 60_000 // HOP
         n = len(both) // block
         if n < 100:
@@ -117,16 +118,16 @@ class Check:
         level = 10 * np.log10(power.mean(1) + 1e-12)
         sides = 10 * np.log10(power.mean(0) + 1e-12)
         if sides.max() < -70:
-            return self.tell(0, "The sound track is silent.")
+            return self.tell(self.begin, "The sound track is silent.")
         if abs(sides[0] - sides[1]) > 20:
-            self.tell(0, f"All sound is on the {'left' if sides[0] > sides[1] else 'right'} only.")
+            self.tell(self.begin, f"All sound is on the {'left' if sides[0] > sides[1] else 'right'} only.")
         self.gaps(level)
         self.jumps(level)
         for e in self.of("loudness"):
             if e["data"].get("peak", -9) > 0.5:
-                self.tell(0, f"The sound peaks at {e['data']['peak']:+.1f} dBTP, which can crackle on some players. Turn it down until the peak is under -1.")
+                self.tell(self.begin, f"The sound peaks at {e['data']['peak']:+.1f} dBTP, which can crackle on some players. Turn it down until the peak is under -1.")
         words = [w for w in self.of("word") if not w["data"].get("doubt")]
-        if words and words[-1]["end"] > self.length - 40 and level[-3:].max() > level.max() - 30:
+        if words and words[-1]["end"] > self.source["duration"] - 40 and level[-3:].max() > level.max() - 30:
             self.tell(words[-1]["start"], f"The last word, “{words[-1]['data']['text']}”, runs into the end: is it cut off?")
 
     def gaps(self, level: np.ndarray) -> None:
@@ -139,6 +140,7 @@ class Check:
                 continue
             if min(level[run[0] - 2 : run[0]].max(), level[run[-1] + 1 : run[-1] + 3].max()) < -50:  # it had faded already
                 continue
+            start, end = self.begin + start, self.begin + end
             if end - start >= 150 and self.near(end, 60, "effect", "section", "cut", "beat"):
                 continue
             self.tell(start, f"The sound is gone from {clock(start)} to {clock(end)}, with sound before and after. Fill the hole or fade around it.")
@@ -149,7 +151,7 @@ class Check:
         floor = lambda k: abs(np.percentile(level[k : k + wide], 20) - np.percentile(level[k - wide : k], 20))
         usual = np.percentile([floor(k) for k in range(wide, len(level) - wide, 7)], 95)
         for e in self.of("cut"):
-            k = round(e["start"] / HOP)
+            k = round((e["start"] - self.begin) / HOP)
             if not wide <= k <= len(level) - wide or self.near(e["start"], 100, "section", "music", "effect", "duck"):
                 continue
             j = max(range(max(wide, k - 3), min(len(level) - wide, k + 3) + 1), key=lambda j: abs(level[j : j + 2].mean() - level[j - 2 : j].mean()))
@@ -172,6 +174,7 @@ class Check:
             except SystemExit:
                 blind.append("the sound, because the video is gone")
         name, rows = self.source["file"], sorted(self.found)
+        name += f", only {told(self.begin)}-{told(self.over)}" if "part" in self.source else ""
         lines = [f"{name}: {many(len(rows), 'thing')} to look at. Any of them may be meant." if rows else f"{name}: nothing looks wrong."]
         lines += [f"{n}. {clock(at)} {text}" for n, (at, text) in enumerate(rows[:MOST], 1)]
         lines += [f"And {len(rows) - MOST} more."] if len(rows) > MOST else []

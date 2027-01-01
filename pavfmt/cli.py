@@ -15,6 +15,7 @@ from typing import TYPE_CHECKING
 
 from . import brief, notes
 from .pack import SCHEMA, Pack, describe_source, fingerprint, folder_for, number, tool, write
+from .times import told, when, within
 
 if TYPE_CHECKING:  # so that `at` and `note` answer at once
     from collections.abc import Iterator
@@ -28,6 +29,7 @@ NEEDS = {"shots": ("scan", "pictures"), "speech": ("mono16", "sound")}  # what t
 GUIDE = Path(__file__).parent / "guide"  # a page for each job, which an AI reads before it does it
 SAME = {"at": "find", "export": "captions"}  # commands that share the page of another
 HELP = f"""pavfmt VIDEO [--out DIR] [--again]        make the pack and print its brief
+            [--part 30:00-32:00]          only this part of a long video, in a pack of its own, with the times of the whole video
             [--sound N]                   from the N-th sound track, where the video has several
 pavfmt at PACK 6.75                       every event at a moment, or in a range such as 6-9
 pavfmt at PACK "some words"               every time they are said or shown
@@ -231,10 +233,16 @@ def measure(job: Job, video: Path, folder: Path) -> dict:
             step(job)
         except Exception as problem:  # the rest stands without it
             job.warnings.append(f"{what} failed: {type(problem).__name__}: {problem}"[:300])
+    only_part = job.media is not job.media.whole
+    if only_part:
+        job.media.keep(job)
     events = number(job.events)
     if "shots" in done:
         tint(events, job.scan, (job.media.width, job.media.height))
-    links, sync = join(events, job.media.duration_ms, job.media.frame_ms, job.scan if "shots" in done else None)
+    start, end = job.media.part
+    links, sync = join(events, end - start, job.media.frame_ms, job.scan if "shots" in done else None)
+    if only_part:
+        job.media.settle(events)
     timeline = {
         "version": SCHEMA,
         "source": describe_source(job, folder, sorted(done, key=list(brief.STAGES).index)),
@@ -266,7 +274,8 @@ def finish(timeline: dict, job: Job, folder: Path) -> dict:
     job.media.threads = 8  # nothing else runs by now
     if parts := brief.split(timeline):
         timeline["parts"] = parts
-    short = job.media.duration_ms <= sheets.SHORT
+    start, end = job.media.part
+    short = end - start <= sheets.SHORT
     try:
         samples, rate = (job.audio.mean(1), 48000) if short else (job.mono16, 16000)
     except Exception:  # the sound chain has said so already
@@ -290,30 +299,36 @@ def finish(timeline: dict, job: Job, folder: Path) -> dict:
     return timeline
 
 
-def show(pack: Pack) -> str:
+def show(pack: Pack, part: tuple[float, float] | None = None) -> str:
+    """Its brief, or that of one `part` of it."""
+    source = pack.timeline["source"]
+    if part:
+        say(f"Measured before. pack: {pack.folder}")
+    if part and "part" not in source:
+        return brief.render(pack.timeline, pack.findings, only=within(*part, source["duration"]))
     try:
         return pack.render()
     except PermissionError:  # a pack someone shared read-only
         return (pack.folder / "brief.md").read_text("utf-8")
 
 
-def make(video: Path, out: Path | None, again: bool, track: int | None = None) -> str:
+def make(video: Path, out: Path | None, again: bool, track: int | None = None, part: tuple[float, float] | None = None) -> str:
     if (video / "timeline.json").is_file():
-        return show(Pack(video))
+        return show(Pack(video), part)
     import shutil
 
     if not video.is_file():
         link = " pavfmt reads files, not links: fetch the video first." if re.match(r"https?:", str(video)) else ""
         raise SystemExit(f"There is no file {video}.{link}")
-    folder = folder_for(video, out)
-    if not again and (kept := Pack.kept(folder, video, track)):
-        return show(kept)
+    whole, folder = folder_for(video, out), folder_for(video, out, part)
+    if not again and (kept := Pack.kept(whole, video, track) or Pack.kept(folder, video, track)):
+        return show(kept, part)
     if again:
         shutil.rmtree(folder / ".work", ignore_errors=True)
     from .core import Job
 
     try:
-        job = Job(video, folder, track)
+        job = Job(video, folder, track, part)
     except (ValueError, OSError) as problem:
         raise SystemExit(f"{video.name} cannot be read as a video: {problem}") from None
     folder.mkdir(parents=True, exist_ok=True)
@@ -373,6 +388,13 @@ def closer(args: list[str]) -> str:
     return "\n".join(look.look(pack, w, box or None, a.every, a.fps, a.diff) for w in asked)
 
 
+def refuse_parts(*packs: Pack) -> None:
+    """A part has no length, habits or end that could be compared with those of whole videos."""
+    for pack in packs:
+        if part := pack.timeline["source"].get("part"):
+            raise SystemExit(f"{pack.folder} holds only {' to '.join(map(told, part))} of its video. This command needs all of it: pavfmt VIDEO")
+
+
 def whole(args: list[str]) -> str:
     """The commands that take packs as they are."""
     p = argparse.ArgumentParser(prog="pavfmt", usage=HELP, add_help=False)
@@ -383,6 +405,7 @@ def whole(args: list[str]) -> str:
     if a.command == "style":
         from .style import style
 
+        refuse_parts(*(Pack.open(given) for given in [*a.packs, *([a.check] if a.check else [])]))
         return style(a.packs, a.check)
     from .export import export
 
@@ -411,10 +434,12 @@ def finished(args: list[str]) -> str:
     if command == "compare":
         from .compare import compare
 
+        refuse_parts(*packs)
         return compare(*packs, a.show)
     if command == "report":
         from .report import report
 
+        refuse_parts(*packs)
         return report(*packs)
     from .check import Check
 
@@ -453,9 +478,10 @@ def analyse(args: list[str]) -> str:
     p.add_argument("--out", type=Path)
     p.add_argument("--again", action="store_true")
     p.add_argument("--sound", type=int, metavar="N")
+    p.add_argument("--part")
     a = p.parse_args(args)
     if a.video.is_dir() and not (a.video / "timeline.json").is_file():
         from . import library
 
         return library.make(a.video, a.out, a.again)
-    return make(a.video, a.out, a.again, a.sound)
+    return make(a.video, a.out, a.again, a.sound, when(a.part) if a.part else None)

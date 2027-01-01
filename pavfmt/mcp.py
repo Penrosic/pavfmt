@@ -20,6 +20,7 @@ from threading import Event, Lock, Semaphore, Thread
 from typing import TYPE_CHECKING, NamedTuple
 
 from .pack import Pack, folder_for, tool
+from .times import when
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -152,6 +153,7 @@ TOOLS = {
         "call this again with the same arguments. A measured video answers at once.",
         {
             "video": VIDEO,
+            "--part": text('Only this part of a long video, such as "30:00-32:00": takes minutes, not hours. All times stay those of the whole video. Afterwards give the .pavfmt folder it names as the video.'),
             "--again": yes("Measure once more, although there are results."),
             "--sound": number("Which sound track, where the video has several: 2 for the second."),
             "--out": text("Folder for the results, when the one the video is in cannot be written to. Afterwards give the .pavfmt folder as the video.", folder),
@@ -556,8 +558,11 @@ class Server:
         if not job.good:
             return shown(job.text, Path(), []), False
         if name == "watch":
-            out = next((Path(o.removeprefix("--out=")) for o in options if o.startswith("--out=")), None)
-            folder = folder_for(Path(rest[0]), out) if out else folder_of(rest[0])
+            said = dict(o.split("=", 1) for o in options if "=" in o)
+            out, part = Path(said["--out"]) if "--out" in said else None, when(said["--part"]) if "--part" in said else None
+            folder = folder_for(Path(rest[0]), out, part)
+            if not folder.is_dir():  # a pack was given, or the whole video is measured already
+                folder = folder_for(Path(rest[0]), out) if out else folder_of(rest[0])
             return shown(job.text + f"\n\nPACK is {folder}" * folder.is_dir(), folder, sorted(folder.glob("sheets/*.webp"))), True
         folder, told = folder_of(rest[0]), job.text
         if not job.measures:  # else these are its steps
