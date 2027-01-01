@@ -179,8 +179,14 @@ def test_a_song_that_comes_back_is_known_again():
 
 def test_key_is_named_with_its_relative():
     sound, _ = song(120, 4)
-    found = music.find_key(*music.chroma(sound), music.first_note(sound))
-    assert (found["key"], found["or_key"]) == ("C major", "A minor")
+    found = music.find_key(*music.chroma(sound))
+    assert {found["key"], found["or_key"]} == {"C major", "A minor"}
+
+
+def test_key_of_a_song_that_starts_away_from_home():
+    chords = {"home": (49, 52, 56), "fifth": (44, 51, 54, 60), "third": (52, 56, 59), "seventh": (47, 51, 54)}
+    played = np.concatenate([tone([*chords[c], chords[c][0] - 12], 2) for c in "fifth seventh third seventh home fifth home fifth home seventh third seventh".split()])
+    assert music.find_key(*music.chroma(played))["key"] == "C# minor"
 
 
 def test_silence_has_no_beats():

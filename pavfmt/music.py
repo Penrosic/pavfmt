@@ -22,8 +22,9 @@ LOOSE = 0.2  # what each beat of a drifting tempo must earn on top: an even one 
 OFF = 0.1  # what a beat of an even run loses when it is heard one step beside its place
 SWITCH = 4.0  # what another tempo or another place of the beats must explain, in sure beats
 NOTES = ["C", "C#", "D", "Eb", "E", "F", "F#", "G", "Ab", "A", "Bb", "B"]
-MAJOR = [6.35, 2.23, 3.48, 2.33, 4.38, 4.09, 2.52, 5.19, 2.39, 3.66, 2.29, 2.88]
-MINOR = [6.33, 2.68, 3.52, 5.38, 2.60, 3.53, 2.54, 4.75, 3.98, 2.69, 3.34, 3.17]
+# how much of each note, from home up, music of a known key holds: counted by Albrecht and Shanahan, 2013
+MAJOR = [0.238, 0.006, 0.111, 0.006, 0.137, 0.094, 0.016, 0.214, 0.009, 0.080, 0.008, 0.081]
+MINOR = [0.220, 0.006, 0.104, 0.123, 0.019, 0.103, 0.012, 0.214, 0.062, 0.022, 0.061, 0.052]
 INSTRUMENTS = """Guitar;Electric guitar;Acoustic guitar;Bass guitar;Piano;Electric piano;Organ;Synthesizer;Sampler;Drum kit;Drum machine
 Percussion;Orchestra;Brass instrument;Trumpet;Violin;Cello;Flute;Saxophone;Harp;Choir;Singing;Rapping;Marimba;Pop music
 Hip hop music;Rock music;Heavy metal;Reggae;Country;Jazz;Disco;Classical music;Electronic music;House music;Techno;Dubstep;Drum and bass
@@ -415,37 +416,23 @@ def chroma(mono: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
     return np.concatenate(whole), np.concatenate(bass)
 
 
-def first_note(mono: np.ndarray) -> int | None:
-    """The lowest steady note where the music starts, 0 for C. Songs mostly start at home."""
-    low = hearing.resample(mono[: 2 * hearing.RATE], 1, 4)
-    if len(low) < 6000:
-        return None
-    frames = np.lib.stride_tricks.sliding_window_view(np.pad(low, (0, 4096)), 4096)[: len(low) : 1200]
-    size = np.median(np.abs(np.fft.rfft(frames * np.hanning(4096), 16384)), 0)  # the median drops drums
-    f = np.fft.rfftfreq(16384, 4 / hearing.RATE)
-    tall = np.flatnonzero((f > 62) & (f < 500) & (size == hearing.highest_near(size, 15)))
-    tall = tall[size[tall] > 0.3 * size[tall].max()]
-    return round(12 * np.log2(f[tall[0]] / 440) + 9) % 12
+def find_key(notes: np.ndarray, bass: np.ndarray) -> dict:
+    """The best of 24 keys, its relative, and the lead over the next key that is not one of these two.
 
-
-def find_key(notes: np.ndarray, bass: np.ndarray, first: int | None) -> dict:
-    """The best of 24 keys, its relative, and the lead over the next key that is not the relative.
-
-    A key and its relative hold the same notes. What tells them apart is the bass: where it rests and where it begins.
+    A key and its relative hold the same notes, so the pair can be told, but which of the two is home is a guess: the one that fits better, where the
+    bass rests. Many songs go round four chords that fit both, and a video starts anywhere in them.
     """
     total, deep = notes.sum(0), bass.sum(0)
     if total.max() <= 0:
         return {}
-    home = 0.1 * deep / max(deep.max(), 1e-9) + 0.15 * (np.arange(12) == first)
-    ranked = sorted(
-        ((np.corrcoef(np.roll(shape, i), total)[0, 1] + home[i], i, mode) for mode, shape in (("major", MAJOR), ("minor", MINOR)) for i in range(12)), reverse=True
-    )
-    score, i, mode = ranked[0]
-    twin = ((i + 9) % 12, "minor") if mode == "major" else ((i + 3) % 12, "major")
-    lead = score - next(r[0] for r in ranked[1:] if r[1:] != twin)
-    if lead < 0.05 or score < 0.5:
+    fits = {(i, mode): np.corrcoef(np.roll(shape, i), total)[0, 1] for mode, shape in (("major", MAJOR), ("minor", MINOR)) for i in range(12)}
+    i, mode = best = max(fits, key=fits.get)
+    pair = best, (((i + 9) % 12, "minor") if mode == "major" else ((i + 3) % 12, "major"))
+    lead = fits[best] - max(fit for key, fit in fits.items() if key not in pair)
+    if lead < 0.05 or fits[best] < 0.5:
         return {}
-    return {"key": f"{NOTES[i]} {mode}", "or_key": f"{NOTES[twin[0]]} {twin[1]}", "key_lead": round(float(lead), 2)}
+    home, twin = (f"{NOTES[i]} {mode}" for i, mode in sorted(pair, key=lambda key: -fits[key] - 0.1 * deep[key[0]] / max(deep.max(), 1e-9)))
+    return {"key": home, "or_key": twin, "key_lead": round(float(lead), 2)}
 
 
 # ---- sections and character
@@ -877,7 +864,7 @@ def run(job: Job) -> None:
                 job.absent.append(f"the beats of the {where}: no drums, only notes on an even grid of {even[0]:.3f} s, one at {even[1]:.2f} s")
             else:
                 job.absent.append(f"a beat in the {where}")
-            add_music(job, low, high, data, mono, notes, bass, power, centres, alone, names, conf)
+            add_music(job, low, high, data, notes, bass, power, centres, alone, names, conf)
         songs: list[list[dict]] = []
         for p in mine:
             if songs and abs(p["tempo"] / songs[-1][0]["tempo"] - 1) < 0.015 and p["size"] == songs[-1][0]["size"]:
@@ -897,7 +884,7 @@ def run(job: Job) -> None:
                 data["jumps"] = [round(p["beats"][0][0] * 1000) for p in song[1:]]
             if p["bars_unsure"]:
                 data["bars_unsure"] = True
-            add_music(job, a, b, data, mono, notes, bass, power, centres, alone, names, 0.5 if p["unsure"] else 0.9)
+            add_music(job, a, b, data, notes, bass, power, centres, alone, names, 0.5 if p["unsure"] else 0.9)
             prints = beat_prints(power, np.array([row[0] for p in song for row in p["beats"]]))
             again = next((k[2] for k in known if abs(k[0] / p["tempo"] - 1) < 0.01 and same_song(k[1], prints)), None)
             if again:
@@ -911,8 +898,8 @@ def run(job: Job) -> None:
             e.data["same"] = number
 
 
-def add_music(job: Job, low: float, high: float, data: dict, mono, notes, bass, power, centres, alone, names, conf: float) -> None:
-    data |= find_key(notes[int(low * 10) : int(high * 10)], bass[int(low * 10) : int(high * 10)], first_note(mono[int(low * hearing.RATE) : int(high * hearing.RATE)]))
+def add_music(job: Job, low: float, high: float, data: dict, notes, bass, power, centres, alone, names, conf: float) -> None:
+    data |= find_key(notes[int(low * 10) : int(high * 10)], bass[int(low * 10) : int(high * 10)])
     rows = slice(int(low * 100), int(high * 100))
     data |= {"character": describe(power[rows], centres, bool(data.get("tempo")), alone[rows]), "labels": names}
     job.events.append(Event("music", "music", low * 1000, high * 1000, conf, 1000, "sound names, beat model", {k: v for k, v in data.items() if v is not None}))

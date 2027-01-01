@@ -29,7 +29,7 @@ def effect(at, shape="impact") -> dict:
 
 def beats(late=0, every=500) -> list[dict]:
     rows = [event("music", "beat", t + late, None, 8, down=k % 4 == 0) for k, t in enumerate(range(0, 11900, every))]
-    return [event("music", "music", late, 12000, 1000, tempo=60000 / every, key="A minor"), *rows]
+    return [event("music", "music", late, 12000, 1000, tempo=60000 / every, key="A minor", or_key="C major"), *rows]
 
 
 THINGS = [text("hello there", 2500, 4000), text("buy now", 9200, 9900), effect(5000), effect(6510), effect(11000), *beats()]

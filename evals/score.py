@@ -201,7 +201,7 @@ def compare(kind, a, b, more, count):
         more["tempo_bpm"].append((b.get("tempo") or 0) - a["tempo"])
         if "key" in a:
             count["keys"] += 1
-            count["keys right"] += a["key"] == b.get("key")
+            count["keys right"] += a["key"] in (b.get("key"), b.get("or_key"))  # the same notes: which is home cannot be told
     if kind == "beat" and "down" in a:
         count["beats"] += 1
         count["downbeats right"] += bool(a["down"]) == bool(b.get("down"))
