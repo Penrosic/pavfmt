@@ -23,7 +23,7 @@ from .brief import CLEAR, STAGES, UNSURE, Brief, _covers, box, clock, colour, ea
 from .hearing import db, mean_near, mel
 from .links import POINT
 from .pack import Pack
-from .scan import BLOCK, block_likeness, likeness
+from .scan import BLOCK, block_likeness, likeness, tiles
 from .words import tokens
 
 MOST = 12  # faults told in full. More are only counted: fixing the first ones changes the rest
@@ -119,6 +119,7 @@ class Fault:
     where: tuple = ()  # moments of the original, a box and a letter height: frames that look the same there acquit
     heard: tuple = ()  # stretches of the original, start and end: sound that is the same there acquits
     because: tuple = ()  # faults that would explain this one
+    always: bool = False  # it is there all the time: one moment that looks the same acquits
     again: Callable | None = None  # looks at the two frames itself, puts the numbers right and says whether it is a fault
 
 
@@ -164,14 +165,36 @@ def displaced(start: float, long: float, now: float, held: float) -> float:
     return min(gaps, key=abs) if len(set(np.sign(gaps))) == 1 else 0.0
 
 
-def looks_same(one: np.ndarray | None, two: np.ndarray | None) -> bool:
-    """The same picture down to its two least alike blocks, in every colour."""
+def looks_same(one: np.ndarray | None, two: np.ndarray | None, graded: bool = False) -> bool:
+    """The same picture down to its two least alike blocks, in every colour. What encoding does to a flat place, a few levels, is no difference.
+
+    With `graded` the light of the two is known to differ, and only the shapes count.
+    """
     if one is None or two is None or abs(np.subtract(one.shape, two.shape)).max() > 2:
         return False
     h, w = np.minimum(one.shape, two.shape)[:2]
-    found = block_likeness(*(image[:h, :w].transpose(2, 0, 1) for image in (one, two)))
-    found = np.sort(found[~np.isnan(found)])
-    return bool(np.abs(one[:h, :w].mean((0, 1)) - two[:h, :w].mean((0, 1))).max() < 12 and (not len(found) or found[:2].mean() > 0.75))
+    one, two = (image[:h, :w].transpose(2, 0, 1) for image in (one, two))
+    gap = tiles(one) - tiles(two)
+    found = np.where(gap.std(2) < 9, 1, block_likeness(one, two))
+    lowest = np.sort(found[~np.isnan(found)])[:2]
+    shifted = np.sort(np.abs(gap.mean(2)), axis=None)[-4:]  # light or colour that is another one in whole blocks
+    return bool((graded or shifted.mean() < 12) and (not len(lowest) or lowest.mean() > 0.75))
+
+
+def spread(image: np.ndarray, free: np.ndarray, seed: tuple[int, int]) -> np.ndarray:
+    """What hangs together with `seed`, x and y, in nearly one colour from cell to cell, within `free`."""
+    mask = np.pad(~free, 1, constant_values=True).astype(np.uint8)
+    cv2.floodFill(image.copy(), mask, seed, (0, 0, 0), (32,) * 3, (32,) * 3, 8 | cv2.FLOODFILL_MASK_ONLY | 2 << 8)
+    return mask[1:-1, 1:-1] == 2
+
+
+def other_colours(one: np.ndarray | None, two: np.ndarray | None, share: float = 0.3) -> bool:
+    """Is a good part of this place of another colour? What lies under it, such as footage that was shot again, may differ in detail."""
+    if one is None or two is None:
+        return True
+    cells = [max(1, round(side / BLOCK)) for side in one.shape[1::-1]]
+    one, two = (cv2.resize(image, cells, interpolation=cv2.INTER_AREA).astype(np.int16) for image in (one, two))
+    return bool((np.abs(one - two).reshape(-1, 3).max(1) > 15).mean() > share)
 
 
 def sounds_same(one: np.ndarray, two: np.ndarray, louder: float) -> bool:
@@ -360,7 +383,7 @@ class Check:
         """Find where the copy leaves the clock of the original, and which shot did it."""
         a, b = self.a, self.b
         level = due = 0.0
-        last, lone, steps = None, [], []
+        last, lone, steps, debt = None, [], [], None
         for i, j in [*self.row, (len(a.shots), len(b.shots))]:
             if j is None or i is None:
                 due += b.lasts(j) if i is None else -a.lasts(i)
@@ -372,10 +395,16 @@ class Check:
             limit = self.near + self.frame * soft
             step, rest = late - level, late - level - due
             filled = bool(lone) and abs(step) <= limit and last is not None  # the shot before took the time of the missing one
-            for x, y in lone:
-                self.lone(x, y, last, filled)
+            told = [self.lone(x, y, last, filled) for x, y in lone]
             if filled:
                 rest = 0
+            if debt and not lone and abs(rest + debt[1]) <= limit:  # the shot after it gave or took the time, and is back on the clock now
+                fault, _, k, n = debt
+                put = f"take it out and start {b.shots[n]['id']} at {clock(a.starts[k])}" if fault.kind == "added" else f"cut to it at {clock(fault.at)}: your {b.shots[n]['id']} starts too early"
+                fault.text = f"{fault.text.rsplit(': ', 1)[0]}: {put}."
+                rest = 0
+                level = late
+            debt = (told[0], due, i, j) if len(told) == 1 and told[0] and told[0].kind in ("added", "gone") and not filled and not end else None
             if last is not None:
                 steps.append((last, i, j, rest, limit))
             if abs(rest) > limit or lone:
@@ -397,7 +426,7 @@ class Check:
                 self.grade(i, j)
                 self.place(i, j)
 
-    def lone(self, i: int | None, j: int | None, last: int | None, filled: bool) -> None:
+    def lone(self, i: int | None, j: int | None, last: int | None, filled: bool) -> Fault | None:
         """A shot that only one of the two has, or both in different places."""
         a, b = self.a, self.b
         before = f" your {b.shots[last]['id']}" if last is not None else ""
@@ -405,15 +434,15 @@ class Check:
             ahead = (self.pairs | self.moved).get(i - 1)
             place = "first" if not i else f"after your {b.shots[ahead]['id']}" if ahead is not None else f"after {a.shots[i - 1]['id']} of the original"
             text = f"{b.shots[j]['id']} ({span(b.shots[j])}) is in the wrong place: it comes {place}. Move it to {clock(a.starts[i])}."
-            self.judge(("shots", b.shots[j]["id"]), 2, 1, 1, "moved", b.starts[j], text)
+            return self.judge(("shots", b.shots[j]["id"]), 2, 1, 1, "moved", b.starts[j], text)
         elif i is not None and i not in self.moved:
             s = a.shots[i]
             how = f"cut to it at {clock(s['start'])}, where{before} runs on" if filled else f"put it after{before}" if before else "put it first"
             looks = ", ".join(dict.fromkeys(colour(c) for c in s["data"].get("colours", [])[:2]))
-            self.judge(("shots", f"missing {i}"), 2 + a.lasts(i) / 1000, 1, 1, "gone", s["start"], f"{s['id']} of the original is missing ({span(s)}, {looks}): {how}.")
+            return self.judge(("shots", f"missing {i}"), 2 + a.lasts(i) / 1000, 1, 1, "gone", s["start"], f"{s['id']} of the original is missing ({span(s)}, {looks}): {how}.")
         elif j is not None and j not in self.origin:
             how = f"take it out and let{before} run on" if filled else "take it out"
-            self.judge(("shots", b.shots[j]["id"]), 2 + b.lasts(j) / 1000, 1, 1, "added", b.starts[j], f"{b.shots[j]['id']} ({span(b.shots[j])}) is not in the original: {how}.")
+            return self.judge(("shots", b.shots[j]["id"]), 2 + b.lasts(j) / 1000, 1, 1, "added", b.starts[j], f"{b.shots[j]['id']} ({span(b.shots[j])}) is not in the original: {how}.")
 
     def lengths(self, steps: list[tuple]) -> None:
         a, b = self.a, self.b
@@ -455,12 +484,14 @@ class Check:
             return
         name, at, more = self.b.shots[j]["id"], self.b.starts[j], {"where": self.where(self.a.shots[i])}  # a still may show a flash that the other missed
         light = float(np.median(two[:, 0]) - np.median(one[:, 0]))
-        was, now = (float(np.hypot(p[:, 1], p[:, 2]).mean()) for p in (one, two))
+        flat = [cv2.cvtColor(s.stills[k], cv2.COLOR_BGR2YUV).reshape(-1, 3).astype(np.float32) for s, k in ((self.a, i), (self.b, j))]
+        was, now = (float(np.hypot(p[:, 1] - 128, p[:, 2] - 128).mean()) for p in flat)  # saturation is a factor on U and V
+        now = min(now, now * flat[0][:, 0].mean() / max(1, flat[1][:, 0].mean()), key=lambda v: abs(v - was))  # a darker lamp takes as much colour as light
         tint = np.median(two[:, 1:] - one[:, 1:], 0)
         text = f"{name} is {abs(light):.0f}% too {'bright: lower' if light > 0 else 'dark: raise'} its brightness by {abs(light):.0f}%."
         found = self.judge(("shots", name), light, 4, 7, "light", at, text, **more)
         text = f"{name} has {'too much' if now > was else 'too little'} colour: saturation x{(was + 0.1) / (now + 0.1):.2f}."
-        if not self.judge(("shots", name), now - was, 3 + 0.12 * was, 7, "saturation", at, text, amount=now / (was + 0.1), **more) and not found:
+        if not self.judge(("shots", name), now - was, 2 + 0.12 * was, 7, "saturation", at, text, amount=now / (was + 0.1), **more) and not found:
             k = int(np.abs(tint).argmax())
             way = (("green", "red"), ("blue", "yellow"))[k][int(tint[k] > 0)]
             self.judge(("shots", name), float(tint[k]), 4, 7, f"tint {way}", at, f"{name} is too {way}: take {abs(tint[k]):.0f}% of it out.", **more)
@@ -475,6 +506,35 @@ class Check:
         act += [f"move it {abs(right):.0f} px {'left' if right > 0 else 'right'} and {abs(down):.0f} px {'up' if down > 0 else 'down'}"] if off > 1 else []
         name = self.b.shots[j]["id"]
         self.judge(("shots", name), max(off, abs(grow - 1) / 0.02), 1, 6, "framing", self.b.starts[j], f"The picture of {name} is framed differently: {', then '.join(act)}.", amount=grow, where=self.where(self.a.shots[i]))
+
+    def parts(self, i: int, j: int) -> None:
+        """Where a shot looks different all the time: something is missing there, or too much, or has another colour."""
+        shot, name = self.a.shots[i], self.b.shots[j]["id"]
+        if self.a.stills.shape[1:] != self.b.stills.shape[1:] or any(f.thing == ("shots", name) and f.kind in ("light", "saturation", "framing") for f in self.faults):
+            return  # then all of it does
+        h, w = self.a.stills.shape[1:3]
+        cells = [round(side / 10) for side in (w, h)]
+        one, two = (cv2.resize(s.stills[k], cells, interpolation=cv2.INTER_AREA).astype(np.float32) for s, k in ((self.a, i), (self.b, j)))
+        change = np.abs(two - one - np.median(two - one, (0, 1))).max(2)
+        scale = [self.a.source["width"] / cells[0], self.a.source["height"] / cells[1]]
+        for _ in range(3):  # the clearest few
+            y, x = np.unravel_index(change.argmax(), change.shape)
+            if change[y, x] < 22:
+                return
+            # what was added has one colour in the copy, what is missing has one in the original
+            patch = max((spread(side, change > max(15, 0.33 * change[y, x]), (int(x), int(y))) for side in (one, two)), key=np.sum)
+            clear = patch & (change > 0.7 * change[y, x])  # at its edge both colours mix
+            change[cv2.dilate(patch.astype(np.uint8), np.ones((3, 3), np.uint8)) > 0] = 0
+            if patch.sum() < 2:
+                continue
+            (top, left), (low, right) = np.argwhere(patch).min(0), np.argwhere(patch).max(0) + 1
+            place = [left * scale[0], top * scale[1], (right - left) * scale[0], (low - top) * scale[1]]
+            was, now = ("#%02x%02x%02x" % tuple(np.median(side[clear], 0).astype(int)[::-1]) for side in (one, two))
+            known = tuple(f for start, end, where, f in self.told if start < shot["end"] and end > shot["start"] and _covers(where, place))
+            text = f"{name} looks different at {box(place)}: yours is {colour(now)} ({now}), the original {colour(was)} ({was})."
+            found = self.judge(("shots", name), float(patch.mean()), 0.0005, 6, f"part {box([v / 50 for v in place])}", self.b.starts[j], text, where=(*self.where(shot)[:1], place, None), always=True, because=known)
+            if found and not known:
+                self.told.append((shot["start"] - 100, shot["end"] + 100, place, found))
 
     # What happens inside the shots
 
@@ -552,7 +612,7 @@ class Check:
         both = {"box": around(d["box"], e["box"])} if "box" in d and "box" in e else {}  # one of the two packs may have it in the wrong place
         middle = self.where(x | {"data": d | both}, (x["start"] + x["end"]) / 2)
         one, two = (plain(v["text"]).replace(" ", "") for v in (d, e))
-        self.judge(thing, one != two, 0.25, 3, "wording", at, f"{named} should read “{d['text']}”.", conf, where=middle)
+        self.mark(self.judge(thing, one != two, 0.25, 3, "wording", at, f"{named} should read “{d['text']}”.", conf, where=middle), x, y)
         limit = x["err"] + y["err"] + self.frame / 10
         first, last = self.late(x["start"], y["start"]), self.late(x["end"], y["end"])
         between = lambda moment, late: self.where(x, moment + late * 0.3, moment + late * 0.7)  # one shows it, the other not yet
@@ -570,10 +630,10 @@ class Check:
                 self.relocate(found, named, e["box"], right, down)
             grow = min(d["box"][2] / max(1, e["box"][2]), d.get("height", 1) / max(1, e.get("height", 1)), key=lambda r: abs(r - 1))  # both have to say so
             text = f"{named} is too {'small' if grow > 1 else 'large'}: scale it x{grow:.2f}, letters {d.get('height', 0):.0f} px high."
-            self.judge(thing, grow - 1, 0.06, 6, "text size", at, text, conf, amount=grow, where=middle)
+            self.mark(self.judge(thing, grow - 1, 0.06, 6, "text size", at, text, conf, amount=grow, where=middle), x, y)
         if d.get("colour") and e.get("colour"):  # the newest word of a caption may be told as its colour or as its highlight
             gap = min(float(np.linalg.norm(lab(p) - lab(q))) for p in (d["colour"], d.get("highlight")) for q in (e["colour"], e.get("highlight")) if p and q)
-            self.judge(thing, gap, 20, 6, "text colour", at, f"{named} is {colour(e['colour'])}: make it {colour(d['colour'])} ({d['colour']}).", conf, where=middle)
+            self.mark(self.judge(thing, gap, 20, 6, "text colour", at, f"{named} is {colour(e['colour'])}: make it {colour(d['colour'])} ({d['colour']}).", conf, where=middle), x, y)
         for side, word, moment, way in (("enter", "comes", x["start"], 1), ("exit", "leaves", x["end"], -1)):
             if d.get(side) and e.get(side):
                 self.judge(thing, d[side] != e[side], 0.5, 6, f"text {side}", at, f"{named} {word} by {e[side]}: make it {d[side]}.", conf, where=self.where(x, moment + 70 * way, moment + 200 * way))
@@ -883,22 +943,24 @@ class Check:
                 for frame in film.frames(film.times[picks[first]] - 1, film.times[picks[stop - 1]] + 1, pick=set(picks[first:stop])):
                     found |= {(n, m): self.crop(side, frame.image, *asked[n].where[1:]) for n, m in wanted[frame.index]}
             cuts.append(found)
-        same = set()
+        same, graded = set(), {f.thing[1] for f in self.faults if f.kind in ("light", "saturation") or f.kind.startswith("tint")}
         for n, f in enumerate(asked):
+            k = self.a.shot_at(f.where[0][0])
+            light = f.thing[0] != "shots" and k in self.pairs and self.b.shots[self.pairs[k]]["id"] in graded
             frames = [(cuts[0].get((n, m)), cuts[1].get((n, m))) for m in range(len(f.where[0]))]
             if f.again and all(image is not None for image in frames[0]):
                 same |= set() if f.again(*frames[0]) else {id(f)}
-            elif all(looks_same(*pair) for pair in frames):
+            elif any(not other_colours(*pair) for pair in frames) if f.always else all(looks_same(*pair, light) or f.thing[0] == "movements" and f.where[1] and not other_colours(*pair, 0.05) for pair in frames):
                 same.add(id(f))
         return same
 
     def crop(self, side: Side, image: np.ndarray, place: list[float] | None, tall: float | None) -> np.ndarray:
-        """That part of a frame, as large in both videos: letters two blocks high, other things fifteen blocks long."""
+        """That part of a frame, as large in both videos: letters up to two blocks high, other things up to fifteen blocks long."""
         h, w = image.shape[:2]
         fx, fy = w / self.a.source["width"], h / self.a.source["height"]
         x, y, wide, high = place or (0, 0, self.a.source["width"], self.a.source["height"])
         part = image[max(0, round(y * fy)) : max(1, round((y + high) * fy)), max(0, round(x * fx)) : max(1, round((x + wide) * fx))]
-        scale = 2 * BLOCK / (tall or max(wide, high) / 7.5)
+        scale = min(2 * BLOCK / (tall or max(wide, high) / 7.5), 1, self.b.source["width"] / self.a.source["width"])  # never larger than it was filmed
         size = [max(BLOCK, round(length * scale / f)) for length, f in ((part.shape[1], fx), (part.shape[0], fy))]
         return cv2.resize(part, size, interpolation=cv2.INTER_AREA) if part.size else np.zeros((BLOCK, BLOCK, 3), np.uint8)
 
@@ -910,6 +972,9 @@ class Check:
         both = self.a.has & self.b.has
         if "text" in both:
             self.texts()
+        for i, j in self.pairs.items():
+            if self.pictures and i not in self.other:
+                self.parts(i, j)
         if "motion" in both:
             self.movements()
         if self.a.source["sound"] and self.b.source["sound"]:

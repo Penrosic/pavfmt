@@ -1,4 +1,5 @@
 import tracemalloc
+import re
 from types import SimpleNamespace
 
 import numpy as np
@@ -7,7 +8,7 @@ from PIL import Image
 
 from pavfmt.brief import STAGES
 from pavfmt.cli import main
-from pavfmt.compare import Check, compare
+from pavfmt.compare import Check, compare, looks_same
 from pavfmt.pack import Pack
 
 SHOTS = [(1, 2000), (2, 3000), (3, 1500), (4, 2500), (5, 1000), (6, 2000)]  # picture, ms
@@ -106,6 +107,10 @@ def test_missing_added_and_swapped_shots_are_named_and_nothing_after_them_is_lat
     assert len(faults(held)) == 1 and "cut to it at 5.00, where your S02 runs on" in held
     added = compare(a, pack("added", [*SHOTS[:2], (9, 800), *SHOTS[2:]], []))
     assert len(faults(added)) == 1 and "S03 (5.00-5.80) is not in the original" in added
+    black = compare(a, pack("black", [*SHOTS[:2], (9, 120), (3, 1380), *SHOTS[3:]], []))
+    assert len(faults(black)) == 1 and "S03 (5.00-5.12) is not in the original: take it out and start S04 at 5.00" in black, black
+    early = compare(a, pack("early", [SHOTS[0], (3, 4500), *SHOTS[3:]], []))
+    assert len(faults(early)) == 1 and "S02 of the original is missing" in early and "your S02 starts too early" in early, early
     swap = compare(a, pack("swap", [SHOTS[0], SHOTS[2], SHOTS[1], *SHOTS[3:]], []))
     assert len(faults(swap)) == 1 and "S02 (2.00-3.50) is in the wrong place: it comes after your S03. Move it to 5.00." in swap
 
@@ -158,6 +163,69 @@ def test_an_effect_that_goes_along_with_a_slower_move_is_not_wrong_too(pack):
     assert len(faults(compare(a, pack("c", things=[card(3930), effect(3700)], links=hit)))) == 2
 
 
+def test_lost_colour_is_told_with_the_factor_that_brings_it_back(pack):
+    a, b = pack("a"), pack("b")
+    full = np.asarray(Image.open(a.folder / "stills/S02.webp").convert("YCbCr")).astype(float)
+    pale = full.copy()
+    pale[..., 1:] = 128 + 0.4 * (full[..., 1:] - 128)
+    Image.fromarray(pale.round().astype(np.uint8), "YCbCr").convert("RGB").save(b.folder / "stills/S02.webp", lossless=True)
+    told = compare(a, b)
+    factor = float(re.search(r"S02 has too little colour: saturation x(\d+\.\d+)", told)[1])
+    assert len(faults(told)) == 1 and abs(factor - 2.5) < 0.15, told
+
+
+def test_where_a_shot_looks_different_and_in_which_colour(pack):
+    a, b = pack("a"), pack("b")
+    still = np.asarray(Image.open(a.folder / "stills/S02.webp").convert("RGB")).copy()
+    still[60:100, 20:50] = (20, 200, 60)  # a green plate at 40,120, 60 wide and 80 high, that the original does not have
+    still[60:100, 50:60] = (200, 30, 200)  # and a pink one right beside it
+    Image.fromarray(still).save(b.folder / "stills/S02.webp", lossless=True)
+    told = compare(a, b)
+    rows = [line for line in faults(told) if "S02 looks different at" in line]
+    assert len(faults(told)) == len(rows) == 2 and "yours is green" in told and "yours is pink" in told or "purple" in told, told
+    a.media, b.media = Film(), Film(40, 120, 80, 80)
+    assert len(faults(compare(a, b))) == 2  # the frames say so too
+    b.media = Film()
+    assert "same. All" in compare(a, b)  # only the stills were taken at different moments
+
+
+def test_a_plate_that_shades_is_one_part(pack):
+    a, b = pack("a"), pack("b")
+    still = np.asarray(Image.open(a.folder / "stills/S02.webp").convert("RGB")).copy()
+    still[20:140, 20:50] = np.linspace((20, 240, 90), (10, 110, 40), 120)[:, None]
+    Image.fromarray(still).save(b.folder / "stills/S02.webp", lossless=True)
+    assert len(faults(compare(a, b))) == 1
+
+
+def test_a_text_of_another_colour_is_told_once(pack):
+    a, b = pack("a"), pack("b", things=[text("hello there", 2500, 4000, colour="#ffd400"), *THINGS[1:]])
+    still = np.asarray(Image.open(a.folder / "stills/S02.webp").convert("RGB")).copy()
+    for folder, ink in ((a.folder, (255, 255, 255)), (b.folder, (255, 212, 0))):
+        still[100:110, 10:60] = ink
+        Image.fromarray(still).save(folder / "stills/S02.webp", lossless=True)
+    told = compare(a, b)
+    assert len(faults(told)) == 1 and "is yellow: make it white" in told, told
+
+
+def test_a_misread_text_in_a_shot_that_is_too_dark(pack):
+    a, b = pack("a"), pack("b", things=[*THINGS, text("A", 2200, 4800, (100, 60, 30, 20))])
+    still = np.asarray(Image.open(a.folder / "stills/S02.webp").convert("RGB"))
+    Image.fromarray((still * 0.7).astype(np.uint8)).save(b.folder / "stills/S02.webp", lossless=True)
+    a.media, b.media = Film(), Film()
+    b.media.image = (b.media.image * 0.7).astype(np.uint8)
+    told = compare(a, b)
+    assert len(faults(told)) == 1 and "S02 is" in told and "too dark" in told, told
+
+
+def test_a_missing_text_is_not_told_as_a_difference_of_the_picture_too(pack):
+    a, b = pack("a"), pack("b", things=THINGS[1:])
+    still = np.asarray(Image.open(a.folder / "stills/S02.webp").convert("RGB")).copy()
+    still[100:110, 10:60] = 255
+    Image.fromarray(still).save(a.folder / "stills/S02.webp", lossless=True)
+    told = compare(a, b)
+    assert len(faults(told)) == 1 and "“hello there” is missing" in told, told
+
+
 def test_texts(pack):
     a = pack("a")
     told = compare(a, pack("gone", things=THINGS[1:]))
@@ -193,6 +261,44 @@ class Film:
 
     def frames(self, start, end, pick):
         yield from (SimpleNamespace(index=i, ms=self.times[i], image=self.image) for i in sorted(pick) if start <= self.times[i] < end)
+
+
+class Plates(Film):
+    """A plate that slides to the right from 2.5 to 3.5 s, over footage that was shot again: alike, never the same."""
+
+    def __init__(self, seed: int, slides=True):
+        super().__init__()
+        self.slides, self.ground = slides, np.clip(120 + np.random.default_rng(seed).normal(0, 14, (320, 180, 3)), 0, 255).astype(np.uint8)
+
+    def frames(self, start, end, pick):
+        for i in sorted(pick):
+            image = self.ground.copy()
+            x = 20 + round(90 * np.clip((self.times[i] - 2500) / 1000, 0, 1)) * self.slides
+            image[100:150, x : x + 50] = (30, 60, 220)
+            if start <= self.times[i] < end:
+                yield SimpleNamespace(index=i, ms=self.times[i], image=image)
+
+
+def test_a_move_that_only_one_pack_has_is_looked_up_in_the_frames(pack):
+    slide = event("picture", "move", 2500, 3500, 20, box_from=[20, 100, 50, 50], box_to=[110, 100, 50, 50], ease="linear", curve=["linear"])
+    a, b = pack("a", things=[slide]), pack("b", things=[])
+    a.media, b.media = Plates(1), Plates(2)
+    assert "same. All" in compare(a, b)  # it moves in both
+    b.media = Plates(2, slides=False)
+    assert len(faults(compare(a, b))) == 1
+
+
+def test_noise_in_a_flat_place_is_no_difference_and_a_faint_letter_is():
+    """Filmed print: hardly any contrast, and encoding it again moves every pixel by a few levels."""
+    noise = lambda seed: np.random.default_rng(seed).normal(0, 3, (36, 144, 3))
+    flat = 110 + np.random.default_rng(1).normal(0, 3, (36, 144, 1)) + np.zeros(3)
+    one, two = (np.clip(flat + noise(k), 0, 255).astype(np.uint8) for k in (2, 3))
+    assert looks_same(one, two)
+    two[9:27, 60:66] += 40  # one stroke more, grey on grey
+    assert not looks_same(one, two)
+    warm = np.where(np.arange(144)[None, :, None] < 72, (150, 100, 90), (80, 110, 140)) + np.zeros((36, 1, 1))
+    grey = warm.mean(2, keepdims=True) + 0.4 * (warm - warm.mean(2, keepdims=True))
+    assert not looks_same(warm.astype(np.uint8), grey.astype(np.uint8))  # less colour everywhere, and on average none of it
 
 
 def test_a_damaged_frame_does_not_stop_the_comparison(pack):

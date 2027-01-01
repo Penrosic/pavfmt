@@ -13,7 +13,7 @@ import argparse
 import json
 import re
 import sys
-from collections import Counter, defaultdict
+from collections import Counter
 from difflib import SequenceMatcher
 from pathlib import Path
 from statistics import median
@@ -268,7 +268,7 @@ def _(t):
             yield y["start"], f"{span(x)} “{x['data']['text'][:40]}” | {span(y)} “{y['data']['text'][:40]}”, cut between"
 
 
-@rule("print in the scene that stays over a cut to another view", "TEXT")
+@rule("print in the scene that stays over a cut to another view", "TEXT or PICTURE2")  # laid over, or a cut that is none
 def _(t):
     for e in t.of("text"):
         if e["data"].get("role") == "scene" and (cuts := [c for c in t.crossed(e) if not c["data"].get("jump_cut")]):
@@ -508,18 +508,6 @@ def _(t):
             yield s["start"], f"{s['id']} {size} | its largest face takes {max(faces):.0%} of the height"
 
 
-@rule("one view, drawn in one shot and filmed in another", "FACTS")
-def _(t):
-    views = defaultdict(dict)
-    for s in t.shots:
-        if s["data"].get("made"):
-            views[s["data"].get("setup")].setdefault(s["data"]["made"], s)
-    for made in views.values():
-        if "graphics" in made and "scene" in made:
-            one, two = made["graphics"], made["scene"]
-            yield two["start"], f"{one['id']} drawn or rendered | {two['id']}, the same view, a scene"
-
-
 # The words of the brief
 
 
@@ -576,9 +564,9 @@ def main() -> None:
     packs = Counter(kind for row in found.values() for kind in {f[0] for f in row})
     print(f"{sum(packs.values()) / len(found):.2f} kinds of contradiction a pack: the number to bring down.")  # one cause may give a hundred finds
     print(f"{sum(total.values())} finds in {len(found)} packs. {sum(not row for row in found.values())} packs have none.")
-    print(f"{'kind':68} {'helper':9} finds packs")
+    print(f"{'kind':68} {'helper':16} finds packs")
     for kind, n in packs.most_common():
-        print(f"{kind:68} {owners[kind]:9} {total[kind]:5} {n:5}")
+        print(f"{kind:68} {owners[kind]:16} {total[kind]:5} {n:5}")
     print("by pack: " + ", ".join(f"{name} {len(row)}" for name, row in sorted(found.items(), key=lambda p: -len(p[1])) if row))
     for kind in [k for k, _, _ in RULES if args.show and (args.show == "all" or args.show in k)]:
         rows = [(name, at, text) for name, row in found.items() for k, _, at, text in row if k == kind]

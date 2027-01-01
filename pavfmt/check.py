@@ -115,7 +115,8 @@ class Check:
             if sides and d.get("enter") != "slide" and high > 0.035 * h:  # smaller print is part of a map or a page
                 self.tell(e["start"], f"Text “{d['text']}” ({span(e)}) touches the {' and '.join(sides)} edge: is part of it cut off?")
             words = len(tokens(d["text"]))
-            if d["role"] == "title" and 2 < words < 13 and long < words / READ / 2:
+            real = sum(len(w) > 1 and w[0].isalpha() for w in tokens(d["text"]))  # a smear read as letters has hardly any
+            if d["role"] == "title" and real > 2 and words < 13 and long < words / READ / 2:
                 self.tell(e["start"], f"Text “{d['text']}” stays {long:.2f} s: too short to read, {many(words, 'word')} need about {max(0.5, words / READ):.1f} s.")
         captions = (self.timeline.get("sync") or {}).get("captions") or {"median_offset": 0}
         gap = captions["median_offset"]

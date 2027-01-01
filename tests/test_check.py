@@ -106,9 +106,12 @@ def test_texts_that_nobody_can_read(tmp_path):
     edge = event("text", "text", 3000, 5000, text="over the edge", role="title", box=[110, 40, 50, 10])
     hindi = event("text", "text", 1000, 1500, text="हिन्दी में सीखिए", role="title", box=[40, 40, 60, 10])
     assert told(tmp_path, Film(), [hindi]) == []  # three words
+    assert len(told(tmp_path, Film(), [hindi | {"end": 1100}])) == 1
     names = [event("text", "text", 5100, 5900, text=f"name {k}", role="title", box=[100, 10 * k, 60, 3]) for k in range(4)]  # a list that runs out of the picture
     rows = told(tmp_path, Film(), [short, edge, *names])
     assert len(rows) == 2
+    garbled = event("text", "text", 1000, 1040, text="k@<x]3z (q", role="title", box=[40, 40, 60, 10])
+    assert told(tmp_path, Film(), [garbled]) == []  # no words, so nothing anybody should have read
     assert "too short to read, 4 words need about 0.8 s" in rows[0] and "touches the right edge" in rows[1]
 
 

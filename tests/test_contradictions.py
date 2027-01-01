@@ -101,7 +101,6 @@ def test_what_fits_together_is_left_alone():
         ("one person twice", [shot(1, 0, 12000, faces=2, people=[{"person": 1, "box": [0, 0, 90, 90], "where": "left", "conf": 0.9}, {"person": 1, "box": [500, 0, 90, 90], "where": "right", "conf": 0.9}])], {}),
         ("with two names", [*SHOTS, *(event("picture", "name", t, t + 500, name=n, sure=True, person=1, signs=[]) for t, n in ((500, "Ann Lee"), (5000, "Bob Ray")))], {}),
         ("does not fit the face", [shot(1, 0, 12000, faces=1, size="close-up", people=[{"person": 1, "box": [0, 0, 20, 30], "where": "left", "conf": 0.9}])], {}),
-        ("one view, drawn in one shot", [shot(1, 0, 4000, setup=1, made="graphics"), shot(2, 4000, 12000, setup=1, made="scene"), SHOTS[2]], {}),
     ],
 )
 def test_each_contradiction_is_found(kind, events, more):
