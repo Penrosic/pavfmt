@@ -92,6 +92,12 @@ def test_brief_never_claims_what_was_not_measured():
     assert "Not measured: camera and motion, words on screen, people and faces, speech, music, sound effects" in text
 
 
+def test_where_music_can_be_cut_is_told_once():
+    music = [event("music", 0, 3000, "music", swaps=[[500, 1500, 2500], [1000, 2000]])]
+    assert "- the music can be cut or looped unheard: from any of 0.50 · 1.50 · 2.50 it can go on at any other, the same for 1.00 · 2.00" in brief.render(timeline([*SHOTS, *music]), [])
+    assert "looped" not in brief.render(timeline([*SHOTS, event("music", 0, 3000, "music")]), [])
+
+
 def test_a_doubtful_tempo_is_doubtful_wherever_it_is_told():
     def told(conf):
         music = [event("music", 0, 3000, "music", tempo=92) | {"conf": conf}]

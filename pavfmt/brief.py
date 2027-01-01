@@ -1118,7 +1118,12 @@ class Brief:
         told = lambda e: "camera wobbles slightly" if self.faint(e) else self.plain(e) + (self.look(e) if e["kind"] == "text" else "")
         lines += [f"- {span(e)} {told(e)}" for e in wide]
         parts = [f"{clock(e['start'])} {tell(e).removeprefix('music: ')}" for e in self.of("section") if e["end"] - e["start"] >= least]
-        return lines + ([f"- music, part by part: {' · '.join(parts)}"] if parts else [])
+        lines += [f"- music, part by part: {' · '.join(parts)}"] if parts else []
+        for e in self.of("music"):
+            groups = [[t for t in group if self.start <= t <= self.end] for group in e["data"].get("swaps", [])]
+            told = [" · ".join(map(clock, g[:8])) + (f" and {len(g) - 8} more" if len(g) > 8 else "") for g in groups if len(g) > 1]
+            lines += [f"- the music can be cut or looped unheard: from any of {told[0]} it can go on at any other" + (f", the same for {' and for '.join(told[1:3])}" if told[1:] else "")] if told else []
+        return lines
 
     def odd(self) -> list[str]:
         """The few moments that are unlike all others of their sort: where a joke, a trick or a mistake hides."""

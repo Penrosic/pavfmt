@@ -752,6 +752,53 @@ def add_sections(job: Job, power: np.ndarray, voice: np.ndarray, centres: np.nda
         job.absent.append("changes of section in the music")
 
 
+def add_swaps(job: Job) -> None:
+    """Where each piece of music can be cut or looped. Not where a word or an effect runs across the cut."""
+    over, downs = job.of("word", "effect"), np.array([e.start for e in job.of("beat") if e.data.get("down")])
+    for e in job.of("music"):
+        bars = downs[(downs >= e.start) & (downs < e.end)]
+        if not 3 < len(bars) < 256:
+            continue
+        gap = float(np.median(np.diff(bars)))
+        bars = np.array([t for t in bars if t + gap < e.end + 50 and not any(x.start < t + 30 and x.end > t - 30 for x in over)])
+        cut = slice(int(e.start * 48), int(e.end * 48))
+        groups = len(bars) > 1 and swaps(job.audio[cut].mean(1) - job.once(hearing.voice)[cut], (bars - e.start) / 1000, gap / 1000)
+        if groups:
+            e.data["swaps"] = [[round(float(bars[i]), 1) for i in group] for group in groups]
+
+
+def swaps(mono: np.ndarray, bars: np.ndarray, gap: float) -> list[list[int]]:
+    """Groups of bars that can take each other's place, the largest first: from the start of each the music can go on at the start of any other.
+
+    What follows must be what would have come, for a whole bar of `gap` seconds: the same at every moment and as loud, in the bass, the middle and the
+    top alike. Copies of a loop reach 0.98 and more, bars that are only played alike stay under 0.95.
+    """
+    second, size = hearing.RATE // 4, 2048
+    low = np.pad(hearing.resample(mono, 1, 4), (size // 2, size + int(2 * gap * second)))
+    window, frames = np.hanning(size).astype(np.float32), np.lib.stride_tricks.sliding_window_view(low, size)
+    moments = (bars * second).astype(int) + np.arange(0, int(gap * second), second // 20)[:, None]  # every 50 ms, for each bar
+    sizes = np.sqrt(np.abs(np.fft.rfft(frames[moments] * window)[:, :, :1000])).astype(np.float32)
+    ranges = [sizes[:, :, of] for of in (slice(10, 43), slice(43, 342), slice(342, 1000))]  # up to 250, 2000 and 5900 Hz
+    loud = [np.linalg.norm(rows, axis=2) for rows in ranges]
+    levels = [hearing.db((length**4).sum(0)) for length in loud]
+    same = np.ones((len(bars), len(bars)), bool)
+    for rows, length, level in zip(ranges, loud, levels):
+        weight = length[:, :, None] * length[:, None]
+        alike = rows @ rows.transpose(0, 2, 1) / np.maximum(weight, 1e-9)
+        worst = np.sort(np.where(weight > 0.3 * weight.max(0), alike, 1), 0)[: max(1, len(alike) // 8)].mean(0)
+        fits = ((weight * alike).sum(0) / np.maximum(weight.sum(0), 1e-9) > 0.95) & (worst > 0.9) & (np.abs(level[:, None] - level) < 1.5)
+        same &= fits | (np.maximum(level[:, None], level) < np.max(levels) - 30)  # too soft to matter
+    groups, left = [], list(range(len(bars)))
+    while left:
+        group = [max(left, key=lambda i: same[i, left].sum())]  # round the bar that most are like
+        for i in left:
+            if i not in group and same[i, group].all():
+                group.append(i)
+        left = [i for i in left if i not in group]
+        groups.append(sorted(group))
+    return sorted((g for g in groups if len(g) > 1), key=lambda g: (-len(g), g))
+
+
 def pulse(mono: np.ndarray, words: list[tuple[float, float]], low: float, high: float) -> tuple[float, float] | None:
     """The gap of the even grid that notes keep without any drums, and the first place on it, in s. None if there is no such grid.
 

@@ -952,6 +952,7 @@ def run(job: Job) -> None:
     if not kept:
         job.absent.append("sound effects")
     music.add_sections(job, lifted, voice, heard.centres)
+    music.add_swaps(job)
     for m in job.of("music"):
         if faint := sum(f["sure"] < SURE and m.start <= f["peak"] < m.end for f in found):
             m.data["doubtful_effects"] = faint  # drums and voices mostly, so they are counted, not listed

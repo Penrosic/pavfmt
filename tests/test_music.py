@@ -189,6 +189,36 @@ def test_key_of_a_song_that_starts_away_from_home():
     assert music.find_key(*music.chroma(played))["key"] == "C# minor"
 
 
+def loop_job(*known, more=0.0):
+    """Four chords three times over drums, a bar of two seconds each, and the events already known. `more` is louder drums from 16 s on."""
+    sound, beats = song(120, 12)
+    sound[16 * RATE :] *= 1 + more
+    events = [Event("music", "music", 0, 24000), *(Event("music", "beat", 1000 * t, 1000 * t, data={"down": i % 4 == 0}) for i, t in enumerate(beats)), *known]
+    job = SimpleNamespace(audio=np.stack([sound, sound], 1).astype(np.float32), events=events, of=lambda *kinds: [e for e in events if e.kind in kinds])
+    job.once = lambda work: np.zeros(len(sound), np.float32)  # nobody speaks
+    return job
+
+
+def test_bars_that_can_take_each_others_place():
+    def told(*known, **more):
+        job = loop_job(*known, **more)
+        music.add_swaps(job)
+        return job.events[0].data.get("swaps", [])
+
+    assert [[round(t / 1000) for t in group] for group in told()] == [[0, 6, 8, 14, 16, 22], [2, 10, 18], [4, 12, 20]]  # the first chord is the last one too
+    assert [round(t / 1000) for t in told(Event("voice", "word", 9800, 10300))[1]] == [4, 12, 20]  # no cut through a word
+    assert all(max(group) < 15900 or min(group) > 15900 for group in told(more=0.5))  # a step in level would be heard
+    assert told(*(Event("sound", "effect", 2000 * i - 50, 2000 * i + 100) for i in range(12))) == []
+
+
+def test_a_cut_between_bars_that_can_be_swapped_is_not_heard():
+    job = loop_job()
+    music.add_swaps(job)
+    a, b = (int(t * RATE / 1000) for t in job.events[0].data["swaps"][1][:2])
+    sound = job.audio[:, 0]
+    assert np.abs(sound[b : b + RATE] - sound[a : a + RATE]).mean() < 0.1 * np.abs(sound[a : a + RATE]).mean() + 0.05
+
+
 def test_silence_has_no_beats():
     job = SimpleNamespace(audio=np.zeros((RATE * 5, 2), np.float32), mono16=np.zeros(80000, np.float32), events=[], absent=[], of=lambda *k: [])
     job.once = lambda work: work(job)
