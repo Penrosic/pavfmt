@@ -13,6 +13,7 @@ import numpy as np
 
 from .core import Event, Job
 
+MEASURED = ("pitch", "level", "stretch", "stressed", "tone")  # against the norm of a voice
 EDGE = 100  # ms, how far a line may outlast the shots of its person
 FEW = 4  # other lines beside a name plate; more is a page
 FAR = {"long shot", "extreme long shot"}  # a face too small to be what a line is about
@@ -88,6 +89,7 @@ class Who:
 
 def run(job: Job) -> None:
     spans = alone(job.of("shot"))
+    settle(job, spans)
     part(job, spans)
     for w in people(job, spans):
         at = next(at for sign, at in w.signs if sign != "talks")
@@ -134,6 +136,41 @@ class Piece:
 
     start = property(lambda self: self.words[0].start)
     end = property(lambda self: self.words[-1].end)
+
+
+def settle(job: Job, spans: list[Span]) -> None:
+    """Gives a voice of few words, which may be another one, to that one, unless each of the two has faces of its own."""
+    faces: dict[str, set[int]] = defaultdict(set)
+    for line in job.of("speech"):
+        faces[line.data["speaker"]] |= {s.person for s in spans if not s.photo and shared(line, s) > 0.6 * (line.end - line.start)}
+    given: dict[str, str] = {}
+    for line in job.of("speech"):
+        who, other = line.data["speaker"], line.data.pop("maybe", None)
+        if other and not (faces[who] and faces[other] and not faces[who] & faces[other]):
+            given[who] = other
+    if not given:
+        return
+    for who in given:
+        while given[who] in given:
+            given[who] = given[given[who]]
+    lines: list[Event] = []
+    for e in job.of("speech", "word", "overlap"):
+        if e.data.get("speaker") in given:
+            e.data = {k: v for k, v in e.data.items() if k not in MEASURED} | {"speaker": given[e.data["speaker"]]}
+    for line in job.of("speech"):
+        if lines and goes_on(lines[-1], line):
+            words = own_words(job, lines[-1]) + own_words(job, line)
+            lines[-1] = told_by(lines[-1], words)
+        else:
+            lines.append(line)
+    renumber(job, lines)
+
+
+def goes_on(line: Event, after: Event) -> bool:
+    """One unfinished sentence that was told as two because two voices were heard in it."""
+    from .speech import ends
+
+    return line.data["speaker"] == after.data["speaker"] and line.data["language"] == after.data["language"] and not ends(line.data["text"]) and after.start - line.end < 1000
 
 
 def part(job: Job, spans: list[Span]) -> None:
@@ -208,14 +245,23 @@ def retell(job: Job, parted: set[str]) -> None:
             if not runs or runs[-1][-1].data["speaker"] != w.data["speaker"]:
                 runs.append([])
             runs[-1].append(w)
-        for run in runs:
-            data = {k: v for k, v in line.data.items() if k not in ("tone", "wpm")} | {"speaker": run[0].data["speaker"]}
-            data["text"] = ("" if data["language"] in ("zh", "ja") else " ").join(w.data["text"] for w in run)
-            if "wpm" in line.data:
-                data["wpm"] = round(60000 * len(run) / max(run[-1].end - run[0].start, 100))
-            lines.append(replace(line, start=run[0].start, end=run[-1].end, data=data))
+        lines += [told_by(line, run) for run in runs]
         for w in words:
-            w.data = {k: v for k, v in w.data.items() if k not in ("pitch", "level", "stretch", "stressed")}
+            w.data = {k: v for k, v in w.data.items() if k not in MEASURED}
+    renumber(job, lines)
+
+
+def told_by(line: Event, words: list[Event]) -> Event:
+    """A line with these words in place of its own."""
+    data = {k: v for k, v in line.data.items() if k not in ("tone", "wpm")} | {"speaker": words[0].data["speaker"]}
+    data["text"] = ("" if data["language"] in ("zh", "ja") else " ").join(w.data["text"] for w in words)
+    if "wpm" in line.data:
+        data["wpm"] = round(60000 * len(words) / max(words[-1].end - words[0].start, 100))
+    return replace(line, start=words[0].start, end=words[-1].end, data=data)
+
+
+def renumber(job: Job, lines: list[Event]) -> None:
+    """Puts these lines in place of the old ones and numbers the voices by who speaks first."""
     lines.sort(key=lambda e: e.start)
     names = {old: f"V{i + 1}" for i, old in enumerate(dict.fromkeys(e.data["speaker"] for e in lines))}
     job.events = [e for e in job.events if e.kind != "speech"] + lines

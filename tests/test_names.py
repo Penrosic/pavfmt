@@ -185,3 +185,22 @@ def test_a_line_without_words_of_its_own_loses_no_names():
     lines = [said(1000 * i, 1000 * i + 900, "It rains again.") for i in range(3)]
     made = job(shot(0, 2000, 1), shot(2000, 3000), text(0, 2000, "Ada Berg"), text(0, 2000, "Head chef", y=624), *lines[:2], lines[2][0])  # its only word went to the line before
     assert list(told(made)) == ["Ada Berg"]
+
+
+def shouted(*shots):
+    made = job(*shots, said(0, 2900, "Who let the dog in here?"), said(3000, 3900, "It was", "V2"), said(4000, 4900, "the postman.", "V3"))
+    for e in made.of("speech"):
+        if e.data["speaker"] == "V3":
+            e.data["maybe"] = "V2"
+    names.run(made)
+    return [(e.data["speaker"], e.data["text"]) for e in made.of("speech")], {w.data["speaker"] for w in made.of("word")}, any("maybe" in e.data for e in made.of("speech"))
+
+
+def test_a_voice_that_may_be_another_one_is_that_one():
+    lines = [("V1", "Who let the dog in here?"), ("V2", "It was the postman.")]
+    assert shouted() == (lines, {"V1", "V2"}, False)  # no faces to ask
+    assert shouted(shot(0, 3000, 1), shot(3000, 5000, 2)) == (lines, {"V1", "V2"}, False)  # one face for both
+
+
+def test_a_voice_with_a_face_of_its_own_stays():
+    assert shouted(shot(0, 2950, 1), shot(2950, 3950, 2), shot(3950, 5000, 3)) == ([("V1", "Who let the dog in here?"), ("V2", "It was"), ("V3", "the postman.")], {"V1", "V2", "V3"}, False)

@@ -12,6 +12,7 @@ from . import models
 from .hearing import runs
 
 RATE = 16000
+LONE, MAYBE = 1.5, -2  # s of talk that prove a voice of its own, and the odds down to which a shorter one may be another
 TURNS = ("onnx-community/Nemotron-3-Diarization-ONNX", "353b6f8ad2cac3580e982d7fbdf0a010786b0406")
 PRINT = ("onnx-community/wespeaker-voxceleb-resnet34-LM", "6a61a1833ff2583aabeba044f5c8221f00b67ceb")
 
@@ -69,8 +70,9 @@ class Fingerprint:
         return found / np.linalg.norm(found)
 
 
-def assign(sound: np.ndarray, words: list) -> list[tuple[float, float, int | None]]:
-    """Sets `speaker` on every word. Returns when somebody else speaks at the same time, and who, if this voice has words of its own."""
+def assign(sound: np.ndarray, words: list) -> tuple[list[tuple[float, float, int | None]], dict[int, int]]:
+    """Sets `speaker` on every word. Returns when somebody else speaks at the same time, and who, if this voice has words of its own.
+    Then the voices of so few words that they may be another one, and which."""
     print_of, over = Fingerprint(), []
 
     @cache
@@ -79,21 +81,22 @@ def assign(sound: np.ndarray, words: list) -> list[tuple[float, float, int | Non
         begin = min(words[first].start, max(len(sound) / RATE - length, 0))
         return print_of(sound[int(begin * RATE) : int((begin + min(length, 10)) * RATE)])
 
-    def compare(stretch: np.ndarray, local: np.ndarray, sure: np.ndarray, trust: float) -> tuple[list[list[int]], np.ndarray]:
+    def compare(stretch: np.ndarray, local: np.ndarray, sure: np.ndarray, trust: float) -> tuple[list[list[int]], np.ndarray, np.ndarray]:
         pieces = one_voice(words, stretch, local, sure)
         length = np.maximum([words[p[-1]].end - words[p[0]].start for p in pieces], 0.2)
         with ThreadPoolExecutor(3) as pool:
             prints = np.stack(list(pool.map(lambda p: heard(p[0], p[-1]), pieces)))
         busiest = np.array([np.bincount(local[p], sure[p]).argmax() for p in pieces])
-        return pieces, same_voice(prints @ prints.T, length, stretch[[p[0] for p in pieces]], busiest, trust * np.array([sure[p].mean() for p in pieces]))
+        return pieces, length, same_voice(prints @ prints.T, length, stretch[[p[0] for p in pieces]], busiest, trust * np.array([sure[p].mean() for p in pieces]))
 
     same = np.zeros(len(words), int)
-    pieces, likeness = compare(same, same, np.ones(len(words)), 0)
+    pieces, length, likeness = compare(same, same, np.ones(len(words)), 0)
     if len(pieces) == 1 or likeness.min() < 2:  # otherwise every sentence is clearly one and the same person
         stretch, local, sure, over = local_speakers(sound, words)
-        pieces, likeness = compare(stretch, local, sure, 1)
+        pieces, length, likeness = compare(stretch, local, sure, 1)
         seat = list(zip(stretch.tolist(), local.tolist()))
-    for piece, who in zip(pieces, group(likeness)):
+    names = group(likeness)
+    for piece, who in zip(pieces, names):
         for i in piece:
             words[i].speaker = int(who)
     take_back(words)
@@ -104,6 +107,17 @@ def assign(sound: np.ndarray, words: list) -> list[tuple[float, float, int | Non
         first, second = ({w.speaker for w, s in zip(words, seat) if s == mine} for mine in seats)
         if not first & second:
             found.append((start, end, min(second, default=None)))
+    return found, doubtful(names, likeness, length)
+
+
+def doubtful(names: np.ndarray, odds: np.ndarray, length: np.ndarray) -> dict[int, int]:
+    """Voices of little talk that do not clearly differ from another one: a shout or a short answer proves nobody new."""
+    found: dict[int, int] = {}
+    time = {who: length[names == who].sum() for who in names.tolist()}
+    for who in sorted(time, key=time.get):
+        rest = {other: odds[np.ix_(names == who, names == other)].mean() for other in time if other != who and other not in found}
+        if time[who] < LONE and rest and max(rest.values()) > MAYBE:
+            found[who] = max(rest, key=rest.get)
     return found
 
 

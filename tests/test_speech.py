@@ -207,7 +207,7 @@ def test_the_second_voice_is_named_when_it_has_words_of_its_own(monkeypatch):
     monkeypatch.setattr(voices, "Fingerprint", lambda: lambda clip: np.eye(2)[int(clip[0])])
     sound = np.zeros(3 * RATE)
     sound[2 * RATE :] = 1
-    assert voices.assign(sound, said) == [(0.4, 0.7, said[2].speaker), (0.8, 0.9, None)]
+    assert voices.assign(sound, said)[0] == [(0.4, 0.7, said[2].speaker), (0.8, 0.9, None)]
     assert said[0].speaker == said[1].speaker != said[2].speaker
 
 
@@ -292,3 +292,12 @@ def test_a_voice_on_one_side_alone_is_told():
     assert speech.one_sided(sound, said) == {0: "right"}
     sound[rate : 2 * rate, 0] *= 20  # it wanders: no side of its own
     assert speech.one_sided(sound, said) == {}
+
+
+def test_a_shout_that_may_be_anybody_is_marked_and_clear_or_long_talk_is_not():
+    names, length = np.array([0, 1, 2]), np.array([4.0, 5.0, 0.9])
+    odds = lambda a, b: np.array([[9, -9, a], [-9, 9, b], [a, b, 9]], float)
+    assert voices.doubtful(names, odds(-1, -4), length) == {2: 0}
+    assert voices.doubtful(names, odds(-5, -4), length) == {}
+    assert voices.doubtful(names, odds(-1, -4), np.array([4.0, 5.0, 2.0])) == {}
+    assert voices.doubtful(np.array([0, 1]), np.array([[9.0, -1], [-1, 9]]), np.array([0.8, 1.0])) == {0: 1}  # not each other's

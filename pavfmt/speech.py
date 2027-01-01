@@ -68,7 +68,7 @@ def run(job: Job) -> None:
     if not words:
         job.absent.append("Voice: no words made out, neither spoken nor sung.")
         return
-    over = voices.assign(sound, words)
+    over, doubtful = voices.assign(sound, words)
     lines = list(sentences(words))
     mark_sung(sound, lines)
     prosody.describe(words, curve)
@@ -82,6 +82,7 @@ def run(job: Job) -> None:
         data |= {"tone": tone} if tone else {}
         data |= {"sung": True} if "sung" in line[0].data else {}
         data |= {"side": sides[line[0].speaker]} if line[0].speaker in sides else {}
+        data |= {"maybe": names[doubtful[line[0].speaker]]} if doubtful.get(line[0].speaker) in names else {}
         job.events.append(event("speech", line[0].start, line[-1].end, float(np.mean([w.prob for w in line])), line[0].err, data))
     for w in words:
         job.events.append(event("word", w.start, w.end, w.prob, w.err, {"text": w.text, "speaker": names[w.speaker]} | w.data))
