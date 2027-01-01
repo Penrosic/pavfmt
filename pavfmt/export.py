@@ -11,21 +11,24 @@ import textwrap
 from bisect import bisect_right
 from collections import Counter, defaultdict
 from fractions import Fraction
-from math import floor
+from math import ceil, floor
 from pathlib import Path
 from xml.etree.ElementTree import Element, SubElement, indent, tostring
 
 import av
 import numpy as np
 
-from .brief import many, shots_of, span, tell
+from .brief import listed, many, shots_of, span, tell
 from .pack import Pack, write
 from .subtitles import captions, line_of, one_by_one, spoken, srt
 
 NTSC = Fraction(1000, 1001)
 TIMELINES = [24 * NTSC, Fraction(24), Fraction(25), 30 * NTSC, Fraction(30), Fraction(50), 60 * NTSC, Fraction(60)]  # what all three programs take
 MARKED = {"speed": "speed", "transition": "join", "text": "text", "speech": "said", "effect": "sound", "beat": "beat"}  # the first names a shared marker
-CROWDED = 500  # markers. Beyond this only the first beat of each bar gets one
+CROWDED = 500  # markers. Beyond this, first the beats inside the bars go, then all beats, what is said, texts
+
+
+CONTROL = re.compile(r"[^\t\n\r\x20-\ud7ff\ue000-\ufffd\U00010000-\U0010ffff]")
 
 
 def frame(ms: float, rate: Fraction) -> int:
@@ -33,8 +36,10 @@ def frame(ms: float, rate: Fraction) -> int:
     return floor(Fraction(round(ms * 10), 10_000) * rate + Fraction(1, 2))
 
 
-def rates(fps: float, times: np.ndarray) -> tuple[Fraction, int, bool]:
-    """Frames a second of the file, how many frames of the timeline each of them fills, and whether the file's frames fit that rate."""
+def rates(fps: float, times: np.ndarray) -> tuple[Fraction, int | Fraction, bool]:
+    """Frames a second of the file, how many frames of the timeline each of them fills, and whether the file's frames fit that rate.
+
+    A file faster than any timeline fills less than one: a half where every other frame is on it."""
 
     def off(rate: Fraction) -> float:
         places = times / 1000 * float(rate)
@@ -42,7 +47,7 @@ def rates(fps: float, times: np.ndarray) -> tuple[Fraction, int, bool]:
 
     own = min(Fraction(round(fps)), round(fps * 1.001) * NTSC, key=lambda rate: abs(rate - Fraction(fps)))
     if own and off(own) < 0.25:
-        return own, next((k for k in range(1, 61) if own * k in TIMELINES), 1), True
+        return own, next((k for k in [*range(1, 61), *(Fraction(1, k) for k in range(2, 61))] if own * k in TIMELINES), 1), True
     if off(best := min(TIMELINES, key=off)) < 0.25:  # a gif at 12.5, which no file can say, is every other frame of 25
         return best, 1, True
     return min(TIMELINES, key=lambda rate: abs(rate - Fraction(fps))), 1, False
@@ -52,8 +57,18 @@ def first_frame(code: str, rate: Fraction) -> int:
     """The frame number a timecode stands for. With a semicolon it skips labels: 2 a minute at 29.97, except every tenth."""
     hours, minutes, seconds, frames = map(int, re.split("[:;.]", code))
     minutes, base = 60 * hours + minutes, round(rate)
-    skipped = base // 15 * (minutes - minutes // 10) if ";" in code else 0
+    skipped = base // 15 * (minutes - minutes // 10) if skips(code, rate) else 0
     return (60 * minutes + seconds) * base + frames - skipped
+
+
+def skips(code: str, rate: Fraction) -> bool:
+    return ";" in code and rate.denominator > 1  # at 25 or 30 there is nothing to skip
+
+
+def timecode(*tags: dict) -> str:
+    """The time the file gives its first frame. Each container writes the name of it in its own way."""
+    found = (value.strip() for tag in tags for key, value in tag.items() if key.lower() == "timecode")
+    return next((code for code in found if re.fullmatch(r"\d\d(:\d\d){2}[:;.]\d\d", code)), "00:00:00:00")
 
 
 class Edit:
@@ -66,21 +81,26 @@ class Edit:
         self.path, self.name, self.size = media.path.resolve(), media.path.stem, (media.width, media.height)
         self.own, self.fill, self.steady = rates(media.fps, media.times)
         self.rate = self.own * self.fill
-        self.whole = self.length = max(frame(media.times[-1], self.own) + 1, frame(media.duration_ms, self.own)) * self.fill  # the last picture may stand, or sound go on
+        self.whole = max(frame(media.times[-1], self.own) + 1, frame(media.duration_ms, self.own)) * self.fill  # the last picture may stand, or sound go on
+        self.length = floor(self.whole)
         with av.open(str(self.path)) as box:
-            self.code = box.streams[media.picture].metadata.get("timecode") or box.metadata.get("timecode") or "00:00:00:00"
+            self.code = timecode(box.streams[media.picture].metadata, box.metadata)
             sound = box.streams[media.sound].codec_context if media.has_audio else None
             self.channels, self.hertz = (sound.channels, sound.sample_rate) if sound else (0, 0)
-            self.before = sum(s.codec_context.channels for s in box.streams.audio if sound and s.index < media.sound)  # channels of the tracks ahead of it
+            tracks = {s.index: s.codec_context.channels for s in box.streams.audio}
+            self.before, self.behind = (sum(n for k, n in tracks.items() if sound and by * k > by * media.sound) for by in (-1, 1))  # channels of the tracks on either side of it
+            self.tracks, self.track = len(tracks), media.track
         middles = {e["start"]: (e["start"] + e["end"]) / 2 for e in timeline["events"] if e["kind"] == "transition" and "fade" not in e["data"]["type"]}
         shots = shots_of(timeline)
         if part := timeline["source"].get("part"):  # the rest of the video stays in one piece on either side
             shots = [{"id": "not measured", "start": 0}, *shots, {"id": "not measured", "start": part[1]}]
-        edges = [0, *(frame(middles.get(s["start"], s["start"]), self.own) * self.fill for s in shots[1:]), self.length]
-        self.clips = [(s["id"], a, b, a) for s, a, b in zip(shots, edges, edges[1:]) if b > a]
+        edges = [0, *(ceil(frame(middles.get(s["start"], s["start"]), self.own) * self.fill) for s in shots[1:]), self.length]
+        seen = {f["target"]: f["text"] for f in pack.findings}  # what somebody wrote down about a shot is its best name
+        named = lambda shot: textwrap.shorten(f"{shot} {seen.get(shot, '')}", 80, placeholder=" …")
+        self.clips = [(named(s["id"]), a, b, a) for s, a, b in zip(shots, edges, edges[1:]) if b > a]
         self.markers, self.counts = self.mark(timeline["events"]) if kept is None else ([], Counter())
         if kept is not None:
-            parts = [(name, max(a, x * self.fill), min(b, y * self.fill)) for name, a, b, _ in self.clips for x, y in kept]
+            parts = [(name, max(a, ceil(x * self.fill)), min(b, ceil(y * self.fill))) for name, a, b, _ in self.clips for x, y in kept]
             self.clips, self.length = [], 0
             for name, a, b in parts:
                 if b > a:
@@ -91,7 +111,10 @@ class Edit:
         """One marker a frame, because some programs keep only one."""
         found = [e for kind in MARKED for e in events if e["kind"] == kind and e["data"].get("role") != "scene"]
         at = defaultdict(list)
-        for e in found if len(found) <= CROWDED else [e for e in found if e["kind"] != "beat" or e["data"].get("down")]:
+        for leaves in (lambda e: False, lambda e: e["kind"] == "beat" and not e["data"].get("down"), *(lambda e, out=out: e["kind"] in out for out in (["beat"], ["beat", "speech"], ["beat", "speech", "text"]))):
+            if len(rest := [e for e in found if not leaves(e)]) <= CROWDED:
+                break
+        for e in rest:
             at[min(frame(e["start"], self.rate), self.length - 1)].append(e)
         rows = []
         for start, here in sorted(at.items()):
@@ -103,6 +126,9 @@ class Edit:
 
 
 def tree(root: Element, kind: str) -> str:
+    for e in root.iter():  # XML has no way to write a control sign
+        e.text = e.text and CONTROL.sub(" ", e.text)
+        e.attrib.update({key: CONTROL.sub(" ", value) for key, value in e.attrib.items()})
     indent(root)
     return f'<?xml version="1.0" encoding="UTF-8"?>\n<!DOCTYPE {kind}>\n{tostring(root, "unicode")}\n'
 
@@ -125,7 +151,7 @@ def premiere(edit: Edit) -> str:
         put_rate(made, rate)
         put(made, "string", code)
         put(made, "frame", first_frame(code, rate))
-        put(made, "displayformat", "DF" if ";" in code else "NDF")
+        put(made, "displayformat", "DF" if skips(code, rate) else "NDF")
 
     def put_picture(parent: Element, rate: Fraction) -> None:
         made = put(parent, "samplecharacteristics")
@@ -154,7 +180,7 @@ def premiere(edit: Edit) -> str:
         if edit.channels:
             audio = put(media, "audio")
             put_sound(audio)
-            put(audio, "channelcount", edit.channels)
+            put(audio, "channelcount", edit.before + edit.channels + edit.behind)
 
     root = Element("xmeml", version="4")
     sequence = put(root, "sequence", id="sequence-1")
@@ -219,10 +245,11 @@ def final_cut(edit: Edit) -> str:
     resources = SubElement(root, "resources")
     size = {"width": str(edit.size[0]), "height": str(edit.size[1])}
     SubElement(resources, "format", id="r1", frameDuration=seconds(1), **size)
-    if edit.fill > 1:
+    if edit.fill != 1:
         SubElement(resources, "format", id="r2", frameDuration=seconds(edit.fill), **size)
-    own = "r2" if edit.fill > 1 else "r1"
-    sound = {"hasAudio": "1", "audioSources": "1", "audioChannels": str(edit.channels), "audioRate": str(edit.hertz)} if edit.channels else {}
+    own = "r2" if edit.fill != 1 else "r1"
+    channels = [*range(1, edit.before + edit.channels + edit.behind + 1)]
+    sound = {"hasAudio": "1", "audioSources": str(edit.tracks), "audioChannels": str(len(channels)), "audioRate": str(edit.hertz)} if edit.channels else {}
     whole = {"start": seconds(0, origin), "duration": seconds(edit.whole)}
     asset = SubElement(resources, "asset", id="r3", name=edit.name, format=own, hasVideo="1", videoSources="1", **whole, **sound)
     SubElement(asset, "media-rep", kind="original-media", src=edit.path.as_uri())
@@ -231,16 +258,22 @@ def final_cut(edit: Edit) -> str:
     spine = SubElement(sequence, "spine")
     for name, start, end, into in edit.clips:
         place = {"offset": seconds(start), "start": seconds(into, origin), "duration": seconds(end - start)}
-        SubElement(spine, "asset-clip", ref="r3", name=name, format=own, tcFormat="DF" if ";" in edit.code else "NDF", **place)
+        SubElement(spine, "asset-clip", ref="r3", name=name, format=own, tcFormat="DF" if skips(edit.code, edit.own) else "NDF", **place)
     starts = [clip[1] for clip in edit.clips]
     for start, _, name, comment in edit.markers:  # a marker counts in the time of the file, inside its clip
         n = bisect_right(starts, start) - 1
         SubElement(spine[n], "marker", start=seconds(start - starts[n] + edit.clips[n][3], origin), duration=seconds(1), value=name, note=comment)
+    if edit.before + edit.behind:  # the other tracks are there, switched off
+        ours = channels[edit.before : edit.before + edit.channels]
+        for clip in spine:
+            for some, on in ((ours, "1"), ([c for c in channels if c not in ours], "0")):
+                SubElement(clip, "audio-channel-source", srcCh=", ".join(map(str, some)), enabled=on)
     return tree(root, "fcpxml")
 
 
-def export(given: str) -> str:
+def export(given: str, out: Path | None = None) -> str:
     pack = Pack.open(given)
+    out = out or pack.folder / "export"
     if not pack.timeline["source"].get("picture", True):
         raise SystemExit(f"{pack.timeline['source']['file']} has no picture, so it has no cuts to hand on. What is said as subtitles: pavfmt captions.")
     edit, events = Edit(pack), pack.timeline["events"]
@@ -248,20 +281,26 @@ def export(given: str) -> str:
     made = {
         ".xml": ("Premiere Pro and DaVinci Resolve", premiere(edit)),
         ".fcpxml": ("Final Cut Pro", final_cut(edit)),
-        ".srt": ("subtitles", srt(captions(talk, line_of(edit.size)))),
+        ".srt": ("subtitles", srt(captions(talk, line_of(edit.size), pack.timeline["source"]["duration"]))),
         ".words.srt": ("one word at a time", srt(one_by_one(talk))),
     }
     made = {edit.name + ending: file for ending, file in made.items() if file[1]}
     for name, (_, text) in made.items():
-        write(pack.folder / "export" / name, text)
+        write(out / name, text)
     names = {"speed": "speed change", "transition": "join", "text": "text", "speech": "sentence", "effect": "sound effect", "beat": "beat"}
     told = ", ".join(many(edit.counts[kind], name) for kind, name in names.items() if edit.counts[kind])
     lines = [
-        f"In {pack.folder / 'export'}: {', '.join(f'{name} ({what})' for name, (what, _) in made.items())}.",
+        f"In {out}: {', '.join(f'{name} ({what})' for name, (what, _) in made.items())}.",
         f"{many(len(edit.clips), 'clip')} at {float(edit.rate):.5g} frames a second. {many(len(edit.markers), 'marker')} for {told or 'nothing'}.",
     ]
-    if edit.counts["beat"] < sum(e["kind"] == "beat" for e in events):
-        lines.append("There are too many beats to mark them all: only the first of each bar is.")
+    left = [name for kind, name in names.items() if edit.counts[kind] < sum(e["kind"] == kind and e["data"].get("role") != "scene" for e in events)]
+    if left:
+        only = ": of the beats only the first of each bar" if left == ["beat"] and edit.counts["beat"] else f", so there is none for {listed([f'a {name}' for name in left])}"
+        lines.append(f"More than {CROWDED} markers would hide the edit{only}.")
+    if edit.fill < 1:
+        lines.append(f"The file has {float(edit.own):.5g} frames a second, which not all three programs take as a timeline: this one shows every {1 / edit.fill}. of them, each cut on the first that belongs to the new shot.")
+    if edit.before + edit.behind:
+        lines.append(f"The file has {edit.tracks} sound tracks. The edit has number {edit.track or 1}, which was measured. In Final Cut Pro the others are there, switched off.")
     if edit.counts["transition"] or edit.counts["speed"]:
         lines.append("Joins and speed changes are in the picture already, so they are markers and not effects. A join that takes time is cut in its middle.")
     if not edit.steady:

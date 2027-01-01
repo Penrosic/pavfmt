@@ -4,7 +4,7 @@
     pavfmt captions VIDEO --as vtt     for web pages. --save talk.vtt or talk.srt: under that name
     pavfmt captions VIDEO --save NEW.mp4      a new video with them in the picture, the word that is being said in yellow. --as ass: the file alone
     --fix "Joan Doe=Joanne Dow"        what was heard = what it should be. Kept: every later file and the brief have it too
-    pavfmt export VIDEO                the cuts for an editing program, with subtitles and one word at a time
+    pavfmt export VIDEO --out FOLDER   the cuts for an editing program, with subtitles and one word at a time
 
 Never type them from the brief. They have at most two lines of 42 signs, 24 in an upright video, and end with a thought. "Um" and "uh" are left out. Two who talk at once have a line each, with a dash.
 
@@ -16,4 +16,4 @@ Read the .srt once before you burn or hand over anything, and mend names and mis
 - **With the sounds, for people who cannot hear**: `pavfmt help describe`.
 - **For a talk you have tidied**: take the captions that `pavfmt tidy` wrote, with the times of the new video.
 
-`export` writes in `PACK/export`: `NAME.xml` for Premiere Pro and DaVinci Resolve, `NAME.fcpxml` for Final Cut Pro, the video cut at every measured cut, with markers for beats, texts, sentences and effects, and `NAME.srt` and `NAME.words.srt`. Tell the user to import the file there, that it points to the video where it is now, and that you did not open it in the program.
+`export` writes, in `PACK/export` without `--out`: `NAME.xml` for Premiere Pro and DaVinci Resolve, `NAME.fcpxml` for Final Cut Pro, the video cut at every measured cut, with markers for beats, texts, sentences and effects, and `NAME.srt` and `NAME.words.srt`. What was noted about a shot (`pavfmt help note`) is the name of its clip: note first when the user will look for shots by what is in them. Tell the user to import the file there, that it points to the video where it is now, and that you did not open it in the program.

@@ -90,6 +90,17 @@ def test_a_slow_file_gets_a_timeline_the_programs_know(tmp_path):
         assert all((start, end) == (into * 30, out * 30) for start, end, into, out in program["clips"])
 
 
+@pytest.mark.parametrize("rate, program", [(48, 24), (120, 60), (240, 60)])
+def test_a_fast_file_gets_a_timeline_the_programs_know(tmp_path, rate, program):
+    media = film(tmp_path / "a.mov", rate)
+    pack, every = pack_of(media, shots(media)), rate / Fraction(program)
+    for found in read(pack):
+        assert found["rate"] == program and [c[1] for c in found["clips"]] == [*sorted({-(-c // every) for c in CUTS}), 70 // every]
+        assert all((start, end) == (into * program, out * program) for start, end, into, out in found["clips"])
+    assert f"every {every}. of them" in export.export(str(pack.folder))
+    assert export.rates(119.88, np.arange(100) * 1001 / 120) == (Fraction(120000, 1001), Fraction(1, 2), True)
+
+
 @pytest.mark.parametrize("rate", FILM, ids=lambda r: f"{float(r):.5g}")
 def test_two_hours_in_the_frame_is_still_the_right_one(rate):
     for i in range(0, round(7200 * rate), 997):
@@ -133,7 +144,7 @@ def test_a_missing_frame_does_not_make_a_file_uneven():
 
 @pytest.mark.parametrize(
     "code, rate, number",
-    [("01:00:00:00", 25, 90000), ("00:01:00;02", FILM[6], 1800), ("00:10:00;00", FILM[6], 17982), ("01:00:00;00", FILM[6], 107892), ("00:01:00;04", FILM[7], 3600)],
+    [("01:00:00;00", 25, 90000), ("01:00:00:00", 25, 90000), ("00:01:00;02", FILM[6], 1800), ("00:10:00;00", FILM[6], 17982), ("01:00:00;00", FILM[6], 107892), ("00:01:00;04", FILM[7], 3600)],
 )
 def test_timecodes_count_as_the_standard_says(code, rate, number):
     assert export.first_frame(code, Fraction(rate)) == number
@@ -145,6 +156,25 @@ def test_a_file_with_its_own_timecode_keeps_it(tmp_path):
     assert [old["root"].find(f".//file/timecode/{tag}").text for tag in ("string", "frame", "displayformat")] == ["01:00:00:00", "90000", "NDF"]
     assert new["start"] == 3600 and new["clips"][1][2] == 3600 + Fraction(7, 25)
     assert new["markers"][0][0] == 10 and old["clips"][1][2] == Fraction(7, 25)
+
+
+def test_a_timecode_is_found_under_any_name_and_a_broken_one_is_none():
+    assert export.timecode({"TIMECODE": "10:00:00:00"}) == export.timecode({"timecode": "01:00"}, {"Timecode": "10:00:00:00"}) == "10:00:00:00"
+    assert export.timecode({"timecode": ""}, {}) == export.timecode({"timecode": "00:00:00:00:00"}) == "00:00:00:00"
+
+
+def test_what_was_noted_about_a_shot_is_the_name_of_its_clip(tmp_path):
+    media = film(tmp_path / "a.mp4", 25)
+    pack = pack_of(media, shots(media))
+    pack.add([{"target": "S02", "start": 280, "end": 1240, "text": "a hand turns the dial"}])
+    for program in read(pack):
+        assert [c.find("name").text if c.find("name") is not None else c.get("name") for c in [*program["root"].iter("clipitem"), *program["root"].iter("asset-clip")]][:2] == ["S01", "S02 a hand turns the dial"]
+
+
+def test_a_control_sign_breaks_no_file(tmp_path):
+    media = film(tmp_path / "a.mp4", 25)
+    old, new = read(pack_of(media, [*shots(media), event("text", 1000, 1500, "text", text="Sale\x0c now", role="title")]))
+    assert "Sale  now" in old["markers"][0][3] and "Sale  now" in new["markers"][0][2]
 
 
 def test_a_join_that_takes_time_is_one_cut_and_a_marker(tmp_path):
@@ -177,6 +207,12 @@ def test_too_many_beats_leave_the_first_of_each_bar(tmp_path):
     pack = pack_of(media, [*shots(media), *(event("beat", i * 5, track="music", down=i % 4 == 0) for i in range(504))])
     told = export.export(str(pack.folder))
     assert "only the first of each bar" in told and "for 126 beats" in told
+    crowd = [event("text", i * 40, i * 40 + 30, "text", text=f"Line {i}", role="title") for i in range(68)]
+    spoken = [event("speech", i, i + 1, "voice", text="Well.", speaker="V1") for i in range(0, 2800, 4)]
+    pack.timeline["events"] += crowd + spoken
+    pack.save()
+    told = export.export(str(pack.folder))
+    assert "68 markers for 68 texts." in told and "none for a sentence and a beat" in told
 
 
 def test_awkward_names_lead_to_the_file(tmp_path):
@@ -211,13 +247,22 @@ def test_the_sound_track_that_was_measured_is_the_one_in_the_edit(tmp_path):
     pack.save()
     old, new = read(pack)
     assert [t.find("clipitem/sourcetrack/trackindex").text for t in old["root"].findall("sequence/media/audio/track")] == ["2", "3"]
-    assert new["root"].find(".//asset").get("audioChannels") == "2"
+    assert old["root"].find(".//file/media/audio/channelcount").text == new["root"].find(".//asset").get("audioChannels") == "3"
+    assert [(s.get("srcCh"), s.get("enabled")) for s in new["root"].find(".//asset-clip").iter("audio-channel-source")] == [("2, 3", "1"), ("1", "0")]
+    assert "2 sound tracks. The edit has number 2" in export.export(str(pack.folder))
 
 
 def said(text, start, step=300, **data) -> list[dict]:
     parts, who = data.pop("parts", text.split()), data.pop("speaker", "V1")
     words = [event("word", start + i * step, start + i * step + step - 50, "voice", text=w, speaker=who) for i, w in enumerate(parts)]
     return [event("speech", start, words[-1]["end"], "voice", text=text, speaker=who), *words]
+
+
+def test_no_subtitle_outlasts_the_video(tmp_path):
+    media = film(tmp_path / "a.mp4", 25, sound="mono")
+    pack = pack_of(media, [*shots(media), *said("Hello there.", 2250)])
+    export.export(str(pack.folder))
+    assert (pack.folder / "export/a.srt").read_text("utf-8").split(" --> ")[1].startswith("00:00:02,800")
 
 
 def test_the_command_writes_the_files_and_says_what_is_in_them(tmp_path, capsys):
@@ -227,3 +272,5 @@ def test_the_command_writes_the_files_and_says_what_is_in_them(tmp_path, capsys)
     out = capsys.readouterr().out
     assert "5 clips at 30 frames a second. 1 marker for 1 sentence." in out and len(out) < 1500
     assert {p.name for p in tmp_path.glob("reel.mp4.pavfmt/export/*")} == {"reel.xml", "reel.fcpxml", "reel.srt", "reel.words.srt"}
+    main(["export", str(media.path), "--out", str(tmp_path / "edit")])
+    assert f"In {tmp_path / 'edit'}: reel.xml" in capsys.readouterr().out and (tmp_path / "edit/reel.xml").is_file()

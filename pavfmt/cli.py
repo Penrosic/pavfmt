@@ -62,7 +62,7 @@ pavfmt steps VIDEO [--save FOLDER]        every slide, or state of a screen, onc
 pavfmt compare ORIGINAL COPY              what to change in a copy, causes first, or how two edits differ
             [--show N]                    fault N as a picture: the original above, the copy below
 pavfmt check VIDEO                        before you publish: private things and how to blur them, hangs, stray frames, holes in the sound
-pavfmt export PACK                        the cuts as files for Premiere Pro, DaVinci Resolve and Final Cut Pro, with subtitles
+pavfmt export PACK [--out FOLDER]         the cuts as files for Premiere Pro, DaVinci Resolve and Final Cut Pro, with subtitles
 pavfmt build PACK [2-7]                   a web page that plays the edit as measured, to start a copy from
 pavfmt render PAGE [1.2 3.4]              that page as an mp4, or moments of it beside the original
 pavfmt report PACK                        one page for a person: the video with all that was measured, in one file
@@ -647,7 +647,7 @@ def whole(args: list[str]) -> str:
     p = Asked(args[0])
     p.add_argument("command")
     p.add_argument("packs", nargs="+")
-    p.add_argument("--check")
+    p.add_argument("--out" if args[0] == "export" else "--check", type=Path if args[0] == "export" else str)
     a = p.parse_args(args)
     if a.command == "style":
         from .style import style
@@ -656,7 +656,7 @@ def whole(args: list[str]) -> str:
         return style(list(map(complete, a.packs)), a.check and complete(a.check))
     from .export import export
 
-    return "\n\n".join(export(complete(pack)) for pack in a.packs)
+    return "\n\n".join(export(complete(pack), a.out) for pack in a.packs)
 
 
 def spoken(args: list[str]) -> str:

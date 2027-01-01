@@ -257,7 +257,7 @@ TOOLS = {
             "video": VIDEO,
             "--as": text("srt if not given.", list, "srt", "vtt", "ass"),
             "--fix": several('Names and words that were misheard, each as heard=as it should be, such as "Joan Doe=Joanne Dow".'),
-            "--save": text("A new .mp4 with the captions in the picture, such as Desktop/talk-captions.mp4.", folder),
+            "--save": text("A new .mp4 with the captions in the picture, such as Desktop/talk-captions.mp4, or a .srt, .vtt or .ass to write them to.", folder),
         },
     ),
     "chapters": Tool(
@@ -275,7 +275,7 @@ TOOLS = {
     "export": Tool(
         "Export the edit",
         "Write the edit as files for Premiere Pro, DaVinci Resolve and Final Cut Pro, with subtitles, and say where they are. Tell the user the paths. After watch.",
-        {"video": VIDEO},
+        {"video": VIDEO, "--out": text("Folder for the files, such as Desktop/edit. Else they lie with the results.", folder)},
     ),
     "report": Tool(
         "Page for a person",
