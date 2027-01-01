@@ -2,12 +2,13 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 from contextlib import contextmanager
 from fractions import Fraction
 from pathlib import Path
 
 import av
+import cv2
 import numpy as np
 from av.filter import Graph
 
@@ -15,6 +16,7 @@ from .media import HDR, Media, early
 
 FILMS, SOUNDS = (".mp4", ".mov", ".mkv"), {".m4a": "aac", ".mp3": "libmp3lame", ".wav": "pcm_s16le"}  # what can be written, and how
 HERTZ = 48000
+CLOSER = 1.12  # times as large: enough to look like a second camera, too little to cost sharpness
 
 
 @contextmanager
@@ -29,8 +31,10 @@ def new(path: Path, known: Iterable[str]) -> Iterator[Path]:
     part.replace(path)
 
 
-def film(media: Media, rate: Fraction, parts: Iterable[tuple[int, int]], sound: Iterator[np.ndarray], path: Path, captions: Path | None = None) -> None:
-    """The stretches of `media` given as frames at a steady `rate`, each with its piece of `sound`."""
+def film(media: Media, rate: Fraction, parts: Iterable[tuple[int, int]], sound: Iterator[np.ndarray], path: Path, captions: Path | None = None, closer: Callable[[float], tuple[float, float] | None] = lambda ms: None) -> None:
+    """The stretches of `media` given as frames at a steady `rate`, each with its piece of `sound`.
+
+    `closer` tells for a moment of the video around which point the picture is enlarged, from 0 to 1 across and down, or None."""
     wanted = [np.clip(np.searchsorted(media.times, (np.arange(a, b) + 0.5) * 1000 / float(rate)) - 1, 0, None) for a, b in parts]
     frames = early(media.frames(pick={int(i) for part in wanted for i in part}, width=media.width, fmt="yuv420p"))  # with a width both sides become even
     shown, coming, at = None, next(frames, None), 0
@@ -48,7 +52,9 @@ def film(media: Media, rate: Fraction, parts: Iterable[tuple[int, int]], sound: 
             for index in part:
                 while coming and coming.index <= index:
                     shown, coming = coming, next(frames, None)
-                frame = av.VideoFrame.from_ndarray((shown or coming).image, "yuv420p")
+                now = shown or coming
+                point = closer(now.ms)
+                frame = av.VideoFrame.from_ndarray(enlarged(now.image, high, *point) if point else now.image, "yuv420p")
                 frame.pts, frame.time_base = at, 1 / rate
                 at += 1
                 if graph:
@@ -58,6 +64,18 @@ def film(media: Media, rate: Fraction, parts: Iterable[tuple[int, int]], sound: 
         box.mux(picture.encode(None))
         if track:
             track.end()
+
+
+def enlarged(image: np.ndarray, high: int, x: float, y: float) -> np.ndarray:
+    """A yuv420p picture `CLOSER` to what lies at this point, which stays where it is."""
+    wide, out = image.shape[1], np.empty_like(image)
+    colour = image[high:].reshape(2, high // 2, wide // 2)
+    shown = [(image[:high], out[:high]), *zip(colour, out[high:].reshape(2, high // 2, wide // 2))]
+    for plane, new in shown:
+        h, w = plane.shape
+        move = np.float64([[1 / CLOSER, 0, (1 - 1 / CLOSER) * x * (w - 1)], [0, 1 / CLOSER, (1 - 1 / CLOSER) * y * (h - 1)]])
+        new[:] = cv2.warpAffine(plane, move, (w, h), flags=cv2.INTER_CUBIC | cv2.WARP_INVERSE_MAP, borderMode=cv2.BORDER_REPLICATE)
+    return out
 
 
 def drawing(captions: Path, wide: int, high: int, rate: Fraction) -> Graph:

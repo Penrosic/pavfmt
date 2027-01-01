@@ -4,7 +4,7 @@
 
     pavfmt tidy VIDEO                          what could go, and how long it is then. Nothing is cut
     pavfmt tidy VIDEO --also 18.6 41-44.5 "so what I" --skip 7.2     the same list with your changes
-    pavfmt tidy VIDEO ... --save NEW.mp4       makes it: .mp4, or .m4a, .mp3, .wav for the sound alone
+    pavfmt tidy VIDEO ... --save NEW.mp4       makes it: .mp4, or .m4a, .mp3, .wav for the sound alone. --closer: see below
     --only filler     "only the ums": one kind alone, and the pauses stay: silence filler stutter start take remark. --skip filler: all but that kind
     --pause 0.3       tighter: seconds of a long pause that stay, 0.5 without this
 
@@ -15,6 +15,6 @@
 4. Tell the user what goes, how much shorter it gets and where you were unsure. `NAME.m4a` lets them hear it first. Save when they have agreed, or have told you to go ahead.
 5. `--save` never touches the original. It takes about as long as the video plays, and then prints what is said in it: you need not measure it again. Editing programs take the files that the output names, and every cut can still be moved there. In LosslessCut "smart cut" has to be on.
 
-Silence stays by itself while the picture changes or music plays on, and an "um" there goes alone. What is listed as louder, quieter or distorted is not mended: tell the user. It does not see the picture: a hand before the lens is for you to find on the sheets. In one long shot the picture jumps a little at each cut: say so, and that a second angle or every second piece a little larger hides it.
+Silence stays by itself while the picture changes or music plays on, and an "um" there goes alone. What is listed as louder, quieter or distorted is not mended: tell the user. It does not see the picture: a hand before the lens is for you to find on the sheets. In one long shot of a face the picture jumps a little at each cut. `--closer` hides that: every second piece is shown 12% larger, as if by a second camera. Offer it, and take it when the user wants the video ready to post.
 
 **Shorter still**: keep the hook, one proof and the ending. Take whole sentences out with `--also FROM-TO`. Where music plays, cut whole shots at their cuts, on a first beat of a bar: the brief lists them under Patterns. Add up what is left before you promise a length.

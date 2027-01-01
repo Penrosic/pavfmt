@@ -22,7 +22,7 @@ from .brief import LIMIT, UNSURE, clock, listed, many, shots_of
 from .chapters import chapters
 from .export import Edit, final_cut, premiere
 from .hearing import butterworth, db, filtered, mel_bank, runs
-from .film import FILMS, HERTZ, SOUNDS, Track, film, hdr, new
+from .film import CLOSER, FILMS, HERTZ, SOUNDS, Track, film, hdr, new
 from .pack import Pack, typed, wordless, write
 from .slips import KINDS, STOP, Slip, slips
 from .subtitles import captions, line_of, spoken, srt
@@ -38,6 +38,7 @@ SHOWN = {"cut", "transition", "text"}  # events that a cut must not take out una
 STIRS = {"appear", "vanish", "change", "move", "camera"}  # these too, where nobody is seen who may just have moved
 LOUDER = 8  # dB over or under the rest of the talk that everybody hears
 BEFORE, AFTER = 300, 600  # ms that stay before the first word and after the last
+CALM = 2000  # ms that a picture stays as large as it is
 BREATH = 300  # ms around a slip that belong to it
 ASKED = "part you asked for"
 
@@ -311,6 +312,28 @@ class Tidy:
         """Where a moment of the video is once the cuts are made. What is in a cut comes down to its join."""
         return ms - sum(min(ms, c.end) - c.start for c in self.cuts if c.sure and c.start < ms)
 
+    @cached_property
+    def jumps(self) -> list[tuple[float, float, tuple[float, float]]]:
+        """Every second piece of a shot with a face in it, from when to when, and where the face is. Shown a little closer, its joins look like those of two cameras."""
+        source, found = self.pack.timeline["source"], []
+        ends = [c for c in self.cuts if c.sure and c.start > 0]
+        for shot in shots_of(self.pack.timeline):
+            faces = [p["box"] for p in shot["data"].get("people") or [] if p.get("box")]
+            if not faces:
+                continue
+            x, y, w, h = max(faces, key=lambda b: b[2] * b[3])
+            inside, near = [shot["start"], *(t for c in ends if shot["start"] < c.start and c.end < shot["end"] for t in (c.start, c.end)), shot["end"]], False
+            since = shot["start"]
+            for a, b in zip(inside[::2], inside[1::2]):
+                if a > since and self.then(a) - self.then(since) >= CALM:  # not to and fro in every second
+                    near, since = not near, a
+                if near:
+                    found.append((a, b, ((x + w / 2) / source["width"], (y + h / 2) / source["height"])))
+        return found
+
+    def closer(self, ms: float) -> tuple[float, float] | None:
+        return next((point for a, b, point in self.jumps if a - 1 <= ms < b - 1), None)
+
     def after(self) -> dict:
         """The timeline of the tidied video, as far as it is known from this one."""
         left, last = [], "."
@@ -468,7 +491,7 @@ def programs(plan: Tidy, folder: Path, name: str) -> dict[str, tuple[str, str]]:
     }
 
 
-def tidy(pack: Pack, rest: float, only: list[str], skip: list[str], also: list[str], save: Path | None) -> str:
+def tidy(pack: Pack, rest: float, only: list[str], skip: list[str], also: list[str], save: Path | None, closer: bool = False) -> str:
     plan = Tidy(pack, rest, only, skip, also)
     if save:
         if not any(c.sure for c in plan.cuts):
@@ -476,14 +499,19 @@ def tidy(pack: Pack, rest: float, only: list[str], skip: list[str], also: list[s
         seen = save.suffix.lower() in FILMS
         with new(save, (*FILMS, *SOUNDS) if plan.seen else tuple(SOUNDS)) as part:
             if seen:
-                film(pack.media, plan.edit.own, plan.kept, plan.sound(), part)
+                film(pack.media, plan.edit.own, plan.kept, plan.sound(), part, closer=plan.closer if closer else lambda ms: None)
             else:
                 plan.write_sound(part)
+        jumps = f" {many(len(plan.jumps), 'piece')} of it {'is' if len(plan.jumps) == 1 else 'are'} shown {CLOSER - 1:.0%} closer, so that the joins look meant." if closer else ""
+        if closer and not plan.jumps:
+            jumps = " Nothing is shown closer: no shot with a face is joined within."
         said = " ".join(e["data"]["text"] for e in plan.after()["events"] if e["kind"] == "word")
-        return f"{summary(plan)}\nSaved as {save}. {pack.media.path.name} is as it was.{hdr(pack.media) if seen else ''}\nNow it says, and that needs no measuring again: {textwrap.shorten(said, 3000, placeholder=' …')}"
+        return f"{summary(plan)}\nSaved as {save}.{jumps} {pack.media.path.name} is as it was.{hdr(pack.media) if seen else ''}\nNow it says, and that needs no measuring again: {textwrap.shorten(said, 3000, placeholder=' …')}"
     text = listing(plan)
     write(pack.folder / "tidy" / "cuts.txt", f"{summary(plan)}\n{text}\n")
     if len(text) > LIMIT:
         text = text[:LIMIT].rsplit("\n", 1)[0] + f"\nThe rest is in {pack.folder / 'tidy' / 'cuts.txt'}."
     made = files(plan) if any(c.sure for c in plan.cuts) else ""
+    if plan.jumps:
+        made += "\nThe picture jumps at the joins. With --closer every second piece of it is shown a little closer, as if by a second camera."
     return "\n\n".join(filter(None, [summary(plan) + " Nothing has been cut yet.", text, faults(plan), made]))

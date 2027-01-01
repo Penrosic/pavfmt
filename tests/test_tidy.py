@@ -130,6 +130,25 @@ def test_the_film_keeps_picture_and_sound_together(talk, tmp_path):
     assert len(sound) == pytest.approx(len(kept) * step, abs=step)
 
 
+def test_every_second_piece_of_a_face_is_shown_closer(talk, tmp_path):
+    pack = made(talk)
+    assert not Tidy(pack).jumps  # nobody is seen
+    pack.timeline["events"][0]["data"]["people"] = [{"person": 1, "box": [40, 8, 8, 8]}]
+    plan = Tidy(pack)
+    point = (44 / 180, 12 / 320)
+    assert plan.jumps == [(7240, 8240, point), (9240, 12000, point)]  # not back again after one second
+    assert plan.closer(8000) == point and plan.closer(5000) is None
+
+
+def test_a_picture_is_enlarged_around_a_point_that_stays():
+    image = np.full((96, 64), 128, np.uint8)
+    image[:64] = np.arange(64)[:, None] * 2 + np.arange(64)
+    image[64:80] = 90
+    new = films.enlarged(image, 64, 16 / 63, 32 / 63)
+    assert abs(int(new[32, 16]) - int(image[32, 16])) <= 1 and int(new[32, 60]) < image[32, 60] - 3 and int(new[60, 16]) < image[60, 16] - 5
+    assert (new[64:80] == 90).all() and (new[80:] == 128).all()
+
+
 def test_no_join_clicks(talk):
     plan = Tidy(made(talk))
     sound, edges = np.concatenate(list(plan.sound()))[:, 0], np.cumsum([b - a for a, b in plan.kept])[:-1] * 48000 // FPS
