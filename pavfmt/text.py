@@ -7,12 +7,14 @@ forth from the frame it was read in by comparing its pixels, which gives times e
 from __future__ import annotations
 
 import copy
+import json
 import re
 from bisect import bisect_left, bisect_right
 from collections import Counter, deque
 from dataclasses import dataclass, field, replace
 from difflib import SequenceMatcher
-from functools import cache, cached_property, lru_cache
+from functools import cache, cached_property, lru_cache, wraps
+from hashlib import sha256
 from unicodedata import normalize
 
 import cv2
@@ -22,12 +24,14 @@ import yaml
 from . import models
 from .core import Event, Job, _scan
 from .media import early
+from .pack import Kept, tool
 from .scan import warp
 
 DETECT = "PaddlePaddle/PP-OCRv6_tiny_det_onnx", "2ba1506c0380b8f0b03dd142459aac66d4421f6c"
 DRAFT = "PaddlePaddle/PP-OCRv6_tiny_rec_onnx", "2612ab37152ae0a677521bae4e1e3d4fb4cf7c30"
 READ = "PaddlePaddle/PP-OCRv6_small_rec_onnx", "b8f84f0b80c529de40b4fbb3544b84fa7233a513"
 READ_HINDI = "PaddlePaddle/devanagari_PP-OCRv5_mobile_rec_onnx", "251aec19e36739540d35e2cc943f6aa7503b98e5"
+KEPT = 120_000  # ms, in longer videos what was read is kept as it comes: a run that is cut off need not read it again
 THREADS = 2  # four are a third faster and cost a third more CPU
 SIDE = 960  # longest side the line finder sees, or half size if that is more
 SMALL = 0.018  # of the short side: how letters no taller than this came and went is not worth a close look
@@ -92,10 +96,33 @@ class Line:
 Reading = tuple[str, float, np.ndarray]  # text, confidence, middle of each letter as a share of the width
 
 
+def answered_once(form):
+    """A model is not asked again about the very pictures an earlier run has asked about before it was cut off. `form` makes its answer of what the file holds."""
+
+    def of(work):
+        @wraps(work)
+        def ask(self, given, *how):
+            if not self.kept:
+                return work(self, given, *how)
+            key = sha256(repr((tool(), work.__name__, *how)).encode())
+            for picture in given if isinstance(given, list) else [given]:
+                key.update(repr(picture.shape).encode())
+                key.update(np.ascontiguousarray(picture))
+            if (answer := self.kept.known.get(key.hexdigest())) is None:
+                answer = json.loads(told := json.dumps(work(self, given, *how), default=lambda array: array.tolist()))
+                self.kept.add(key.hexdigest(), told)
+            return form(answer)
+
+        return ask
+
+    return of
+
+
 class Reader:
     vain = 0  # lines the Hindi reader could not read either, in a row
 
-    def __init__(self):
+    def __init__(self, kept: Kept | None = None):
+        self.kept = kept
         self.glimpsed: list[float] = []  # when there was something like small print that could not be read
         self.asked: list[tuple[float, np.ndarray, np.ndarray, Reading]] = []  # when, where and what the better readers were asked, and their answer
 
@@ -110,6 +137,7 @@ class Reader:
         letters = ["", *map(str, known["PostProcess"]["character_dict"]), " "]
         return models.session(models.fetch(repo, "inference.onnx", revision), THREADS), letters
 
+    @answered_once(lambda answer: [np.float32(corners) for corners in answer])
     def find(self, bgr: np.ndarray, ratio: float) -> list[np.ndarray]:
         """Corners of every line, clockwise from the top left, seen at `ratio` of full size."""
         h, w = bgr.shape[:2]
@@ -134,6 +162,7 @@ class Reader:
             found.append(corners)
         return found
 
+    @answered_once(lambda answer: [(text, sure, np.array(at)) for text, sure, at in answer])
     def read(self, crops: list[np.ndarray], model: tuple[str, str]) -> list[Reading]:
         """Text, confidence and the middle of each letter as a share of the width."""
         net, letters = self.net(*model)
@@ -159,14 +188,18 @@ class Reader:
 
 def ahead(job: Job) -> Reader:
     """A reader with its models loaded, while the pictures are still being read."""
-    reader = Reader()
+    reader = Reader(Kept(job.out / ".work" / "read.jsonl") if job.media.duration_ms > KEPT else None)
     reader.finder, reader.net(*DRAFT), reader.net(*READ)
     return reader
 
 
 def run(job: Job) -> None:
-    by = min(job.media.width, job.media.height) / LINES
-    events = texts(smaller(job, by) if by > 1 else job, job.once(ahead))
+    by, reader = min(job.media.width, job.media.height) / LINES, job.once(ahead)
+    try:
+        events = texts(smaller(job, by) if by > 1 else job, reader)
+    finally:
+        if reader.kept:
+            reader.kept.close()
     for e in events if by > 1 else ():
         e.data["box"], e.data["height"] = [round(v * by, 1) for v in e.data["box"]], round(e.data["height"] * by)
     job.events += events

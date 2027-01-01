@@ -1,3 +1,7 @@
+import copy
+from concurrent.futures import ThreadPoolExecutor
+from types import SimpleNamespace
+
 import av
 import cv2
 import numpy as np
@@ -6,6 +10,7 @@ import pytest
 from pavfmt import text
 from pavfmt.core import Event, Job
 from pavfmt.media import Frame
+from pavfmt.pack import Kept
 from pavfmt.text import Line, Track, _alike, _continues, _spaced, reading_frames
 
 
@@ -1063,3 +1068,58 @@ def test_slides_that_change_every_few_seconds_are_read_to_the_end(tmp_path, monk
     job = Job(tmp_path / "a.mp4", tmp_path)
     text.run(job)
     assert [(e.data["text"], round(e.start / 1000), round(e.end / 1000)) for e in job.of("text")][0] == ("First topic", 0, 4 * seconds)
+
+
+class Net:
+    """Stands in for a model: a fixed answer, and how often it was asked."""
+
+    def __init__(self, answer):
+        self.answer, self.asked = np.float32(answer), 0
+
+    def get_inputs(self):
+        return [SimpleNamespace(name="x")]
+
+    def run(self, _, given):
+        self.asked += 1
+        return [self.answer]
+
+
+def test_what_was_read_before_a_run_was_cut_off_is_not_read_again(tmp_path, monkeypatch):
+    heat = np.zeros((1, 1, 64, 96))
+    heat[0, 0, 20:40, 10:80] = 0.9
+    chances = np.zeros((1, 20, 4))
+    chances[0, :, 0], chances[0, 4, 2], chances[0, 11, 1] = 0.6, 0.97, 0.89
+    finder, net = Net(heat), Net(chances)
+    monkeypatch.setattr(text.Reader, "finder", finder)
+    monkeypatch.setattr(text.Reader, "net", lambda self, *_: (net, ["", "a", "b", " "]))
+    picture, file = np.random.default_rng(0).integers(0, 255, (64, 96, 3), np.uint8), tmp_path / ".work" / "read.jsonl"
+
+    def ask():
+        reader = text.Reader(Kept(file))
+        corners, ((words, sure, at),) = reader.find(picture, 1), reader.read([picture[:48, :60]], ("repo", "1"))
+        reader.kept.close()
+        return corners, words, sure, at
+
+    text.Reader(Kept(file))
+    assert not file.parent.exists()  # models that are loaded but never asked hold nothing
+    first = ask()
+    with file.open("a") as f:
+        f.write('["half a li')
+    again = ask()
+    assert finder.asked == net.asked == 1 and first[1] == again[1] == "ba" and first[2] == again[2]
+    assert np.array_equal(first[0], again[0]) and first[0][0].dtype == again[0][0].dtype and np.array_equal(first[3], again[3])
+    other = text.Reader(Kept(file))
+    other.find(picture[::-1], 1), other.find(picture, 0.5), other.read([picture[:48, :60]], ("repo", "2"))
+    other.kept.close()
+    assert finder.asked == 3 and net.asked == 2
+
+
+def test_readers_side_by_side_write_down_every_answer(tmp_path, monkeypatch):
+    monkeypatch.setattr(text.Reader, "finder", Net(np.zeros((1, 1, 32, 32))))
+    file, one = tmp_path / ".work" / "read.jsonl", text.Reader(Kept(tmp_path / ".work" / "read.jsonl"))
+    pictures = [np.full((32, 32, 3), k, np.uint8) for k in range(200)]
+    with ThreadPoolExecutor(4) as pool:
+        list(pool.map(lambda k: copy.copy(one).find(pictures[k], 1), range(200)))
+    one.kept.close()
+    assert len(Kept(file).known) == 200 and len(file.read_text("utf-8").split()) >= 400
+    file.unlink()  # nothing holds it any more, whoever wrote

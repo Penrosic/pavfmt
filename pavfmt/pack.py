@@ -10,6 +10,7 @@ import time
 from contextlib import contextmanager
 from functools import cached_property
 from pathlib import Path
+from threading import Lock
 from typing import TYPE_CHECKING
 
 from . import brief
@@ -58,6 +59,33 @@ def write(path: Path, text: str) -> None:
     part = path.with_name(f"{path.name}.{os.getpid()}")
     part.write_text(text, "utf-8", newline="\n")
     os.replace(part, path)
+
+
+class Kept:
+    """Answers that took long to get, written down as they come: a run that is cut off need not work them out again. Several threads may share one."""
+
+    def __init__(self, file: Path):
+        self.file, self.known, self.out, self.lock = file, {}, None, Lock()
+        for line in file.read_text("utf-8").splitlines() if file.is_file() else ():
+            try:
+                key, answer = json.loads(line)
+            except ValueError:  # the line that was being written when the run was cut off
+                continue
+            self.known[key] = answer
+
+    def add(self, key: str, answer: str) -> None:
+        """`answer` is JSON already."""
+        with self.lock:
+            if not self.out:  # not before there is something to keep: a file that is held open cannot be deleted everywhere
+                self.file.parent.mkdir(parents=True, exist_ok=True)
+                self.out = self.file.open("a", encoding="utf-8", newline="\n")
+                self.out.write("\n")  # the last line of an earlier run may be half written
+            self.out.write(f"[{json.dumps(key)}, {answer}]\n")
+            self.out.flush()
+
+    def close(self) -> None:
+        if self.out:
+            self.out.close()
 
 
 def describe_source(job: Job, folder: Path, stages: list[str]) -> dict:
