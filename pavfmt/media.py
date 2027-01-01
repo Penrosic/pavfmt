@@ -9,6 +9,7 @@ from collections import defaultdict
 from collections.abc import Iterable, Iterator
 from concurrent.futures import ThreadPoolExecutor
 from itertools import chain, count, takewhile
+from math import log2
 from pathlib import Path
 from typing import NamedTuple
 
@@ -221,10 +222,10 @@ class Media:
         There the file's times start again, or jump far ahead, and here the clock goes on from where it was.
         """
         if not joints and len(self.shifts) == 1:
-            yield from box.demux([box.streams[t] for t in tracks if t is not None])
+            yield from _on_time(box.demux([box.streams[t] for t in tracks if t is not None]))
             return
         part, before, ends = defaultdict(int), {}, {}
-        for p in box.demux([box.streams[t] for t in (self.picture, self.sound) if t is not None]):
+        for p in _on_time(box.demux([box.streams[t] for t in (self.picture, self.sound) if t is not None])):
             track = p.stream.index
             if p.dts is not None:
                 tick = float(p.time_base) * 1000
@@ -442,6 +443,15 @@ class Media:
             return np.broadcast_to(out, (total, channels))
         _agree(out, rate)
         return out if channels == 2 else out.sum(1, keepdims=True) * np.float32(0.5**0.5)
+
+
+def _on_time(packets: Iterable) -> Iterator:
+    """The packets, with times put back that ran over. What lies before the start of the clock in an Ogg file cut without encoding stands there as 2 ** 58 less a little."""
+    real = lambda t: t - (1 << round(log2(t))) if t is not None and t > 1 << 53 else t  # no clock counts that far
+    for p in packets:
+        if max(p.pts or 0, p.dts or 0) > 1 << 53:
+            p.pts, p.dts = real(p.pts), real(p.dts)
+        yield p
 
 
 def _usual(tracks):

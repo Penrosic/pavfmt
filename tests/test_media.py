@@ -426,3 +426,35 @@ def test_frames_that_all_carry_one_time_are_counted(tmp_path, times):
     assert len(media.times) == 30 and [f.index for f in media.frames()] == list(range(30))
     assert media.fps == 25 and "evenly spaced, 25 a second" in media.warnings[0]
     assert [round(f.image.mean() / 10) for f in media.frames(pick={3, 9})] == [3, 9] and Scan(media).luma[20].any()
+
+
+class Wrapped:
+    """A file whose first packets lie before the start of its clock, and so have times near 2 ** 58: Ogg files cut without encoding."""
+
+    def __init__(self, box):
+        self.box = box
+
+    def __getattr__(self, name):
+        return getattr(self.box, name)
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_):
+        self.box.close()
+
+    def demux(self, *tracks):
+        for p in self.box.demux(*tracks):
+            if p.pts is not None and p.pts < 200:
+                p.pts, p.dts = p.pts + (1 << 58), p.dts + (1 << 58)
+            yield p
+
+
+def test_times_that_ran_over_are_put_back(tmp_path, monkeypatch):
+    plain = film(tmp_path / "a.mkv", range(0, 1000, 40))
+    seen = [(f.index, f.ms, int(f.image.mean())) for f in plain.frames()]
+    opened = av.open
+    monkeypatch.setattr("pavfmt.media.av.open", lambda *given: Wrapped(opened(*given)))
+    odd = Media(tmp_path / "a.mkv")
+    assert odd.times.tolist() == plain.times.tolist() and odd.duration_ms == plain.duration_ms
+    assert [(f.index, f.ms, int(f.image.mean())) for f in odd.frames()] == seen
