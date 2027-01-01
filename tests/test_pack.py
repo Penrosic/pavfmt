@@ -3,6 +3,7 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 import time
 import wave
 from pathlib import Path
@@ -1274,6 +1275,121 @@ def test_a_stage_that_ran_out_of_memory_runs_again_by_itself(tmp_path, monkeypat
     assert [name for name, alone, _ in ran if alone] == ["text", "people", "speech", "music", "sound"] and ("music", True, ["speech"]) in ran  # what built on the words starts over
 
 
+def test_the_interrupt_key_ends_a_run_at_once_and_keeps_what_is_finished(tmp_path, video):
+    shutil.copy(video, tmp_path / "a.mp4")
+    (tmp_path / "run.py").write_text(
+        "import _thread, threading, time, types\n"
+        "from pavfmt import cli\n"
+        "def stage(name, _):\n"
+        "    return types.SimpleNamespace(run=lambda job: name == '.motion' and (threading.Timer(0.3, _thread.interrupt_main).start(), time.sleep(60)), ahead=lambda job: None)\n"
+        "cli.import_module = stage\n"
+        "cli.main(['a.mp4'])\n"
+    )
+    begun = time.time()
+    ended = subprocess.run([sys.executable, "run.py"], cwd=tmp_path, capture_output=True, text=True, timeout=50, env=os.environ | {"PYTHONPATH": str(Path(brief.__file__).parents[1])})
+    assert ended.returncode == 130 and time.time() - begun < 40 and "Traceback" not in ended.stderr
+    assert "the same command goes on from there" in ended.stderr and (folder_for(tmp_path / "a.mp4") / ".work" / "shots.json").is_file()
+
+
+def full(*_, **__):
+    raise OSError(28, "No space left on device", "somewhere")
+
+
+def test_a_full_disk_costs_no_stage_and_is_told_in_words(tmp_path, monkeypatch, video, capsys):
+    from types import SimpleNamespace
+
+    from pavfmt import cli, media, pack
+
+    monkeypatch.setattr(cli, "import_module", lambda name, _: SimpleNamespace(run=lambda job: job.absent.append(name)))
+    monkeypatch.setattr(cli, "write", full)
+    job = SimpleNamespace(events=[], absent=[], warnings=[], scan=None, alone=False)
+    cli.run(job, ("shots",), tmp_path, "mark", done := [])
+    assert len(done) == len(job.absent) == 5 and not job.warnings and "No space left" in capsys.readouterr().err
+    monkeypatch.setattr(pack, "write", full)
+    monkeypatch.setattr(cli, "measure", lambda job, video, folder, quick: timeline(SHOTS) | {"source": cli.describe_source(job, folder, [])})
+    with pytest.raises(SystemExit, match="The disk is full"):
+        main([str(video), "--out", str(tmp_path)])
+    kept = pack.Kept(tmp_path / "kept.jsonl")
+    kept.add("a", "1")
+    kept.out.close()
+    kept.out = SimpleNamespace(write=full, flush=full, close=lambda: None)
+    kept.add("b", "2")
+    kept.add("c", "3")
+    monkeypatch.setattr(media, "LARGE", 10)
+    monkeypatch.setattr(media.np, "memmap", full)
+    assert media.room((4, 5), np.float32).shape == (4, 5)
+
+
+def test_a_folder_name_that_cannot_be_is_refused_in_words(tmp_path, monkeypatch, video):
+    def forbidden(path, *_, **__):
+        raise OSError(22, "The filename, directory name, or volume label syntax is incorrect", str(path))
+
+    monkeypatch.setattr(Path, "mkdir", forbidden)
+    with pytest.raises(SystemExit, match="Cannot write .*two shots.mp4.pavfmt"):
+        main([str(video), "--out", str(tmp_path / "a: b")])
+
+
+def test_where_a_stage_went_wrong_is_kept_for_whoever_mends_it(tmp_path, monkeypatch, video, capsys):
+    from types import SimpleNamespace
+
+    from pavfmt import cli
+
+    def measure(job, video, folder, quick):
+        cli.run(job, ("shots",), folder / ".work", "mark", [])
+        return timeline([]) | {"source": cli.describe_source(job, folder, [])}
+
+    monkeypatch.setattr(cli, "measure", measure)
+    monkeypatch.setattr(cli, "import_module", lambda *_: SimpleNamespace(run=lambda job: 1 // 0))
+    main([str(video), "--out", str(tmp_path)])
+    told = (folder_for(video, tmp_path) / "problems.txt").read_text("utf-8")
+    assert "ZeroDivisionError" in told and "test_pack.py" in told and "problems.txt" in capsys.readouterr().err
+    monkeypatch.setattr(cli, "import_module", lambda *_: SimpleNamespace(run=lambda job: None))
+    main([str(video), "--out", str(tmp_path), "--again"])
+    assert not (folder_for(video, tmp_path) / "problems.txt").exists()
+
+
+def test_a_second_command_on_a_video_waits_for_the_first_and_measures_nothing_twice(tmp_path, monkeypatch, video, capsys):
+    from concurrent.futures import ThreadPoolExecutor
+
+    from pavfmt import cli
+
+    made = []
+
+    def measure(job, video, folder, quick):
+        made.append(quick)
+        time.sleep(0.8)
+        return timeline(SHOTS) | {"source": cli.describe_source(job, folder, [])}
+
+    monkeypatch.setattr(cli, "measure", measure)
+    with ThreadPoolExecutor(3) as pool:
+        told = list(pool.map(lambda again: cli.make(video, tmp_path, again), (True, False, True)))
+    assert made == [False] and told[0] == told[1] == told[2] and "S02" in told[0]
+    assert capsys.readouterr().err.count("Another command is measuring two shots.mp4") == 2
+
+
+def test_old_pictures_stay_until_the_new_ones_are_there(pack, video, tmp_path, monkeypatch):
+    from pavfmt import cli
+    from pavfmt.core import Job
+
+    folder = tmp_path / "a.pavfmt"
+    shutil.copytree(pack.folder, folder)
+    (folder / "sheets" / "07.webp").write_bytes(b"a page more than there will be")
+    (folder / "parts").mkdir()
+    old, draw = (folder / "sheets" / "01.webp").stat().st_mtime_ns, sheets.draw
+
+    def slow(*given):
+        there = (folder / "sheets" / "07.webp").is_file(), (folder / "parts").is_dir(), (folder / "sheets" / "01.webp").stat().st_mtime_ns == old
+        found = draw(*given)
+        assert there == (True, True, True) == (*there[:2], (folder / "sheets" / "01.webp").stat().st_mtime_ns == old)
+        return found
+
+    monkeypatch.setattr(sheets, "draw", slow)
+    made = cli.finish(timeline(SHOTS), Job(video, folder), folder)
+    assert "drawn" not in str(made["warnings"]) and all((folder / p["file"]).is_file() for p in made["pictures"])
+    assert (folder / "sheets" / "01.webp").stat().st_mtime_ns != old and not (folder / "sheets" / "07.webp").exists() and not (folder / "parts").exists()
+    assert not (folder / ".new").exists()
+
+
 def raised(problem, *, by=None):
     try:
         raise problem from by
@@ -1317,7 +1433,7 @@ def test_pictures_that_could_not_be_read_or_drawn_for_want_of_memory_are_tried_a
     draw, short = sheets.draw, [MemoryError("no room")]
     monkeypatch.setattr(sheets, "draw", lambda *given: draw(*given) if not short else (_ for _ in ()).throw(short.pop()))
     made = cli.finish(timeline(SHOTS), job, tmp_path)
-    assert made["pictures"] and not made["warnings"]
+    assert made["pictures"] and "drawn" not in str(made["warnings"])
 
 
 def test_no_note_from_one_stage_to_the_next_is_left_in_the_timeline():

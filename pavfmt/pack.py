@@ -9,7 +9,7 @@ import os
 import re
 import sys
 import time
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from functools import cached_property
 from pathlib import Path
 from threading import Lock
@@ -101,7 +101,7 @@ class Kept:
 
     def add(self, key: str, answer: str) -> None:
         """`answer` is JSON already."""
-        with self.lock:
+        with self.lock, suppress(OSError):  # a full disk costs only the time to work it out again
             if not self.out:  # not before there is something to keep: a file that is held open cannot be deleted everywhere
                 self.file.parent.mkdir(parents=True, exist_ok=True)
                 self.out = self.file.open("a", encoding="utf-8", newline="\n")
@@ -110,8 +110,9 @@ class Kept:
             self.out.flush()
 
     def close(self) -> None:
-        if self.out:
-            self.out.close()
+        with suppress(OSError):
+            if self.out:
+                self.out.close()
 
 
 def describe_source(job: Job, folder: Path, stages: list[str]) -> dict:

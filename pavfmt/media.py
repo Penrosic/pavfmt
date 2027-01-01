@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import shutil
 import tempfile
 from collections import defaultdict
@@ -32,7 +33,13 @@ def room(shape: tuple[int, ...], kind: type) -> np.ndarray:
     size = int(np.prod(shape)) * np.dtype(kind).itemsize
     if size < LARGE or shutil.disk_usage(tempfile.gettempdir()).free < 2 * size:
         return np.zeros(shape, kind)
-    return np.asarray(np.memmap(tempfile.TemporaryFile(), kind, "w+", shape=shape))
+    try:
+        file = tempfile.TemporaryFile()
+        if hasattr(os, "posix_fallocate"):  # else the system ends the program when the disk fills up while the array is written
+            os.posix_fallocate(file.fileno(), 0, size)
+        return np.asarray(np.memmap(file, kind, "w+", shape=shape))
+    except OSError:
+        return np.zeros(shape, kind)
 
 
 class Frame(NamedTuple):

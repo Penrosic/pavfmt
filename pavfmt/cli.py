@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 import argparse
+import errno
 import json
+import os
 import re
 import sys
 import threading
 import time
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from importlib import import_module
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -18,7 +20,7 @@ from .pack import SCHEMA, Pack, describe_source, folder_for, identity, number, t
 from .times import told, when, within
 
 if TYPE_CHECKING:  # so that `at` and `note` answer at once
-    from collections.abc import Iterator
+    from collections.abc import Callable, Iterator
 
     from .core import Event, Job
 
@@ -90,6 +92,7 @@ PACK is the .pavfmt folder or the video: a new video is measured first. Times ar
 
 FIRST = 120_000  # ms: a longer video gets the brief of a quick look on the way, which costs the full run next to nothing
 QUIET = 30.0  # s without a word before the first sign of life
+PROBLEMS = "problems.txt"
 at_work: set[str] = set()  # the stages that are running
 
 
@@ -173,6 +176,31 @@ def run(job: Job, names: tuple[str, ...], saved: Path, mark: str, done: list[str
         job.warnings += side.warnings
 
 
+def stoppable(work: Callable[[], dict]) -> dict:
+    """What `work` gives. It runs aside, so that Ctrl+C ends all of it at once: a thread that waits for its stages does not hear the key, and then throws away what they made."""
+    from concurrent.futures import ThreadPoolExecutor, wait
+
+    with ThreadPoolExecutor(1) as aside:
+        doing = aside.submit(work)
+        try:
+            while not wait([doing], 0.5).done:
+                pass
+        except KeyboardInterrupt:
+            os.write(2, b"\nStopped. Finished steps are kept: the same command goes on from there.\n")
+            os._exit(130)
+        return doing.result()
+
+
+def remember(work: Path) -> None:
+    """Where something has just gone wrong, with file and line, for whoever mends it. A warning has no room for that."""
+    import traceback
+
+    with suppress(OSError):
+        work.mkdir(parents=True, exist_ok=True)
+        with (work / PROBLEMS).open("a", encoding="utf-8") as f:
+            f.write(traceback.format_exc() + "\n")
+
+
 def starving(problem: BaseException | None) -> bool:
     """Whether something failed because memory was short. Every library has words of its own for it."""
     said = re.search(r"bad.alloc|[Ii]nsufficient memory|[Ff]ailed to allocate|[Uu]nable to allocate|can't start new thread", str(problem))
@@ -200,6 +228,7 @@ def run_one(job: Job, name: str, saved: Path, mark: str, done: list[str]) -> boo
     except Exception as problem:
         job.warnings.append(f"The {what} could not be read: {type(problem).__name__}: {problem}"[:300])
         say(f"  the {what} could not be read: {problem}"[:200])
+        remember(saved)
         if starving(problem):
             starved.append(name)
         return False
@@ -212,6 +241,7 @@ def run_one(job: Job, name: str, saved: Path, mark: str, done: list[str]) -> boo
         if isinstance(problem, Missing):  # what needs no model stands
             job.warnings.append(f"Measuring {brief.WORK[name]} stopped: {problem}.")
         else:
+            remember(saved)
             job.events, job.absent = before, []
             job.warnings = [f"Measuring {brief.WORK[name]} failed: {type(problem).__name__}: {problem}"[:300]]
         say(f"  {brief.WORK[name]}: failed, {problem}"[:200])
@@ -219,7 +249,10 @@ def run_one(job: Job, name: str, saved: Path, mark: str, done: list[str]) -> boo
             starved.append(name)
         return True
     found = {"mark": mark, "events": [keep(e) for e in job.events], "absent": job.absent, "warnings": job.warnings}
-    write(file, json.dumps(found, default=plain))
+    try:
+        write(file, json.dumps(found, default=plain))
+    except OSError as problem:
+        say(f"  this would be measured again if the run were cut off, it cannot be saved: {problem}")
     done.append(name)
     say(f"  {brief.WORK[name]}: {time.time() - begun:.1f} s")
     return True
@@ -279,6 +312,7 @@ def measure(job: Job, video: Path, folder: Path, quick: bool = False) -> dict:
         try:
             step(job)
         except Exception as problem:  # the rest stands without it
+            remember(saved)
             job.warnings.append(f"{what} failed: {type(problem).__name__}: {problem}"[:300])
     only_part = job.media is not job.media.whole
     if only_part:
@@ -332,18 +366,19 @@ def finish(timeline: dict, job: Job, folder: Path) -> dict:
         samples, rate = (job.audio.mean(1), 48000) if short else (job.mono16, 16000)
     except Exception:  # the sound chain has said so already
         samples, rate = np.zeros(1, np.float32), 16000
-    for kind in ("sheets", "film", "sound", "stills", "parts"):
-        shutil.rmtree(folder / kind, ignore_errors=True)
+    new = folder / ".new"  # somebody may be reading the pictures of an earlier look
+    shutil.rmtree(new, ignore_errors=True)
     try:
         try:
-            timeline["pictures"] = sheets.draw(timeline, job, folder, samples, rate)
+            timeline["pictures"] = sheets.draw(timeline, job, new, samples, rate)
         except Exception as problem:
             if not starving(problem):
                 raise
             say("  memory was short: the pictures once more")
             job.media.threads = 1  # every thread of the decoder holds a few frames
-            timeline["pictures"] = sheets.draw(timeline, job, folder, samples, rate)
+            timeline["pictures"] = sheets.draw(timeline, job, new, samples, rate)
     except Exception as problem:  # a brief without pictures is worth more than none
+        remember(folder / ".work")
         timeline["pictures"] = []
         why = f"{type(problem).__name__}: {problem}"[:250]
         if not any(why in w for w in timeline["warnings"]):  # what could not be read cannot be drawn, and that has been said
@@ -352,7 +387,14 @@ def finish(timeline: dict, job: Job, folder: Path) -> dict:
         timeline["hangs"] = hangs(job.scan, brief.shots_of(timeline))
         timeline["flicker"] = flicker(job.scan)
     except Exception as problem:  # `check` says that nobody looked for them
-        say(f"  hangs and flashing could not be looked for: {problem}"[:200])
+        remember(folder / ".work")
+        if not any(str(problem) in w for w in timeline["warnings"]):
+            timeline["warnings"].append(f"Hangs and flashing were not looked for: {type(problem).__name__}: {problem}"[:300])
+    for kind in ("sheets", "film", "sound", "stills", "parts"):
+        shutil.rmtree(folder / kind, ignore_errors=True)
+        if (new / kind).is_dir():
+            shutil.copytree(new / kind, folder / kind, copy_function=os.replace, dirs_exist_ok=True)
+    shutil.rmtree(new, ignore_errors=True)
     if timeline["pictures"]:
         alike.keep(folder, job.scan.ms, job.scan.luma, start, end)
     # damage shows only while frames and sound are decoded, so this comes last
@@ -381,14 +423,56 @@ def show(pack: Pack, part: tuple[float, float] | None = None, words: list[str] |
 def make(video: Path, out: Path | None, again: bool, track: int | None = None, part: tuple[float, float] | None = None, words: list[str] | None = None, quick: bool = False) -> str:
     if (video / "timeline.json").is_file():
         return show(Pack(video), part, words)
-    import shutil
-
     if not video.is_file():
         link = " pavfmt reads files, not links: fetch the video first." if re.match(r"https?:", str(video)) else ""
         raise SystemExit(f"There is no file {video}.{link}")
     whole, folder = folder_for(video, out), folder_for(video, out, part)
-    if not again and (kept := Pack.kept(whole, video, track, quick) or Pack.kept(folder, video, track, quick)):
+    there = lambda: Pack.kept(whole, video, track, quick) or Pack.kept(folder, video, track, quick)
+    if not again and (kept := there()):
         return show(kept, part, words)
+    with turn(folder) as mine:
+        waited = False
+        while not mine():
+            if not waited:
+                say(f"Another command is measuring {video.name}. Its answer will do for this one too, so this one waits.")
+            waited = True
+            time.sleep(0.5)
+            if not again and (kept := there()):
+                break
+        if waited and (kept := there()):
+            return show(kept, part, words)
+        return fresh(video, folder, again, track, part, words, quick)
+
+
+@contextmanager
+def turn(folder: Path) -> Iterator[Callable[[], bool]]:
+    """Asks whether it is this command's turn to measure into a folder. The system gives the turn back when a command ends, in whatever way."""
+    import tempfile
+    from hashlib import sha256
+
+    with open(Path(tempfile.gettempdir(), f"pavfmt-{sha256(str(folder.resolve()).encode()).hexdigest()[:16]}"), "ab") as sign:
+
+        def mine() -> bool:
+            try:
+                if os.name == "nt":
+                    import msvcrt
+
+                    msvcrt.locking(sign.fileno(), msvcrt.LK_NBLCK, 1)
+                else:
+                    import fcntl
+
+                    fcntl.flock(sign, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except OSError:
+                return False
+            return True
+
+        yield mine
+
+
+def fresh(video: Path, folder: Path, again: bool, track: int | None, part: tuple[float, float] | None, words: list[str] | None, quick: bool) -> str:
+    """Measure a video into its folder."""
+    import shutil
+
     if again:
         shutil.rmtree(folder / ".work", ignore_errors=True)
     from .core import Job
@@ -405,11 +489,16 @@ def make(video: Path, out: Path | None, again: bool, track: int | None = None, p
         script.save(folder, words)
     with signs_of_life():
         if not quick and not part and job.media.duration_ms > FIRST and not Pack.kept(folder, video, track, quick=True):
-            first = Pack(folder, measure(job, video, folder, quick=True)).save()
+            first = Pack(folder, stoppable(lambda: measure(job, video, folder, quick=True))).save()
             say("\n".join(line for line in first.splitlines() if line.startswith("Counted: ")))
             say(f"A first brief with all that is said, and sheets, are in {folder}: read brief.md there while the rest is measured.")
             job.events, job.absent, job.warnings = [], [], list(job.media.warnings)
-        text = Pack(folder, measure(job, video, folder, quick)).save()
+        text = Pack(folder, stoppable(lambda: measure(job, video, folder, quick))).save()
+    problems = folder / PROBLEMS
+    problems.unlink(missing_ok=True)
+    with suppress(OSError):
+        (folder / ".work" / PROBLEMS).replace(problems)
+        say(f"Where something went wrong stands in {problems}")
     if not quick:  # else the full run goes on from there
         shutil.rmtree(folder / ".work", ignore_errors=True)
     say(f"pack: {folder}")
@@ -670,7 +759,14 @@ def main(args: list[str] | None = None) -> None:
         args = args[1:] + ["--quick"] * (args[0] == "quick")
     try:
         print(does.get(args[0], analyse)(args))
-    except (PermissionError, FileExistsError, NotADirectoryError) as problem:  # the last two: a file stands where the folder should go
+    except KeyboardInterrupt:
+        raise SystemExit("Stopped.") from None
+    except OSError as problem:
+        if problem.errno == errno.ENOSPC:
+            raise SystemExit("The disk is full. Make room and give the same command again: finished steps are kept. A pack takes a few MB a minute, measuring up to 4 GB more for a while.") from None
+        # the two in the middle: a file stands where the folder should go. The last: names the system does not allow
+        if not isinstance(problem, (PermissionError, FileExistsError, NotADirectoryError)) and problem.errno not in (errno.EINVAL, errno.EROFS, errno.ENAMETOOLONG):
+            raise
         raise SystemExit(f"Cannot write {problem.filename}. Use a folder that can be written: --out DIR for a new pack, or a copy of this one.") from None
 
 
