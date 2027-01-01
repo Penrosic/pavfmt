@@ -22,9 +22,12 @@ def sift(job: Job) -> None:
 
     Where the picture around it moves as well, only a text that was laid on it is sure to be one. On a drawn page the rest stays as a guess.
     """
+    lights = [e.data["light"] for e in job.of("cut") if "light" in e.data]  # told with the cut
     shots, moves, laid = job.of("shot"), job.of("camera"), {f"“{e.data['text']}”" for e in job.of("text") if e.data.get("role") != "scene"}
     kept = []
     for e in job.events:
+        if e.kind == "change" and "what" not in e.data and any(a - 100 <= e.start <= b + 100 for a, b in lights):
+            continue
         if e.kind in KINDS and "times" not in e.data and "light" not in e.data:
             shot = next((s.data for s in shots if s.start <= e.start < s.end), {})
             middle = (e.start + e.end) / 2

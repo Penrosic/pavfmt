@@ -250,3 +250,24 @@ def test_slides_that_stand_for_seconds_are_shots_though_each_is_one_frame(tmp_pa
         events.append([(e.kind, round(e.start / media.frame_ms)) for e in job.events if e.kind != "shot"])
         assert not any("insert" in e.data for e in job.events)
     assert events == [[("cut", k) for k in range(1, 5)]] * 2
+
+
+def test_a_fade_out_of_white_says_so_and_one_out_of_black_does_not(tmp_path):
+    a, white, black = view(textured(121)), np.full((640, 480), 250, np.uint8), np.full((640, 480), 4, np.uint8)
+    for n, (bare, colour) in enumerate(((white, "white"), (black, None))):
+        frames = [bare] * 15 + [cv2.addWeighted(a, k / 15, bare, 1 - k / 15, 0) for k in range(1, 15)] + [a] * 20
+        (fade,) = [e for e in found(tmp_path / f"{n}.mp4", frames)[0] if e[0] == "transition"]
+        assert fade[3]["type"] == "fade_in" and fade[3].get("colour") == colour
+
+
+def test_a_cut_through_a_light_leak_says_so_and_an_ordinary_one_does_not(tmp_path):
+    a, b = (np.clip(view(textured(k)).astype(int) - 30, 0, 255) for k in (101, 102))
+    leak = np.clip(np.linspace(1.4, 0.2, 480), 0, 1)[None, :]
+
+    def lit(picture, much):
+        return np.clip(picture + 90 * much * leak, 0, 255).astype(np.uint8)
+
+    frames = [lit(a, 0)] * 40 + [lit(a, 1)] * 6 + [lit(b, 0.9)] * 4 + [lit(b, 0)] * 40 + [lit(a, 0)] * 30
+    one, two = [e for e in found(tmp_path / "a.mp4", frames)[0] if e[0] == "cut"]
+    assert one[1] == 46 and one[3]["light"] == pytest.approx([1333, 1667], abs=40) and one[3]["colour"] == "white"
+    assert two[1] == 90 and "light" not in two[3]

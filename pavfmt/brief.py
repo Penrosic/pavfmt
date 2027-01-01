@@ -158,7 +158,8 @@ def tell(e: dict, link: str = "", where=box, way=way) -> str:
             n, of = d["series"]
             parts.append(f"first of {of} alike, {d['gap']} ms apart" if n == 1 else f"{n} of {of}")
     elif kind == "transition":
-        parts.append(f"{d.get('type', 'join').replace('_', ' ')}" + (f" {d['direction']}" if d.get("direction") else ""))
+        tone = f" {'to' if d.get('type') == 'fade_out' else 'from'} {d['colour']}" if d.get("colour") else ""
+        parts.append(f"{d.get('type', 'join').replace('_', ' ')}{tone}" + (f" {d['direction']}" if d.get("direction") else ""))
     elif kind == "flash":
         parts.append(f"{d.get('colour', '')} flash".strip())
     elif kind == "freeze":
@@ -635,6 +636,7 @@ class Brief:
         join = next((e for e in self.of("transition") if e["start"] - 1 <= shot["start"] <= e["end"] + 1 and shot["start"] > 0), None)
         if cut:
             head += (" · cut, a jump in the same framing" if cut["data"].get("jump_cut") else " · cut") + doubt(cut)
+            head += f" through a flash of {cut['data']['colour']} light {span(dict(zip(('start', 'end'), cut['data']['light'])))}" if cut["data"].get("light") else ""
             head += f", the picture is x{cut['data']['punch_in']:.2f} as large after it" if cut["data"].get("punch_in") else ""
             head += self.beat_at(cut["start"])
             row = self.voices_at_cuts.get(cut["id"], {})

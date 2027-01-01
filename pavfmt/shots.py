@@ -28,6 +28,7 @@ def run(job: Job) -> None:
     joins += film.emptied(flashes + joins, cuts)
     joins += film.blends(sorted(flashes + joins + film.arrivals + [(t, t) for t in cuts], key=lambda j: j[:2]))
     joins.sort(key=lambda j: j[0])
+    film.dress(cuts, joins + flashes)
     found = [film.event("flash", a, b, conf, **data) for a, b, conf, data in flashes]
     found += [film.event("transition", a, b, conf, **data) for a, b, conf, data in joins]
     found += [film.event("cut", t, t, conf, frame=int(t), **data) for t, (conf, data) in sorted(cuts.items())]
@@ -55,6 +56,7 @@ class Film:
         self.spread = self.in_parts(lambda part: part.std((1, 2)), scan.luma)
         self.tint = np.stack([cv2.resize(c, (cols, rows), interpolation=cv2.INTER_AREA) for c in scan.chroma]).reshape(self.n, rows * cols, 2).astype(np.int16)
         self.bars = np.concatenate([self.edges(scan.luma), self.edges(scan.luma.swapaxes(1, 2))], 1)
+        self.glow = self.in_parts(lambda part: part.mean((1, 2)), scan.chroma)
         self.middles = np.stack(np.divmod(np.arange(rows * cols), cols)) * BLOCK + BLOCK // 2
         near = np.arange(1, self.n)
         self.jump = np.concatenate([[0], self.unlike(near - 1, near)])
@@ -163,7 +165,7 @@ class Film:
 
     def flashes(self) -> list[tuple]:
         found, t, longest = [], 1, max(2, round(400 / self.frame_ms))
-        tint = self.in_parts(lambda part: part.mean((1, 2)), self.scan.chroma)
+        tint = self.glow
         lights = np.column_stack([self.mean, tint])  # a layer of red changes the colour more than the brightness
         while t < self.n - 1:
             rises = lights[t] - lights[t - 1]
@@ -212,7 +214,7 @@ class Film:
                         continue
                     double = [f for f in found if f[0] < span[1] and f[1] > span[0]]  # a flicker in the black: one fade, up to the first black or from the last
                     if not double or way > 0:
-                        found = [f for f in found if f not in double] + [(*span, 0.95, {"type": name})]
+                        found = [f for f in found if f not in double] + [(*span, 0.95, {"type": name} | ({"colour": "white"} if self.mean[start] > 200 else {}))]
         return found
 
     def emptied(self, taken: list[tuple], cuts: Iterable[int]) -> list[tuple]:
@@ -234,6 +236,33 @@ class Film:
             if self.page(b, b) > 0.6 and not self.goes_on(a, c) and not self.same(a, c):
                 found.append((a + 1, b, 0.8, {"type": "fade_out"}))
         return found
+
+    def dress(self, cuts: dict[int, tuple[float, dict]], joins: list[tuple]) -> None:
+        """Say of a cut that it goes through a light: a leak, a burn or a white-out that lies over the picture just before it or just after."""
+        near, lights = max(4, round(600 / self.frame_ms)), np.column_stack([self.mean, self.glow])
+        ends = sorted({0, self.n, *cuts, *(x for a, b, *_ in joins for x in (a, b))})
+        for t, (_, data) in cuts.items():
+            low, high = ends[ends.index(t) - 1], ends[ends.index(t) + 1]
+            span = [t, t]
+            for way in (-1, 1):
+                plain = lights[max(low, t - 2 * near) : t - near] if way < 0 else lights[t + near : min(high, t + 2 * near)]
+                if len(plain) < 4:
+                    continue
+                usual, restless = np.median(plain, 0), np.abs(np.diff(plain, axis=0)).max(0)
+                for k in range(max(low + 2, t - near), t) if way < 0 else range(min(high, t + near) - 1, t, -1):
+                    leap = (lights[k] - lights[k - 1]) * -way  # how much light the side by the cut has more
+                    c = int(np.abs(leap[1:]).argmax()) + 1 if np.abs(leap[1:]).max() > leap[0] else 0
+                    lit = lights[k:t, c] if way < 0 else lights[t:k, c]
+                    if abs(leap[c]) < 9 or abs(leap[c]) < 3 * restless[c] or c and leap[0] < 0 or np.median(np.abs(lit - usual[c])) < 6:
+                        continue
+                    one, two = self.scan.luma[k - 1].astype(np.int16), self.scan.luma[k].astype(np.int16)
+                    if self.unlike(np.array([k - 1]), np.array([k]))[0] < 0.4 and ((two - one) * -way > 5).mean() > 0.35:
+                        span[way > 0] = k
+                        break
+            if span[1] > span[0]:
+                peak = span[0] + int(np.abs(self.glow[span[0] : span[1]] - 128).max(1).argmax())
+                strong = np.abs(self.glow[peak] - 128).max() > 15
+                data |= {"light": [round(float(self.scan.ms[k])) for k in span], "colour": hue(self.mean[peak], *self.glow[peak]) if strong else "white"}
 
     def on_a_page(self, a: int, b: int) -> bool:
         """Most of the picture stays just as it is: a card or a title comes or goes on an empty page, and no picture fades."""
