@@ -326,7 +326,18 @@ def test_faint_likeness_to_music_is_no_music(monkeypatch):
 def test_music_with_a_beat_is_not_told_to_have_no_hits():
     power = np.full((1000, 40), 1e-3)
     centres = hearing.mel_bank(RATE, 2048, 40, 40, 16000)[1]
-    assert "no clear hits" in music.describe(power, centres, False) and "hits" not in music.describe(power, centres, True)
+    heard = np.ones(1000, bool)
+    assert "no clear hits" in music.describe(power, centres, False, heard) and "hits" not in music.describe(power, centres, True, heard)
+
+
+def test_the_voice_is_not_the_bass_of_the_music():
+    centres = hearing.mel_bank(RATE, 2048, 40, 40, 16000)[1]
+    power = np.where(centres > 300, 1e-3, 1e-7) * np.ones((1000, 1))  # soft and without bass
+    power[::30] *= 30  # three notes a second
+    heard = np.arange(1000) % 500 > 250
+    power[~heard] += np.where((centres > 80) & (centres < 130), 1.0, 1e-5) * (np.arange(1000)[~heard, None] % 10 < 5)  # a deep voice, ten syllables a second
+    assert music.describe(power, centres, True, heard).startswith("3 hits a second, light bass")
+    assert music.describe(power, centres, True, heard & (np.arange(1000) < 400)) is None  # too little is heard of it alone
 
 
 def test_music_that_fades_ends_where_its_fade_ends():

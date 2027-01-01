@@ -774,18 +774,20 @@ def pulse(mono: np.ndarray, words: list[tuple[float, float]], low: float, high: 
     return 1 / rate, (np.ceil(low * rate - place) + place) / rate
 
 
-def describe(power: np.ndarray, centres: np.ndarray, beat: bool) -> str:
-    """What the music is made of, in words that were measured."""
-    level = hearing.db(power.sum(1))
-    share = power.mean(0) / power.mean()  # per band
+def describe(power: np.ndarray, centres: np.ndarray, beat: bool, alone: np.ndarray) -> str | None:
+    """What the music is made of, in words that were measured. Only the rows where it is `alone` count: a voice has a bass and hits of its own."""
+    if alone.sum() < 200:
+        return None
     hits = np.maximum(np.diff(hearing.db(power + power.max() * 1e-6), axis=0), 0).mean(1)
-    per_second = len(hearing.peaks(hits, max(3.0, 4 * np.median(hits)), 8)) / (len(power) / 100)
+    per_second = alone[hearing.peaks(hits, max(3.0, 4 * np.median(hits[alone[1:]])), 8) + 1].sum() / (alone.sum() / 100)
+    power = power[alone]
+    level, share = hearing.db(power.sum(1)), power.mean(0) / power.mean()  # per band
     bass = hearing.db(power[:, centres < 130].sum() / power.sum())
     bright = float((np.log2(centres) * np.sqrt(share)).sum() / np.sqrt(share).sum())
     words = [f"{per_second:.0f} hits a second"] if per_second >= 0.7 else [] if beat else ["no clear hits"]
-    words += ["strong bass" if bass > -4 else "light bass" if bass < -14 else "bass"]
+    words += ["strong bass" if bass > -4 else "light bass" if bass < -10 else "bass"]
     words += ["bright"] if bright > 10.6 else ["dark"] if bright < 9.4 else []
-    words += ["even level"] if np.percentile(level, 90) - np.percentile(level, 20) < 8 else []
+    words += ["even level"] if alone.all() and np.percentile(level, 90) - np.percentile(level, 20) < 8 else []
     return ", ".join(words)
 
 
@@ -808,9 +810,10 @@ def run(job: Job) -> None:
         job.absent.append("music, and so beats, tempo and key")
         return
     mono, (power, centres, notes, bass, parts) = job.audio.mean(1), more
-    notes = notes.copy()
+    notes, alone = notes.copy(), np.ones(len(power), bool)
     for e in job.of("word"):  # a voice sings its own notes
         notes[int(e.start / 100) : int(e.end / 100) + 1] *= 0.1
+        alone[max(int(e.start / 10) - 10, 0) : int(e.end / 10) + 15] = False
     likely = sorted(((float(scores[hearing.names().index(n)]), n) for n in INSTRUMENTS if n in hearing.names()), reverse=True)
     names = [[n, round(s, 2)] for s, n in likely[:3] if s > 0.08]
     found = []
@@ -840,7 +843,7 @@ def run(job: Job) -> None:
                 job.absent.append(f"the beats of the {where}: no drums, only notes on an even grid of {even[0]:.3f} s, one at {even[1]:.2f} s")
             else:
                 job.absent.append(f"a beat in the {where}")
-            add_music(job, low, high, data, mono, notes, bass, power, centres, names, conf)
+            add_music(job, low, high, data, mono, notes, bass, power, centres, alone, names, conf)
         songs: list[list[dict]] = []
         for p in mine:
             if songs and abs(p["tempo"] / songs[-1][0]["tempo"] - 1) < 0.015 and p["size"] == songs[-1][0]["size"]:
@@ -860,7 +863,7 @@ def run(job: Job) -> None:
                 data["jumps"] = [round(p["beats"][0][0] * 1000) for p in song[1:]]
             if p["bars_unsure"]:
                 data["bars_unsure"] = True
-            add_music(job, a, b, data, mono, notes, bass, power, centres, names, 0.5 if p["unsure"] else 0.9)
+            add_music(job, a, b, data, mono, notes, bass, power, centres, alone, names, 0.5 if p["unsure"] else 0.9)
             prints = beat_prints(power, np.array([row[0] for p in song for row in p["beats"]]))
             again = next((k[2] for k in known if abs(k[0] / p["tempo"] - 1) < 0.01 and same_song(k[1], prints)), None)
             if again:
@@ -874,7 +877,8 @@ def run(job: Job) -> None:
             e.data["same"] = number
 
 
-def add_music(job: Job, low: float, high: float, data: dict, mono, notes, bass, power, centres, names, conf: float) -> None:
+def add_music(job: Job, low: float, high: float, data: dict, mono, notes, bass, power, centres, alone, names, conf: float) -> None:
     data |= find_key(notes[int(low * 10) : int(high * 10)], bass[int(low * 10) : int(high * 10)], first_note(mono[int(low * hearing.RATE) : int(high * hearing.RATE)]))
-    data |= {"character": describe(power[int(low * 100) : int(high * 100)], centres, bool(data.get("tempo"))), "labels": names}
+    rows = slice(int(low * 100), int(high * 100))
+    data |= {"character": describe(power[rows], centres, bool(data.get("tempo")), alone[rows]), "labels": names}
     job.events.append(Event("music", "music", low * 1000, high * 1000, conf, 1000, "sound names, beat model", {k: v for k, v in data.items() if v is not None}))
