@@ -296,11 +296,15 @@ def test_a_voice_on_one_side_alone_is_told():
 
 
 def detector(monkeypatch, chances):
-    """Stands in for the voice detector: gives these chances, one per step, after its run-up."""
-    steps = iter([0.0] * 31 + chances)
-    run = lambda _, given: (np.array([[next(steps, 0.0)]], np.float32), given["state"])
-    monkeypatch.setattr(speech.models, "fetch", lambda *_: None)
+    """A voice detector that answers with these chances after its run-up, and the lengths it was asked for."""
+    asked, left = [], iter(chances)
+
+    def run(_, given):
+        asked.append(len(given["input"]))
+        return [np.array([0.0] * 31 + [next(left, 0.0) for _ in range(asked[-1] - 31)], np.float32)]
+
     monkeypatch.setattr(speech.models, "session", lambda *_: SimpleNamespace(run=run))
+    return asked
 
 
 def test_the_recogniser_is_called_at_the_first_sure_voice_and_only_once(monkeypatch):
@@ -311,6 +315,21 @@ def test_the_recogniser_is_called_at_the_first_sure_voice_and_only_once(monkeypa
     detector(monkeypatch, [0.9, 0.9, 0.1] * 10)  # clicks
     speech.voice_chance(np.zeros(RATE, np.float32), lambda: called.append(1))
     assert not called
+
+
+def test_long_sound_is_heard_in_pieces_that_end_with_it(monkeypatch):
+    asked = detector(monkeypatch, [0.1] * 938 + [0.9] * 63)
+    chance = speech.voice_chance(np.zeros(1001 * speech.STEP - 100, np.float32))
+    assert asked == [31 + 938, 31 + 63] and len(chance) == 1001 and (chance[:938] < 0.5).all() and (chance[938:] > 0.5).all()
+
+
+def test_a_sung_vowel_is_a_voice_and_hiss_is_none():
+    t = np.arange(3 * RATE) / RATE
+    throat = lambda hz: sum(size / (1 + ((hz - at) / 120) ** 2) for at, size in ((700, 1), (1200, 0.6), (2600, 0.3)))
+    vowel = sum(throat(120 * h) * np.sin(h * (2 * np.pi * 120 * t + 4 * np.sin(2 * np.pi * 0.7 * t))) for h in range(1, 40)) * np.sin(2 * np.pi * 2 * t) ** 2
+    hiss = np.random.default_rng(1).normal(0, 0.01, 2 * RATE)
+    chance = speech.voice_chance(np.append(hiss, 0.1 * vowel).astype(np.float32))
+    assert chance[:60].max() < 0.1 and np.median(chance[65:]) > 0.7
 
 
 def test_a_clip_without_a_voice_never_loads_the_recogniser(monkeypatch):

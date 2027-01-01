@@ -8,6 +8,7 @@ from collections.abc import Callable, Iterator
 from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import dataclass, field
 from math import ceil, floor
+from pathlib import Path
 
 import numpy as np
 
@@ -17,7 +18,6 @@ from .hearing import runs
 
 RATE, STEP = 16000, 512  # the voice detector gives one answer per 512 samples, 32 ms
 WORDS = ("istupakov/cohere-transcribe-2.0-nano-onnx", "973ca64d832712b3f731cf6c3aa6e36235400fe4")
-VOICE = ("istupakov/silero-vad-onnx", "4eb445749f1adca3812a6a971e870c7d344d733d")
 FILLERS = {"um", "umm", "uh", "uhm", "erm", "er", "hmm", "hm", "mm", "mhm", "ah", "eh", "euh", "äh", "ähm", "eeh", "ehm"}
 SHORT_FORMS = {"mr.", "mrs.", "ms.", "dr.", "st.", "vs.", "e.g.", "i.e.", "no.", "prof.", "sr.", "jr."}
 UNSPACED = {"zh", "ja"}  # written without spaces: every token is a word
@@ -124,25 +124,19 @@ def clock(spans: list[tuple[float, float]], offset: float = 0) -> str:
 
 
 def voice_chance(sound: np.ndarray, first: Callable[[], object] = lambda: None) -> np.ndarray:
-    """Chance of a voice for every 32 ms. Reads many 30 s rows at once, each with a second of run-up. Calls `first` once at the first sure voice."""
-    run = models.session(models.fetch(VOICE[0], "silero_vad_16k_op15.onnx", VOICE[1]), 1).run
-    steps, size, lead = -(-len(sound) // STEP), 938, 31
-    rows = -(-steps // size)
-    padded = np.zeros(64 + (lead + rows * size) * STEP, np.float32)
-    padded[64 + lead * STEP :][: len(sound)] = sound
-    padded[64 : 64 + lead * STEP] = np.resize(sound, lead * STEP)  # out of silence, any sound that sets in passes for a voice
-    begin = np.arange(rows)[:, None] * size * STEP + np.arange(64 + STEP)
-    state, out = np.zeros((2, rows, 128), np.float32), np.zeros((rows, size), np.float32)
-    steady = np.zeros(rows, int)
-    for t in range(lead + size):
-        heard, state = run(None, {"input": padded[begin + t * STEP], "state": state, "sr": np.array(RATE)})
-        if t >= lead:
-            out[:, t - lead] = heard[:, 0]
-            steady = np.where(heard[:, 0] > 0.5, steady + 1, 0)
-            if first and steady.max() == 3:
-                first, call = None, first
-                call()
-    return out.reshape(-1)[:steps]
+    """Chance of a voice for every 32 ms. Reads 30 s at a time, each with a second of run-up. Calls `first` once at the first sure voice."""
+    run = models.session(Path(__file__).parent / "weights" / "silero_vad_16k_sequence.onnx", 1).run
+    size, lead = 938, 31
+    before = np.append(np.zeros(64), np.resize(sound, lead * STEP))  # out of silence, any sound that sets in passes for a voice
+    padded = np.concatenate([before, sound, np.zeros(-len(sound) % STEP)]).astype(np.float32)
+    rows, state = np.lib.stride_tricks.sliding_window_view(padded, 64 + STEP)[::STEP], np.zeros((1, 1, 128), np.float32)
+    out = []
+    for at in range(0, len(rows) - lead, size):
+        out.append(run(None, {"input": rows[at : at + size + lead], "h": state, "c": state})[0][lead:])
+        if first and any(b - a > 2 for a, b in runs(out[-1] > 0.5)):
+            first()
+            first = None
+    return np.concatenate(out)
 
 
 class Talk:

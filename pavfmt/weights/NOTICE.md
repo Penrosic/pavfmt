@@ -27,6 +27,33 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
+## silero_vad_16k_sequence.onnx
+
+Silero VAD, `src/silero_vad/data/silero_vad_16k_sequence.onnx` of version 6.3, unchanged.
+Source: https://github.com/snakers4/silero-vad
+
+MIT License
+
+Copyright (c) 2020-present Silero Team
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
 # Model files fetched on first use
 
 These are downloaded from Hugging Face and used unchanged.
@@ -34,7 +61,6 @@ These are downloaded from Hugging Face and used unchanged.
 | Used for | Files | Licence | By |
 |---|---|---|---|
 | words and their times | istupakov/cohere-transcribe-2.0-nano-onnx | Apache-2.0 | Cohere, Cohere Labs |
-| where a voice is | istupakov/silero-vad-onnx | MIT | Silero Team |
 | spoken language | onnx-community/whisper-base | Apache-2.0 | OpenAI |
 | words in Hindi, Russian, Turkish and 12 more languages | istupakov/qwen3-asr-0.6b-onnx | Apache-2.0 | Qwen Team, Alibaba Cloud |
 | times of Hindi words | OpenVoiceOS-Model-Exports/ai4bharat-indicconformer-hi-onnx | MIT | AI4Bharat |

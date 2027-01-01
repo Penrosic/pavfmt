@@ -107,7 +107,7 @@ They run on your computer and are fetched from Hugging Face on first use. Licenc
 |---|---|---|
 | Speech | [Cohere Transcribe 2.0 nano](https://huggingface.co/istupakov/cohere-transcribe-2.0-nano-onnx) | Apache-2.0 |
 | Which language is spoken | [Whisper base](https://huggingface.co/onnx-community/whisper-base) | Apache-2.0 |
-| Where there is speech | [Silero VAD](https://huggingface.co/istupakov/silero-vad-onnx) | MIT |
+| Where there is speech (comes with pavfmt) | [Silero VAD](https://github.com/snakers4/silero-vad) | MIT |
 | Who speaks | [Nemotron 3 Diarization](https://huggingface.co/onnx-community/Nemotron-3-Diarization-ONNX) | OpenMDW-1.1 |
 | Telling voices apart | [WeSpeaker ResNet34-LM](https://huggingface.co/onnx-community/wespeaker-voxceleb-resnet34-LM) | CC BY 4.0 |
 | Speech in other languages | [Qwen3-ASR 0.6B](https://huggingface.co/istupakov/qwen3-asr-0.6b-onnx), and [IndicConformer](https://huggingface.co/OpenVoiceOS-Model-Exports/ai4bharat-indicconformer-hi-onnx) for word times in Hindi | Apache-2.0, MIT |
