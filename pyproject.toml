@@ -3,7 +3,7 @@ name = "pavfmt"
 version = "0.1.0"
 description = "Turns a video and its sound into a pack an AI can read, see and check."
 readme = "README.md"
-requires-python = ">=3.11"
+requires-python = ">=3.11,<3.15"  # onnxruntime has no files for 3.15 yet
 dependencies = [
     "av>=17",
     "huggingface-hub>=0.30",
