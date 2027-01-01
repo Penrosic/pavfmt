@@ -410,3 +410,41 @@ def test_a_pan_that_lands_slowly_ends_where_the_way_back_begins(tmp_path):
     frames = [cv2.warpAffine(picture, np.float32([[1, 0, -60 - way(k)], [0, 1, -100]]), (W, H)) for k in range(80)]
     one, two = moved(tmp_path / "a.mp4", frames).of("camera")
     assert (one.data["move"], two.data["move"]) == ("pan_right", "pan_left") and one.end <= two.start + 1
+
+
+def test_a_fall_that_comes_into_the_picture_late_still_starts_when_it_starts():
+    ms = np.arange(5, 23) * 1000 / 30  # it falls for 600 ms from 0 on, and comes into the picture after 167
+    fall = [-239.8, -235.9, -230.7, -223.6, -214.5, -203.3, -189.3, -172.6, -152.9, -129.8, -103.2, -73.0, -38.6, 0, 0, 0, 0, 0]  # px, as one was followed
+    weight = np.array([0.07, 0.14, 0.23, 0.36] + [0.5] * 14)
+    found = fit_ease(ms, np.array(fall)[:, None], ms[0] - 33, 600, begins=(-267, ms[0] - 1), hidden=0.25, weight=weight)
+    assert found["ease"] == "in" and found["alike"] == ["cubic"] and abs(found["start"]) < 15 and abs(found["end"] - 600) < 15
+
+
+def test_what_only_fades_is_told_from_what_moves_while_it_fades(tmp_path):
+    wall = textured(51)[:H, :W]
+
+    def clip(name, rise, fades):
+        def frame(k):
+            part = np.clip((k - 20) / 12, 0, 1)
+            there = card(wall.copy(), 240, 300 + rise * (1 - part))
+            return cv2.addWeighted(wall, 1 - part, there, part, 0) if fades else there if k >= 20 else wall
+
+        job = moved(tmp_path / f"{name}.mp4", [frame(k) for k in range(60)])
+        stretch = motion.Stretch(job, 0, 1e9)
+        cells = np.zeros((stretch.h // motion.CELL, stretch.w // motion.CELL), bool)
+        top, bottom, left, right = (round(v / stretch.ratio / motion.CELL) for v in (240, 420, 170, 310))
+        cells[top:bottom, left:right] = True
+        return stretch, motion.Tube(20, 32, tuple(v * motion.CELL for v in (left, top, right, bottom)), cells, 50.0)
+
+    assert motion._only_fades(*clip("fade", 0, True), 0.91)
+    assert not motion._only_fades(*clip("rise", 50, True), 1.0)
+    assert not motion._only_fades(*clip("slide", 90, False), 0.8)
+
+
+def test_a_card_that_rises_a_little_while_it_fades_in_still_moves(tmp_path):
+    def frame(k):
+        part = np.clip((k - 20) / 12, 0, 1)
+        return cv2.addWeighted(textured(51)[:H, :W], 1 - part, card(textured(51)[:H, :W].copy(), 240, 300 + round(50 * (1 - part))), part, 0)
+
+    (rise,) = moved(tmp_path / "a.mp4", [frame(k) for k in range(60)]).of("move")
+    assert rise.data["box_from"][1] - rise.data["box_to"][1] == pytest.approx(50, abs=8)

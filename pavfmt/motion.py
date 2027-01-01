@@ -76,11 +76,19 @@ def fit_ease(ms: np.ndarray, values: np.ndarray, first: float, last: float, begi
     centred = values - middle
     total = weight @ (centred**2).sum(1)
     begin, length = np.full(count, float(first)), np.full(count, max(last - first, 1.0))
-    reach_t, reach_l = max(length[0] * 0.6, 60), 0.9
-    rows = np.arange(count)[:, None]
-    for _ in range(6):
-        t = begin[:, None, None] + reach_t * np.linspace(-1, 1, 9)[None, :, None]
-        l = length[:, None, None] * np.exp(reach_l * np.linspace(-1, 1, 9))[None, None, :]
+    reach_t, reach_l = np.full(count, max(length[0] * 0.6, 60)), np.full(count, 0.9)
+    rows, steps = np.arange(count)[:, None], np.linspace(-1, 1, 9)
+    for turn in range(8):
+        if turn == 4:  # the fast end of a curve is found by now: with that held tight, the slow end may still be far from here
+            wide, tight = np.maximum(0.5 * length, 60), np.full(count, 25.0)
+            into, out = FAMILY == "in", FAMILY == "out"  # one that swings fits almost anywhere: it goes on as it was
+            reach_t = np.where(into, wide, np.where(out, tight, reach_t))
+            reach_l = np.where(into, tight, np.where(out, wide, reach_l * length))
+        t = begin[:, None, None] + reach_t[:, None, None] * steps[None, :, None]
+        if turn < 4:
+            l = length[:, None, None] * np.exp(reach_l[:, None, None] * steps[None, None, :])
+        else:
+            l = np.maximum((begin + length)[:, None, None] + reach_l[:, None, None] * steps[None, None, :] - t, 1)
         t, l = (x.reshape(count, -1) for x in np.broadcast_arrays(t, l))
         at = np.clip((ms - t[..., None]) / l[..., None], 0, 1) * LAST
         low = np.minimum(at.astype(int), LAST - 1)
@@ -100,6 +108,8 @@ def fit_ease(ms: np.ndarray, values: np.ndarray, first: float, last: float, begi
     if plain:
         rms = np.where(np.isin(FAMILY, ("overshoot", "spring")), np.inf, rms)
     k = _choose(rms, values)
+    if FAMILY[k] in ("in", "out"):  # of the curves that fit as well, the one that claims the least time in which nothing was seen to change
+        k = min(np.flatnonzero((FAMILY == FAMILY[k]) & (rms <= 1.15 * rms[k])), key=lambda i: length[i])
     family, name, curve = CURVES[k]
     e = np.interp((ms - begin[k]) / length[k], np.linspace(0, 1, LAST + 1), curve)
     e -= (mean := weight @ e)
@@ -1121,7 +1131,15 @@ def _things(s: Stretch, active: np.ndarray, sways: bool) -> tuple[list[Event], d
             good += [track for track in tracks if track and track.worth > sure and track.size.prod() < 0.8 * s.w * s.h]
         followed.extend(good)
         for track in good:
-            events.extend(_describe(s, tube, track, alive))
+            told = _describe(s, tube, track, alive)
+            if any(e.kind == "move" for e in told) and _only_fades(s, tube, track.worth):
+                told = [e for e in told if e.kind != "move"]
+                for e in told:
+                    e.data["style"] = "fade"
+            for e in told:
+                if e.data.get("ease") == "too short to tell" and track.worth < 0.95:  # a few frames, not quite explained: it went somewhere, but no figure can be read off them
+                    e.conf, e.data = min(e.conf, 0.5), {k: v for k, v in e.data.items() if k not in ("scale", "rotate")}
+            events.extend(told)
             if track.after:
                 known.append(_landed(s, track))
         return bool(good)
@@ -1166,6 +1184,23 @@ def _light(s: Stretch, whole: np.ndarray) -> list[Event]:
             more = {"light": round(light[0], 2)} if light else {}
             out.append(_event("change", s.ms[a], s.ms[b - 1], 0.7, s.frame_ms / 2, box=box, style="cut" if b - a < 4 else "fade", **more))
     return out
+
+
+def _only_fades(s: Stretch, tube: Tube, worth: float) -> bool:
+    """Does one picture fading into the next explain the frames between as well as a thing that moves, which explains the share `worth`? Then nothing moved."""
+    a, b = max(tube.first - 1, 0), min(tube.last + 1, len(s) - 1)
+    x0, y0, x1, y1 = tube.box
+    cells = tube.cells.repeat(CELL, 0).repeat(CELL, 1)[y0:y1, x0:x1]
+    soft = lambda image: cv2.blur(image[y0:y1, x0:x1].astype(np.float32), (9, 9))[: cells.shape[0], : cells.shape[1]][cells[: y1 - y0, : x1 - x0]]  # so that a blur that clears up is no movement
+    left = change = 0.0
+    for i in range(tube.first, tube.last + 1):
+        old, new, now = soft(s.plate(a, i)), soft(s.plate(b, i)), soft(s.luma[i])
+        way, gone = new - old, now - old
+        part = np.clip(gone @ way / max(way @ way, 1e-6), 0, 1)
+        left += float(np.abs(gone - part * way).sum())
+        change += float(min(np.abs(gone).sum(), np.abs(now - new).sum()))
+    faint = change < 1.5 * max(cells.sum(), 1) * (tube.last + 1 - tube.first)  # so little changes that any move would seem to fit
+    return change > 0 and 1 - left / change > (0.6 if faint else worth - 0.1)
 
 
 def _loops(s: Stretch, events: list[Event]) -> list[Event]:
