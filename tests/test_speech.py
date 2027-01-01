@@ -134,7 +134,7 @@ def test_hum_and_octave_slips_are_not_the_voice():
 
 
 def test_only_sure_plain_talk_skips_the_language_check():
-    heard = lambda text, sure: SimpleNamespace(text=text, logprobs=[sure])
+    heard = lambda text, sure: SimpleNamespace(text=text, tokens=[text, ","], logprobs=[sure, -3.0])
     assert languages.plainly(heard("The new camera is in the box that you gave me.", -0.01)) == "en"
     assert languages.plainly(heard("院子里的猫每天下午都在晒太阳。", -0.05)) == "zh"
     assert languages.plainly(heard("この動画はとても静かです。", -0.05)) == "ja"
@@ -292,6 +292,43 @@ def test_a_voice_on_one_side_alone_is_told():
     assert speech.one_sided(sound, said) == {0: "right"}
     sound[rate : 2 * rate, 0] *= 20  # it wanders: no side of its own
     assert speech.one_sided(sound, said) == {}
+
+
+def detector(monkeypatch, chances):
+    """Stands in for the voice detector: gives these chances, one per step, after its run-up."""
+    steps = iter([0.0] * 31 + chances)
+    run = lambda _, given: (np.array([[next(steps, 0.0)]], np.float32), given["state"])
+    monkeypatch.setattr(speech.models, "fetch", lambda *_: None)
+    monkeypatch.setattr(speech.models, "session", lambda *_: SimpleNamespace(run=run))
+
+
+def test_the_recogniser_is_called_at_the_first_sure_voice_and_only_once(monkeypatch):
+    called = []
+    detector(monkeypatch, [0.9, 0.9, 0.1, 0.8, 0.8, 0.8, 0.8, 0.1, 0.9, 0.9, 0.9])
+    assert len(speech.voice_chance(np.zeros(RATE, np.float32), lambda: called.append(1))) == 32 and called == [1]
+    called.clear()
+    detector(monkeypatch, [0.9, 0.9, 0.1] * 10)  # clicks
+    speech.voice_chance(np.zeros(RATE, np.float32), lambda: called.append(1))
+    assert not called
+
+
+def test_a_clip_without_a_voice_never_loads_the_recogniser(monkeypatch):
+    monkeypatch.setattr(speech, "voice_chance", lambda sound, first: np.zeros(len(sound) // speech.STEP))
+    monkeypatch.setattr(speech, "main_recogniser", lambda: pytest.fail("loaded for nothing"))
+    monkeypatch.setattr(prosody, "Curve", lambda *_: None)
+    scores = np.zeros((1, 527))
+    job = SimpleNamespace(media=SimpleNamespace(has_audio=True), mono16=np.zeros(3 * RATE, np.float32), absent=[], events=[], warnings=[], once=lambda _: (np.zeros(1), scores))
+    speech.run(job)
+    assert job.absent == ["Voice: no words made out, neither spoken nor sung."]
+
+
+def test_nobody_else_keeps_the_early_recogniser(monkeypatch):
+    reader = reading(monkeypatch, {1: ([f" {w}" for w in "this is the end of it".split()], -0.01)}, {})
+    early = speech.Future()
+    early.set_result(reader)
+    loading = [early]
+    found, _ = speech.recognise(np.ones(4 * RATE, np.float32), [(0, 4)], np.ones(125), loading)
+    assert len(found) == 6 and loading == []
 
 
 def test_a_shout_that_may_be_anybody_is_marked_and_clear_or_long_talk_is_not():

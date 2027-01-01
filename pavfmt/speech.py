@@ -4,8 +4,8 @@ from __future__ import annotations
 
 import gc
 import re
-from collections.abc import Iterator
-from concurrent.futures import ThreadPoolExecutor
+from collections.abc import Callable, Iterator
+from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import dataclass, field
 
 import numpy as np
@@ -46,11 +46,12 @@ def run(job: Job) -> None:
     if len(sound) < RATE:
         job.absent.append(f"Voice: {len(sound) / RATE:.1f} s of sound is too short to tell.")
         return
-    chance = voice_chance(sound)
-    talk = Talk(sound, chance)
-    with ThreadPoolExecutor(1) as aside:
+    with ThreadPoolExecutor(2) as aside:
+        loading: list[Future] = []
+        chance = voice_chance(sound, lambda: loading.append(aside.submit(main_recogniser)))
+        talk = Talk(sound, chance)
         curve = aside.submit(prosody.Curve, sound, [span for part in talk.parts for span in talk.spans(*part)])
-        words, unknown = recognise(talk.sound, talk.parts, talk.chance)
+        words, unknown = recognise(talk.sound, talk.parts, talk.chance, loading)
         curve = curve.result()
     for w in words:
         start = talk.when(w.start)
@@ -70,7 +71,7 @@ def run(job: Job) -> None:
         return
     over, doubtful = voices.assign(sound, words)
     lines = list(sentences(words))
-    mark_sung(sound, lines)
+    mark_sung(*job.once(hearing.over_time), lines)
     prosody.describe(words, curve)
     tones = prosody.tones(lines, curve)
     sides = one_sided(job.audio, words)
@@ -121,8 +122,8 @@ def clock(spans: list[tuple[float, float]]) -> str:
 # ---- where a voice is
 
 
-def voice_chance(sound: np.ndarray) -> np.ndarray:
-    """Chance of a voice for every 32 ms. Reads many 30 s rows at once, each with a second of run-up."""
+def voice_chance(sound: np.ndarray, first: Callable[[], object] = lambda: None) -> np.ndarray:
+    """Chance of a voice for every 32 ms. Reads many 30 s rows at once, each with a second of run-up. Calls `first` once at the first sure voice."""
     run = models.session(models.fetch(VOICE[0], "silero_vad_16k_op15.onnx", VOICE[1]), 1).run
     steps, size, lead = -(-len(sound) // STEP), 938, 31
     rows = -(-steps // size)
@@ -131,10 +132,15 @@ def voice_chance(sound: np.ndarray) -> np.ndarray:
     padded[64 : 64 + lead * STEP] = np.resize(sound, lead * STEP)  # out of silence, any sound that sets in passes for a voice
     begin = np.arange(rows)[:, None] * size * STEP + np.arange(64 + STEP)
     state, out = np.zeros((2, rows, 128), np.float32), np.zeros((rows, size), np.float32)
+    steady = np.zeros(rows, int)
     for t in range(lead + size):
         heard, state = run(None, {"input": padded[begin + t * STEP], "state": state, "sr": np.array(RATE)})
         if t >= lead:
             out[:, t - lead] = heard[:, 0]
+            steady = np.where(heard[:, 0] > 0.5, steady + 1, 0)
+            if first and steady.max() == 3:
+                first, call = None, first
+                call()
     return out.reshape(-1)[:steps]
 
 
@@ -177,13 +183,17 @@ def chunks(chance: np.ndarray, length: float, least: float = 8, most: float = 30
 # ---- which words
 
 
-def recognise(sound: np.ndarray, parts: list[tuple[float, float]], chance: np.ndarray) -> tuple[list[Word], dict[str, list[tuple[float, float]]]]:
-    """Every word with its times, and the stretches in a language nothing here can read."""
+def main_recogniser():
+    return languages.recogniser(WORDS, "cohere-transcribe-2", ["encoder-model.int8.onnx", "decoder-model.int8.onnx", "alignment.json"], keep=True)
+
+
+def recognise(sound: np.ndarray, parts: list[tuple[float, float]], chance: np.ndarray, loading: list[Future] = []) -> tuple[list[Word], dict[str, list[tuple[float, float]]]]:
+    """Every word with its times, and the stretches in a language nothing here can read. Takes the recogniser out of `loading`, so that nobody else keeps it in memory."""
     words, other, unknown = [], [], {}
     if not parts:
         return words, unknown
     language = before = None
-    model = languages.recogniser(WORDS, "cohere-transcribe-2", ["encoder-model.int8.onnx", "decoder-model.int8.onnx", "alignment.json"], keep=True)
+    model = loading.pop().result() if loading else main_recogniser()
 
     def read(a: float, b: float, least: float = 0) -> None:
         nonlocal language, before
@@ -294,14 +304,12 @@ def hold(words: list[Word], chance: np.ndarray) -> None:
             w.end = min(at / second - 0.06, limit)
 
 
-def mark_sung(sound: np.ndarray, lines: list[list[Word]]) -> None:
-    """Marks lines whose middle two seconds sound like music with singing and not like talk."""
-    size, middle = 2 * RATE, [(line[0].start + line[-1].end) / 2 for line in lines]
-    clips = [sound[max(0, int(m * RATE) - size // 2) :][:size] for m in middle]
-    scores = hearing.name_sounds([np.pad(c, (0, size - len(c))) for c in clips])
-    names = hearing.names()
-    for line, talk, music, sung in zip(lines, scores[:, names.index("Speech")], scores[:, names.index("Music")], vocal(scores)):
-        if talk < 0.1 and music > 0.5 and sung > 0.04:
+def mark_sung(starts: np.ndarray, scores: np.ndarray, lines: list[list[Word]]) -> None:
+    """Marks lines whose middle sounds like music with singing and not like talk."""
+    names, sung = hearing.names(), vocal(scores)
+    for line in lines:
+        i = np.abs(starts + 1.5 - (line[0].start + line[-1].end) / 2).argmin()
+        if scores[i, names.index("Speech")] < 0.1 and scores[i, names.index("Music")] > 0.5 and sung[i] > 0.04:
             for w in line:
                 w.data["sung"] = True
 

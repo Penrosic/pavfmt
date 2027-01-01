@@ -24,7 +24,7 @@ RATE = 16000
 TONGUE = ("onnx-community/whisper-base", "27a07b4b52b3a4c5886134bb4320e93e1a4bbc7c")
 OTHER = ("istupakov/qwen3-asr-0.6b-onnx", "03725e0c15add5ec3431d837ddb72394cab1e9b9")
 HINDI = ("OpenVoiceOS-Model-Exports/ai4bharat-indicconformer-hi-onnx", "8960b8611af5b8c375d442d52907360176410c8b")
-STOPS = " ,.;:?!…।॥"
+STOPS = " ,.;:?!…।॥，。？！、"
 KNOWN = set("ar de el en es fr it ja ko nl pl pt vi zh".split())
 KNOWN_TO_OTHER = set("cs da fa fi hi hu id mk ms ro ru sv th tl tr".split())
 SCRIPTS = {name: re.compile(f"[{signs}]") for name, signs in (("ja", "\u3040-\u30ff"), ("ko", "\uac00-\ud7af"), ("el", "\u0370-\u03ff"), ("zh", "\u3400-\u9fff"))}
@@ -56,7 +56,8 @@ class Language:
 def plainly(heard) -> str | None:
     """The language of sure words that can be in no other: a quarter of them the commonest of English, or a script that one language alone is written in.
     Hindi heard as English fails one or the other."""
-    if not heard.logprobs or np.mean(heard.logprobs) <= -0.07:
+    sure = [p for token, p in zip(heard.tokens or [], heard.logprobs or []) if token.strip(STOPS)]  # where a comma goes says nothing about the language
+    if not sure or np.mean(sure) <= -0.07:
         return None
     words = [w.strip(".,!?").lower() for w in heard.text.split()]
     if len(words) >= 5 and sum(w in COMMON for w in words) >= len(words) / 4:

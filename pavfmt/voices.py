@@ -13,6 +13,7 @@ from .hearing import runs
 
 RATE = 16000
 LONE, MAYBE = 1.5, -2  # s of talk that prove a voice of its own, and the odds down to which a shorter one may be another
+LONG = 4  # s of one piece that are enough for its fingerprint
 TURNS = ("onnx-community/Nemotron-3-Diarization-ONNX", "353b6f8ad2cac3580e982d7fbdf0a010786b0406")
 PRINT = ("onnx-community/wespeaker-voxceleb-resnet34-LM", "6a61a1833ff2583aabeba044f5c8221f00b67ceb")
 
@@ -79,7 +80,7 @@ def assign(sound: np.ndarray, words: list) -> tuple[list[tuple[float, float, int
     def heard(first: int, last: int) -> np.ndarray:
         length = max(words[last].end - words[first].start, 0.2)
         begin = min(words[first].start, max(len(sound) / RATE - length, 0))
-        return print_of(sound[int(begin * RATE) : int((begin + min(length, 10)) * RATE)])
+        return print_of(sound[int(begin * RATE) : int((begin + min(length, LONG)) * RATE)])
 
     def compare(stretch: np.ndarray, local: np.ndarray, sure: np.ndarray, trust: float) -> tuple[list[list[int]], np.ndarray, np.ndarray]:
         pieces = one_voice(words, stretch, local, sure)
@@ -91,7 +92,7 @@ def assign(sound: np.ndarray, words: list) -> tuple[list[tuple[float, float, int
 
     same = np.zeros(len(words), int)
     pieces, length, likeness = compare(same, same, np.ones(len(words)), 0)
-    if len(pieces) == 1 or likeness.min() < 2:  # otherwise every sentence is clearly one and the same person
+    if len(pieces) == 1 or others(likeness).min() < 3:  # otherwise every piece is clearly the same person as the rest
         stretch, local, sure, over = local_speakers(sound, words)
         pieces, length, likeness = compare(stretch, local, sure, 1)
         seat = list(zip(stretch.tolist(), local.tolist()))
@@ -119,6 +120,11 @@ def doubtful(names: np.ndarray, odds: np.ndarray, length: np.ndarray) -> dict[in
         if time[who] < LONE and rest and max(rest.values()) > MAYBE:
             found[who] = max(rest, key=rest.get)
     return found
+
+
+def others(likeness: np.ndarray) -> np.ndarray:
+    """How much each piece is like all the others, on average."""
+    return (likeness.sum(0) - likeness.diagonal()) / (len(likeness) - 1)
 
 
 def take_back(words: list) -> None:
