@@ -9,7 +9,9 @@
 | `NAME.xml` | Premiere Pro, DaVinci Resolve: the video cut at every measured cut, with markers for beats, texts, sentences and effects |
 | `NAME.fcpxml` | the same for Final Cut Pro |
 
-Read the .srt once and mend names and misheard words: what stands on screen or on a name plate is right, what was heard is a guess. Keep the times. Mend the file where it is, copy nothing, and give the user its whole path.
+**Names, terms, another spelling, or the user has the script**: first `pavfmt words VIDEO "Kettleby" "harbor -> harbour"` or `pavfmt words VIDEO script.txt`, then export. That puts them right in every file and in the transcript at once, at their times (`pavfmt help words`).
+
+Then read the .srt once for misheard words: what stands on screen or on a name plate is right, what was heard is a guess. Keep the times. Mend the file where it is, copy nothing, and give the user its whole path.
 
 - **Another language**: translate the text of each entry, keep number and times, save as `NAME.de.srt` beside it. One entry stays one entry.
 - **With the sounds, for people who cannot hear**: `pavfmt help describe`.

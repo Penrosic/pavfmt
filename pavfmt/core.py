@@ -48,6 +48,7 @@ class Job:
         self.events: list[Event] = []
         self.absent: list[str] = []
         self.warnings: list[str] = list(self.media.warnings)
+        self.words: list[dict] = []  # what came of the words the user gave: file, lines
         self.made: dict[Callable, Any] = {}
         self.locks: dict[Callable, Lock] = {}
         self.alone = False  # one thing at a time, because memory is short

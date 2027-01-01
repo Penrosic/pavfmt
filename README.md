@@ -54,6 +54,7 @@ pavfmt note reel.mp4 "A barista sets a grinder" "S01 woman in a green apron"   w
 pavfmt find reel.mp4 "blue kettles"  the same words, sounds, people and notes, also misheard or misspelt
 pavfmt videos/                       the packs of all videos in a folder; may be stopped and started again
 pavfmt find videos/ "blue kettles"   the moment in all of them, best first
+pavfmt words talk.mp4 script.txt     names and terms spelled as in your script or list, and what was left out of it
 pavfmt compare reel.mp4 copy.mp4     what to change in a copy, or how two edits differ
 pavfmt check reel.mp4                faults such as hangs, stray frames and holes in the sound
 pavfmt export reel.mp4               subtitles, and the cuts as files for Premiere Pro, DaVinci Resolve and Final Cut Pro

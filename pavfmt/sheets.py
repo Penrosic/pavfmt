@@ -142,9 +142,12 @@ class Track:
         self.hits = [(e["start"], e["end"], e["data"].get("shape", "sound")) for e in events if e["kind"] == "effect"]
         self.cuts = [e["start"] for e in events if e["kind"] == "cut"]
 
+    def said(self, start: float, end: float) -> str:
+        return " ".join(text for at, _, text in self.words if start <= at < end)
+
     def lane(self, draw: ImageDraw.ImageDraw, x: int, y: int, w: int, start: float, end: float) -> None:
         """The words said from one cell to the next."""
-        said = " ".join(text for at, _, text in self.words if start <= at < end)
+        said = self.said(start, end)
         size = 17
         while said and size > 12 and (face := font(size, said)) and face.getlength(said) > w - 8:
             size -= 1
@@ -195,6 +198,28 @@ def cell(page: Image.Image, i: int, size: tuple[int, int], said: bool) -> Image.
     x = i % cols * w + (w - 2 - wide) // 2
     y = i // cols * (h + TILE * (2 if said else 1)) + TILE + (h - high) // 2
     return page.crop((x + 1, y + 1, x + wide - 1, y + high - 1))  # a pixel less, because of rounding
+
+
+def respell(folder: Path, before: dict, after: dict) -> None:
+    """Writes the words under the cells of finished pages again, where they are others now."""
+    old, new = (Track(timeline, np.zeros(0), 1) for timeline in (before, after))
+    w, h, cols, _ = plan(after["source"]["width"] / after["source"]["height"], said=True)
+    tall = h + 2 * TILE
+    for page in after.get("pictures", []):
+        spans = list(pairwise([*page.get("times", ()), page["end"]]))
+        changed = [(i, a, b) for i, (a, b) in enumerate(spans) if old.said(a, b) != new.said(a, b)]
+        if page["kind"] != "sheets" or not changed:
+            continue
+        with Image.open(folder / page["file"]) as file:
+            image = file.convert("RGB")
+        if image.size != (cols * w, ceil(len(spans) / cols) * tall):  # drawn by another version
+            continue
+        draw = ImageDraw.Draw(image)
+        for i, a, b in changed:
+            x, y = i % cols * w, i // cols * tall + TILE + h
+            draw.rectangle((x, y, x + w - 3, y + TILE - 1), DARK)
+            new.lane(draw, x, y, w - 2, a, b)
+        save(image, folder / page["file"])
 
 
 ROW = 18 * TILE

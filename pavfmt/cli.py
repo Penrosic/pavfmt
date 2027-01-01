@@ -30,6 +30,7 @@ GUIDE = Path(__file__).parent / "guide"  # a page for each job, which an AI read
 SAME = {"at": "find", "export": "captions"}  # commands that share the page of another
 HELP = f"""pavfmt VIDEO [--out DIR] [--again]        make the pack and print its brief
             [--part 30:00-32:00]          only this part of a long video, in a pack of its own, with the times of the whole video
+            [--words FILE]                with the user's own words from the start, as `pavfmt words`
             [--sound N]                   from the N-th sound track, where the video has several
 pavfmt at PACK 6.75                       every event at a moment, or in a range such as 6-9
 pavfmt at PACK "some words"               every time they are said or shown
@@ -50,6 +51,8 @@ pavfmt note PACK "what the video is" "S01 what is seen" "S02-S04 ..." "6.1-7.4 .
             a FILE or - instead           the same, one line each
             FOLDER "a.mp4 S01 ..." ...    several videos at once
             nothing instead               what is still to be looked at; P3 for part 3 of a long video
+pavfmt words PACK FILE ...                the user's own words: a script, subtitles or a list of names give the spelling, and it
+                                          says what was not said; or typed: "Kettleby" "lumen fox -> Lumenvox"
 pavfmt compare ORIGINAL COPY              what to change in a copy, causes first, or how two edits differ
             [--show N]                    fault N as a picture: the original above, the copy below
 pavfmt check VIDEO                        faults of a finished video: hangs, stray frames, holes in the sound
@@ -217,7 +220,7 @@ def measure(job: Job, video: Path, folder: Path) -> dict:
             if beside in names and not (saved / f"{name}.json").is_file():
                 early.submit(lambda name=name: job.once(import_module(f".{name}", __package__).ahead))  # what fails here fails again in its stage, which says so
         run_all(job, names, saved, mark, done)
-    from . import captions, finish as shots_made, names as called, text  # not before the pictures are being read: text loads a lot
+    from . import captions, finish as shots_made, names as called, script, text  # not before the pictures are being read: text loads a lot
 
     for what, step in (
         ("Telling moving texts from other things", text.explain),
@@ -228,7 +231,8 @@ def measure(job: Job, video: Path, folder: Path) -> dict:
         ("Leaving out what only the camera or the light did", sift),
         ("Telling a blur from a fade", soften),
         ("Telling who is who", called.run),
-    )[0 if job.media.has_picture else -1 :]:
+        ("Taking the words that were given", script.run),
+    )[0 if job.media.has_picture else -2 :]:
         try:
             step(job)
         except Exception as problem:  # the rest stands without it
@@ -252,6 +256,8 @@ def measure(job: Job, video: Path, folder: Path) -> dict:
         "absent": job.absent,
         "warnings": job.warnings,
     }
+    if job.words:
+        timeline["words"] = job.words
     if not job.media.has_audio:
         timeline["absent"].append("a sound track")
     timeline = json.loads(json.dumps(timeline, default=plain))
@@ -299,8 +305,12 @@ def finish(timeline: dict, job: Job, folder: Path) -> dict:
     return timeline
 
 
-def show(pack: Pack, part: tuple[float, float] | None = None) -> str:
-    """Its brief, or that of one `part` of it."""
+def show(pack: Pack, part: tuple[float, float] | None = None, words: list[str] | None = None) -> str:
+    """Its brief, or that of one `part` of it, after putting right the `words` that were given."""
+    if words:
+        from . import script
+
+        script.words(pack, words)
     source = pack.timeline["source"]
     if part:
         say(f"Measured before. pack: {pack.folder}")
@@ -312,9 +322,9 @@ def show(pack: Pack, part: tuple[float, float] | None = None) -> str:
         return (pack.folder / "brief.md").read_text("utf-8")
 
 
-def make(video: Path, out: Path | None, again: bool, track: int | None = None, part: tuple[float, float] | None = None) -> str:
+def make(video: Path, out: Path | None, again: bool, track: int | None = None, part: tuple[float, float] | None = None, words: list[str] | None = None) -> str:
     if (video / "timeline.json").is_file():
-        return show(Pack(video), part)
+        return show(Pack(video), part, words)
     import shutil
 
     if not video.is_file():
@@ -322,7 +332,7 @@ def make(video: Path, out: Path | None, again: bool, track: int | None = None, p
         raise SystemExit(f"There is no file {video}.{link}")
     whole, folder = folder_for(video, out), folder_for(video, out, part)
     if not again and (kept := Pack.kept(whole, video, track) or Pack.kept(folder, video, track)):
-        return show(kept, part)
+        return show(kept, part, words)
     if again:
         shutil.rmtree(folder / ".work", ignore_errors=True)
     from .core import Job
@@ -332,6 +342,10 @@ def make(video: Path, out: Path | None, again: bool, track: int | None = None, p
     except (ValueError, OSError) as problem:
         raise SystemExit(f"{video.name} cannot be read as a video: {problem}") from None
     folder.mkdir(parents=True, exist_ok=True)
+    if words:
+        from . import script
+
+        script.save(folder, words)
     with signs_of_life():
         text = Pack(folder, measure(job, video, folder)).save()
     shutil.rmtree(folder / ".work", ignore_errors=True)
@@ -386,6 +400,15 @@ def closer(args: list[str]) -> str:
     spans = [w for w in what if "-" in w]
     asked = ([",".join(moments)] if moments else []) + ([" ".join(spans)] if spans else [])
     return "\n".join(look.look(pack, w, box or None, a.every, a.fps, a.diff) for w in asked)
+
+
+def given(args: list[str]) -> str:
+    """The user's own words for a finished pack."""
+    if len(args) < 2:
+        raise SystemExit("Say which: pavfmt words PACK script.txt")
+    from .script import words
+
+    return words(Pack.open(args[1]), args[2:])
 
 
 def refuse_parts(*packs: Pack) -> None:
@@ -462,7 +485,7 @@ def main(args: list[str] | None = None) -> None:
         return print(tool())
     from .find import find
 
-    does = {"find": lambda args: find(args[1:])} | dict.fromkeys(("at", "listen", "look", "note"), closer) | dict.fromkeys(("export", "style"), whole) | dict.fromkeys(("compare", "check", "report"), finished)
+    does = {"find": lambda args: find(args[1:]), "words": given} | dict.fromkeys(("at", "listen", "look", "note"), closer) | dict.fromkeys(("export", "style"), whole) | dict.fromkeys(("compare", "check", "report"), finished)
     if args[0] not in does and args[1:] and (job := GUIDE / f"{args[0]}.md").is_file():  # a job that begins with the brief
         print(job.read_text("utf-8"))
         args = args[1:]
@@ -479,9 +502,10 @@ def analyse(args: list[str]) -> str:
     p.add_argument("--again", action="store_true")
     p.add_argument("--sound", type=int, metavar="N")
     p.add_argument("--part")
+    p.add_argument("--words", action="append")
     a = p.parse_args(args)
     if a.video.is_dir() and not (a.video / "timeline.json").is_file():
         from . import library
 
         return library.make(a.video, a.out, a.again)
-    return make(a.video, a.out, a.again, a.sound, when(a.part) if a.part else None)
+    return make(a.video, a.out, a.again, a.sound, when(a.part) if a.part else None, a.words)

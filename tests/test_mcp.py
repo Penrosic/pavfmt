@@ -312,6 +312,12 @@ def test_a_part_of_a_video_comes_with_its_own_sheets(app, here, pack, video, tmp
     assert "only 0:01-0:02" in said(done) and f"PACK is {part.folder}" in said(done) and any(c["type"] == "image" for c in done["content"])
 
 
+def test_given_words_may_be_typed_or_lie_in_a_file(pack, tmp_path):  # noqa: F811
+    (tmp_path / "script.txt").write_text("Welcome.", "utf-8")
+    given = ["Kettleby", "lumen fox -> Lumenvox", str(tmp_path / "script.txt")]
+    assert mcp.command("words", {"video": str(pack.folder), "words": given}) == ([], [str(pack.folder), *given])
+
+
 def test_every_command_is_a_tool():
     named = set(re.findall(r"^pavfmt ([a-z]+) ", cli.HELP, re.M)) | {"watch", "open", "help"}
     assert named - {"mcp", "describe"} == set(mcp.TOOLS), "give a new command its row in mcp.TOOLS"  # to describe is `help` and `watch`

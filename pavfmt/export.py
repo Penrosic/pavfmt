@@ -283,5 +283,7 @@ def export(given: str) -> str:
         lines.append("Joins and speed changes are in the picture already, so they are markers and not effects. A join that takes time is cut in its middle.")
     if not edit.steady:
         lines.append("The video has no steady frame rate that the programs know. Each cut is on the closest frame, and a program may still show one frame of the shot before.")
+    if any(e["kind"] == "word" for e in events):
+        lines.append('A name or term is misheard? Do not mend each file: pavfmt words PACK "Kettleby" puts it right in the whole pack, then export again.')
     lines.append(f"The files point to {edit.path}. If it moves, link it again in the program.")
     return "\n".join(lines)

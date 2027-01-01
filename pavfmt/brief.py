@@ -50,6 +50,7 @@ SIGNS = {  # how somebody's name is known
     **dict.fromkeys(("plate", "series", "role"), "name plate"),
     **dict.fromkeys(("says", "maybe says"), "introduction"),
     "called": "called so",
+    "given": "named in your file",
 }
 LOOKS = {  # what is told of a shot only once for the whole video
     ("made", "graphics"): "Probably drawn or rendered on a computer",
@@ -1218,7 +1219,7 @@ class Brief:
         if caps := self.sync.get("captions"):
             gap = caps["median_offset"]
             when = "together with" if abs(gap) < 17 else f"{abs(gap)} ms {'before' if gap > 0 else 'after'}"
-            fixed = sum("heard" in e["data"] for e in self.of("word"))
+            fixed = sum("heard" in e["data"] and not e["data"].get("given") for e in self.of("word"))
             wording = f"{many(fixed, 'word')} heard otherwise stand under said as the captions write them." if fixed else "Where the two differ, a caption is more often right than what was heard."
             lines.append(f"Captions appear {when} the spoken word (median of {caps['words']} words; 9 in 10 within {caps['spread']} ms). {wording}")
         voices = []
@@ -1407,6 +1408,7 @@ def _write(timeline: dict, findings: list[dict], detail: int, part: int | None =
     out += ["## Who is who\n" + "\n".join(w)] if (w := b.who_is_who()) else []
     out += ["## Across shots\n" + "\n".join(w)] if (w := b.whole()) else []
     out += ["## Unlike the rest\n" + " · ".join(o)] if (o := b.odd()) else []
+    out += ["## Your words\n" + "\n".join(f"- {line if len(line) < 1200 else line[:1200].rsplit(' · ', 1)[0] + ' · and more'}" for t in given for line in t["lines"])] if (given := timeline.get("words")) and part is None else []
     place = len(out)
     if not b.overview:
         usual = f"Unless told otherwise: {', '.join(b.usual.values())}.\n" if b.usual else ""

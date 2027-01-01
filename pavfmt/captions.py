@@ -147,18 +147,21 @@ def sound(text: str) -> str:
     return re.sub(r"(.)\1+", r"\1", re.sub("[aeiou]+", "a", plain.translate(str.maketrans("cqzyw", "kksjv"))))
 
 
-def reworded(shown: list[Unit], heard: list[Unit]) -> list[Event]:
-    """The shown words at the time of the voice, with the capitals and stops of what was heard."""
+def reworded(shown: list[Unit], heard: list[Unit], case: bool = True, stops: bool = True) -> list[Event]:
+    """The shown words at the time of the voice, with the capitals (`case`) and `stops` of what was heard."""
     share = lambda units: np.cumsum([0, *(len(u.key) for u in units)]) / len(joined(units))
     at = np.interp(share(shown), share(heard), [heard[0].start, *(u.end for u in heard)])
+    for i in range(1, len(shown)):  # a word begins where one was heard to begin, if that is near
+        near = min((h.start for h in heard[1:]), key=lambda ms: abs(ms - at[i]), default=at[i])
+        at[i] = near if abs(near - at[i]) < 150 else at[i]
     even, found = len(shown) == len(heard), []
     for i, u in enumerate(shown):
         a, b = (heard[i].start, heard[i].end) if even else (float(at[i]), float(at[i + 1]))
         old = heard[i] if even else max(heard, key=lambda h: min(b, h.end) - max(a, h.start))
         text = u.text
-        if len(text) > 1 and text.isupper() and not old.text.isupper():
+        if case and text != "I" and text.isupper() and not old.text.isupper():
             text = text.capitalize() if old.text[0].isupper() else text.lower()
-        if not STOPS.search(text)[0] and (even or u is shown[-1]):
+        if stops and not STOPS.search(text)[0] and (even or u is shown[-1]):
             text += STOPS.search((old if even else heard[-1]).text)[0]
         found.append(word(old, text, a, b, 0 if even else 80, heard=old.text if even else " ".join(h.text for h in heard)))
     return found
@@ -173,11 +176,11 @@ def rebuilt(events: list[Event], heard: list[Unit], right: dict[int, list[Event]
     """The events with the right words in place of the misheard ones, and the sentences made from them."""
     touched = {id(u.of) for u in heard if id(u) in right}
     new = [w for u in heard if id(u.of) in touched for w in right.get(id(u), [word(u, u.text, u.start, u.end)])]
-    events = [e for e in events if id(e) not in touched] + new
+    events, fresh = [e for e in events if id(e) not in touched] + new, set(map(id, new))
     words = ordered(events, "word")
     starts = [w.start for w in words]
     for line in (e for e in events if e.kind == "speech"):
-        mine = [w for w in words[bisect_left(starts, line.start - 1) : bisect_left(starts, line.end)] if w.data["speaker"] == line.data["speaker"]]
-        if any("heard" in w.data for w in mine):
+        mine = [w for w in words[bisect_left(starts, line.start - 1) : bisect_left(starts, line.end)] if w.data.get("speaker") == line.data.get("speaker")]
+        if any(id(w) in fresh for w in mine):
             line.data["text"] = ("" if line.data["language"] in ("zh", "ja") else " ").join(w.data["text"] for w in mine)
     return events

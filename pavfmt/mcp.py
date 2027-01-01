@@ -112,6 +112,10 @@ def namesakes(path: Path, folder: Path) -> list[str]:
     return [name for name in names if len(path.stem) > 2 and path.stem.lower() in name.lower()] or get_close_matches(path.name, names, 3, 0.7)
 
 
+def wording(given: list[str]) -> list[str]:
+    return [locate(one) if re.search(r"\.(txt|srt|vtt|md)$", one, re.I) else one for one in given]
+
+
 def folder(given: list[str]) -> list[str]:
     return [str(Path.home() / Path(one).expanduser()) for one in given]  # the app stands in a folder that no user knows
 
@@ -203,6 +207,11 @@ TOOLS = {
         },
         optional=("words",),
         reads=True,
+    ),
+    "words": Tool(
+        "Put the words right",
+        "The user's own words for what is said: names as they are spelled, a script, or subtitles of a meeting. Puts the transcript right at the measured times, and says what of a script was left out or said otherwise, and which voice is who.",
+        {"video": VIDEO, "words": several('Names and terms such as "Kettleby", what was heard for them such as "lumen fox -> Lumenvox", or a text file (.txt, .srt, .vtt) as the user named it.', wording)},
     ),
     "compare": Tool(
         "Compare two videos",

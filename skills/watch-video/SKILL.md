@@ -18,6 +18,7 @@ Run the line as it stands. It first prints how to do that job well.
 | a moment: where something is said, shown or heard, which of many videos has it | `pavfmt help find; pavfmt find VIDEO_OR_FOLDER "words" "other words"` |
 | what is in a folder full of videos | `pavfmt help find; pavfmt FOLDER` |
 | only some minutes of a long video | `pavfmt help part; pavfmt VIDEO --part 30:00-32:00` |
+| names or spelling wrong in the transcript; the user has a script or subtitles: what was left out, who says what | `pavfmt help words; pavfmt words VIDEO "Kettleby" script.txt` |
 | faults, black frames, "can I post it?" | `pavfmt help check; pavfmt check VIDEO` |
 | **Understand**: why it works, a breakdown | `pavfmt breakdown VIDEO` |
 | a shot list, a log, is it fit for children | `pavfmt log VIDEO` |
