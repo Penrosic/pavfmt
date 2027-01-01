@@ -36,21 +36,24 @@ def test_every_command_in_the_skill_exists():
 
     pages = {page.stem for page in GUIDE.glob("*.md")}
     commands, options = set(re.findall(r"^pavfmt ([a-z]+)", HELP, re.M)), set(re.findall(r"--[a-z]+", HELP))
-    table = re.findall(r"^\|.+\| (\w+) \|$", (ROOT / "skills/watch-video/SKILL.md").read_text("utf-8"), re.M)
-    assert set(table[1:]) | {"note"} == pages
+    skill = (ROOT / "skills/watch-video/SKILL.md").read_text("utf-8")
+    assert pages == set(re.findall(rf"pavfmt (?:help )?({'|'.join(pages)})\b", skill))  # each has a row
     for page in [*(ROOT / "skills").rglob("*.md"), *GUIDE.glob("*.md")]:
         for command in re.findall(r"^    (pavfmt .+)|`(pavfmt [^`]+)`", page.read_text("utf-8"), re.M):
             words = "".join(command).split("   ")[0]
-            assert re.match(rf"pavfmt ([A-Z]|\S*[./]|({'|'.join(commands)})\b)", words), f"{page.name}: {words}"
+            assert re.match(rf"pavfmt ([A-Z]|\S*[./]|({'|'.join(commands | pages)})\b)", words), f"{page.name}: {words}"
             assert set(re.findall(r"--[a-z]+", words)) <= options, f"{page.name}: {words}"
             assert set(re.findall(r"pavfmt help (\w+)", words)) <= pages, f"{page.name}: {words}"
 
 
-def test_help_prints_the_page_of_a_job(capsys):
-    from pavfmt.cli import main
+def test_help_prints_the_page_of_a_job(capsys, monkeypatch):
+    from pavfmt import cli
 
+    monkeypatch.setattr(cli, "make", lambda video, *rest: f"the brief of {video}")
+    cli.main(["breakdown", "reel.mp4"])  # a job that has no command of its own begins with the brief
+    assert re.search("# Breaking(.|\n)*the brief of reel.mp4", capsys.readouterr().out)
     for asked, told in ((["help", "check"], "ready to publish"), (["export", "--help"], ".fcpxml"), (["help"], "pavfmt compare"), (["help", "nothing"], "pavfmt compare")):
-        main(asked)
+        cli.main(asked)
         assert told in capsys.readouterr().out
 
 

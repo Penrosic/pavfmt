@@ -1,7 +1,7 @@
 ---
 name: watch-video
 description: Watch and listen to a video with pavfmt, which measures every shot, cut, move, word shown or said, beat and sound. Use whenever a task is about a video file, reel, ad, screen recording, talk, lecture, film clip or gif: to describe, summarise, transcribe, translate, break down, check before posting, compare, search, log or rebuild it, to answer what is said, shown or heard and when, to get subtitles, chapters, an audio description or its cuts for Premiere, DaVinci or Final Cut, and to find pauses, ums and places to cut before you shorten or tidy it.
-compatibility: Needs uv. The first run downloads the models.
+compatibility: Needs uv.
 ---
 
 # Watch a video
@@ -10,23 +10,24 @@ You cannot take in a video. `pavfmt` measures it and gives you text and pictures
 
 ## Which command
 
-Print the page of your row in the same step: `pavfmt help check; pavfmt check VIDEO`.
+Run the line as it stands. It first prints how to do that job well.
 
-| The user wants | Run | Page |
-|---|---|---|
-| any question, what happens, what is said | `pavfmt VIDEO`, then section 1 | |
-| when something comes in a long video, chapters | `pavfmt at VIDEO "words"`, or `pavfmt VIDEO` | find |
-| faults, black frames, "can I post it?" | `pavfmt check VIDEO` | check |
-| **Understand**: why it works, a breakdown | `pavfmt VIDEO` | breakdown |
-| a shot list, a log, is it fit for children | `pavfmt VIDEO` | log |
-| what videos share, does one more fit in | `pavfmt style A B C --check D` | style |
-| to ask about it in a chat on the web or a phone | `pavfmt VIDEO` | chat |
-| **Compare**: two versions, a copy with its original | `pavfmt compare FIRST SECOND` | compare |
-| **Make**: subtitles, the cuts for an editing program | `pavfmt export VIDEO` | captions |
-| pictures for a guide, a ticket, slides | `pavfmt look VIDEO 8.2 "words" --save FOLDER` | pictures |
-| audio description, captions that name the sounds | `pavfmt VIDEO` | describe |
-| ums and pauses out, a shorter version | `pavfmt VIDEO` | tidy |
-| it rebuilt, its easing as CSS, a spec | `pavfmt VIDEO` | rebuild |
+| The user wants | Run |
+|---|---|
+| any question, what happens, what is said | `pavfmt VIDEO`, then section 1 |
+| when something comes in a long video | `pavfmt help find; pavfmt at VIDEO "words"` |
+| faults, black frames, "can I post it?" | `pavfmt help check; pavfmt check VIDEO` |
+| **Understand**: why it works, a breakdown | `pavfmt breakdown VIDEO` |
+| a shot list, a log, is it fit for children | `pavfmt log VIDEO` |
+| to ask about it in a chat on the web or a phone | `pavfmt chat VIDEO` |
+| chapters, questions about a long talk | `pavfmt find VIDEO` |
+| what videos share, does one more fit in | `pavfmt help style; pavfmt style A B C --check D` |
+| how two versions differ, is a copy right | `pavfmt help compare; pavfmt compare FIRST SECOND` |
+| **Make**: subtitles, the cuts for an editing program | `pavfmt help captions; pavfmt export VIDEO` |
+| pictures for a guide, a ticket, slides | `pavfmt help pictures; pavfmt look VIDEO 8.2 "words" --save FOLDER` |
+| audio description, captions that name the sounds | `pavfmt describe VIDEO` |
+| ums and pauses out, a shorter version | `pavfmt tidy VIDEO` |
+| it rebuilt, its easing as CSS, a spec | `pavfmt rebuild VIDEO` |
 
 Every command first measures a new video, which takes one to two times its length, and keeps all in the folder `VIDEO.pavfmt`, called PACK. Give it ten minutes for up to five of video. Longer: run it in the background and answer once it has ended. Cut off, it goes on where it was. For a link, ask for the file, or fetch it if the user may have it.
 

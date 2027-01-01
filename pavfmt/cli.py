@@ -49,6 +49,7 @@ pavfmt style PACK PACK ...                what several videos have in common: ha
 
 pavfmt help NAME                          how to do a whole job well, for an AI: NAME is one of
             {", ".join(sorted(page.stem for page in GUIDE.glob("*.md")))}
+pavfmt describe VIDEO                     that page and then the brief; breakdown, log and rebuild the same way
 
 PACK is the .pavfmt folder or the video: a new video is measured first. Times are seconds."""
 
@@ -405,6 +406,9 @@ def main(args: list[str] | None = None) -> None:
     if args[0] == "--version":
         return print(tool())
     does = dict.fromkeys(("at", "listen", "look", "note"), closer) | dict.fromkeys(("export", "style"), whole) | dict.fromkeys(("compare", "check"), finished)
+    if args[0] not in does and args[1:] and (job := GUIDE / f"{args[0]}.md").is_file():  # a job that begins with the brief
+        print(job.read_text("utf-8"))
+        args = args[1:]
     try:
         print(does.get(args[0], analyse)(args))
     except (PermissionError, FileExistsError, NotADirectoryError) as problem:  # the last two: a file stands where the folder should go
