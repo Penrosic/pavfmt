@@ -371,21 +371,23 @@ class Media:
         turned, across, down = _turn(frame)
         space = Colorspace.ITU709 if frame.colorspace == 2 and frame.height >= 720 else None
         hdr = frame.color_trc in HDR
+        video = {"dst_colorspace": Colorspace.ITU709} if fmt == "yuv420p" else {}  # the colours every player expects
+        # planes of different sizes can be neither turned nor framed: that is done in RGB
+        first = "rgb24" if hdr or video and (turned or across < 0 or down < 0 or inner != (w, h)) else fmt
         size = inner[::-1] if turned else inner
         if fmt == "gray" and not hdr and frame.format.name in PLANAR:
             image = _luma(frame, size)
         else:
             threads = 0 if width else 2  # all there are only pay where it shrinks: in full size they take up to four times the CPU
-            image = frame.reformat(*size, "rgb24" if hdr else fmt, src_colorspace=space, interpolation=Interpolation.AREA, threads=threads).to_ndarray()
+            image = frame.reformat(*size, first, src_colorspace=space, interpolation=Interpolation.AREA, threads=threads, **(video if first == fmt else {})).to_ndarray()
         if hdr:
             image = _to_sdr(image, frame.color_trc)
-            if fmt != "rgb24":
-                image = av.VideoFrame.from_ndarray(image, "rgb24").reformat(format=fmt).to_ndarray()
         image = (image.swapaxes(0, 1) if turned else image)[::down, ::across]
         if inner != (w, h):  # another shape: bars beside it, as in a player
             x, y = (w - inner[0]) // 2, (h - inner[1]) // 2
             image = np.pad(image, ((y, h - inner[1] - y), (x, w - inner[0] - x), *[(0, 0)] * (image.ndim - 2)))
-        return np.ascontiguousarray(image)
+        image = np.ascontiguousarray(image)
+        return image if fmt == first else av.VideoFrame.from_ndarray(image, "rgb24").reformat(format=fmt, **video).to_ndarray()
 
     def audio(self, rate: int, channels: int, start: float = 0, end: float | None = None) -> np.ndarray:
         """Sound in [start, end) ms as float32 (n, channels). Sample 0 is heard at `start` on the picture's clock.

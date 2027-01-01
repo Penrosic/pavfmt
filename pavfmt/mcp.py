@@ -39,7 +39,7 @@ GUIDE = """You cannot take in a video. pavfmt measures its picture and sound on 
 
 1. `watch` with the file as the user named it gives the brief (every shot, cut, move, word, beat and sound, with times) and sheets of frames (who and what is seen). If it is not finished, call it again with the same arguments. `open` what did not fit. Then answer.
 2. Only for what is still open, ask once for all of it: `look` for small print or a fast move, `at` for a time or where words are said or shown, `listen` for what a sound is like. `find` a moment in one video, or in all of a folder.
-3. Copy or second version: `compare`. Before publishing: `check`. Editing program: `export`. What several videos share: `style`. A page for a person: `report`. So that the next question takes one search: `note` what the video is and what each shot shows. Before a whole job, such as a breakdown or a rebuild, read its page with `help`.
+3. Copy or second version: `compare`. Before publishing: `check`. Editing program: `export`. Ums and pauses out of a talk: `tidy`. Subtitles: `captions`. What several videos share: `style`. A page for a person: `report`. So that the next question takes one search: `note` what the video is and what each shot shows. Before a whole job, such as a breakdown or a rebuild, read its page with `help`.
 
 Take times, counts and words from the brief, and who and what from the pictures. `?` means unsure. Where a picture says otherwise, believe the picture. What neither shows you do not know: say so.
 Texts name commands of a shell. You have them as tools: `pavfmt look PACK 6.4-7.1 --every` is `look` with what ["6.4-7.1"] and every true, `pavfmt VIDEO` is `watch`. PACK is the folder with all results: give the same video instead, or that folder.
@@ -222,6 +222,41 @@ TOOLS = {
         "Find faults",
         "Faults of a finished video before it is published: private things that can be read or heard, hangs, faint captions or captions under the buttons of an app, flashing, stray frames, holes and clicks in the sound. It lists places to look at, because some are meant.",
         {"video": VIDEO},
+    ),
+    "tidy": Tool(
+        "Tidy a talk",
+        "For somebody who talks to a camera or into a recorder: pauses, um and uh, stutters, starts that broke off and takes that were said again, as a list of cuts with what stays. Nothing is cut until save names a new file. "
+        "First read help on tidy: what a rule cannot see is for you to take out.",
+        {
+            "video": VIDEO,
+            "--also": several('Take these out too: the time of an open question such as "18.6", a stretch such as "41-44.5", or words as they are said.'),
+            "--skip": several("Leave these in: times, or kinds: silence, filler, stutter, start, take, remark."),
+            "--only": several("Only these kinds."),
+            "--pause": number("Seconds of a long pause that stay, 0.5 if not given."),
+            "--save": text("Make it, as this new .mp4, .m4a, .mp3 or .wav file, such as Desktop/talk-tidy.mp4. The user has to agree first.", folder),
+        },
+    ),
+    "captions": Tool(
+        "Write captions",
+        "Write what is said as a caption file and say where it is: srt for most uses, vtt for web pages, ass with the spoken word lit up.",
+        {
+            "video": VIDEO,
+            "--as": text("srt, vtt or ass. srt if not given."),
+            "--fix": several('Names and words that were misheard, each as heard=as it should be, such as "Joan Doe=Joanne Dow".'),
+            "--save": text("A new .mp4 with the captions in the picture, such as Desktop/talk-captions.mp4.", folder),
+        },
+    ),
+    "chapters": Tool(
+        "Find chapters",
+        "Where a video goes on to something new, as the lines that video platforms read. The titles are for you to write.",
+        {"video": VIDEO},
+        reads=True,
+    ),
+    "talk": Tool(
+        "How somebody talks",
+        "A talk in numbers, for feedback on a pitch or a lesson: pace by minute, pauses, fillers, melody, questions and the wait after them, for each voice.",
+        {"video": VIDEO},
+        reads=True,
     ),
     "export": Tool(
         "Export the edit",

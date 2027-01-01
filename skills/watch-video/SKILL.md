@@ -1,6 +1,6 @@
 ---
 name: watch-video
-description: Watch and listen to a video with pavfmt, which measures every shot, cut, move, word shown or said, beat and sound. Use whenever a task is about a video file, reel, ad, screen recording, talk, lecture, film clip, gif or mp3: to describe, summarise, transcribe, translate, break down, check before posting, compare, search, log or rebuild it, to answer what is said, shown or heard and when, to get subtitles, chapters, an audio description or its cuts for Premiere, to make it vertical or square, and to find pauses, ums and places to cut before you shorten or tidy it.
+description: Watch and listen to a video with pavfmt, which measures every shot, cut, move, word shown or said, beat and sound. Use whenever a task is about a video file, reel, ad, screen recording, talk, lecture, film clip, gif or mp3: to describe, summarise, transcribe, translate, break down, check before posting, compare, search, log or rebuild it, to answer what is said, shown or heard and when, to get subtitles, chapters, an audio description or its cuts for Premiere, to take pauses, ums and false starts out or shorten it, to make it vertical or square, to find what must be blurred, and to judge how somebody talks.
 compatibility: Needs uv.
 ---
 
@@ -19,20 +19,23 @@ Run the line as it stands. It first prints how to do that job well.
 | what is in a folder full of videos | `pavfmt help find; pavfmt FOLDER` |
 | only some minutes of a long video | `pavfmt help part; pavfmt VIDEO --part 30:00-32:00` |
 | names or spelling wrong in the transcript; the user has a script or subtitles: what was left out, who says what | `pavfmt help words; pavfmt words VIDEO "Kettleby" script.txt` |
-| faults, black frames, "can I post it?" | `pavfmt help check; pavfmt check VIDEO` |
+| faults, "can I post it?", what to blur, does it stutter, is it ready for TikTok, is it accessible | `pavfmt help check; pavfmt check VIDEO` |
 | **Understand**: why it works, a breakdown | `pavfmt breakdown VIDEO` |
 | a shot list, a log, is it fit for children | `pavfmt log VIDEO` |
 | to see or check it with their own eyes, a link to a moment, a page to keep or send | `pavfmt help report; pavfmt report VIDEO` |
 | to ask about it in a chat on the web or a phone | `pavfmt chat VIDEO` |
 | to ask about videos in an app without a shell (Claude Desktop, the ChatGPT app, LM Studio) | `pavfmt help mcp; pavfmt mcp setup` |
-| chapters, questions about a long talk | `pavfmt help find; pavfmt VIDEO` |
+| questions about a long talk | `pavfmt help find; pavfmt VIDEO` |
+| how somebody talks: pace, pauses, ums, "how was my pitch?" | `pavfmt help talk; pavfmt talk VIDEO` |
 | what videos share, does one more fit in | `pavfmt help style; pavfmt style A B C --check D` |
 | how two versions differ, is a copy right | `pavfmt help compare; pavfmt compare FIRST SECOND` |
-| **Make**: subtitles, the cuts for an editing program | `pavfmt help captions; pavfmt export VIDEO` |
+| **Make**: subtitles, captions | `pavfmt help captions; pavfmt captions VIDEO` |
+| the cuts for an editing program | `pavfmt help captions; pavfmt export VIDEO` |
+| chapters | `pavfmt help chapters; pavfmt chapters VIDEO` |
 | pictures for a guide, a ticket, slides | `pavfmt help pictures; pavfmt look VIDEO 8.2 "words" --save FOLDER` |
 | audio description, captions that name the sounds | `pavfmt describe VIDEO` |
 | it vertical, square or wide, "will it work on TikTok?" | `pavfmt help reframe; pavfmt reframe VIDEO --to 9:16` |
-| ums and pauses out, a shorter version | `pavfmt tidy VIDEO` |
+| ums, pauses and mistakes out, a shorter version | `pavfmt help tidy; pavfmt tidy VIDEO` |
 | it rebuilt, its easing as CSS, a spec | `pavfmt rebuild VIDEO` |
 
 Every command first measures a new video, which takes one to two times its length, and keeps all in the folder `VIDEO.pavfmt`, called PACK. Give it ten minutes for up to five of video. Longer: run it in the background and answer once it has ended. Cut off, it goes on where it was. For a link, ask for the file, or fetch it if the user may have it.

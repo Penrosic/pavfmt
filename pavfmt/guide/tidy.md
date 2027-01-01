@@ -1,17 +1,20 @@
 # Tidying a talk, or making a video shorter
 
-pavfmt finds the places. It cuts nothing: say so, and hand over a list and a command.
+`pavfmt tidy VIDEO` takes pauses, "um"s, stutters, starts that broke off and takes that were said again out of a talk. A podcast or voice note works too.
 
-In the brief: fillers ("uh", "um", "like") and words said twice stand in `said` with their time, pauses as "pause 0.81 s" after the sentence, silence under Across shots. `pavfmt at VIDEO 9-13` has the end of every word, which a cut needs.
+    pavfmt tidy VIDEO                          what could go, and how long it is then. Nothing is cut
+    pavfmt tidy VIDEO --also 18.6 41-44.5 "so what I" --skip 7.2     the same list with your changes
+    pavfmt tidy VIDEO ... --save NEW.mp4       makes it: .mp4, or .m4a, .mp3, .wav for the sound alone
+    --only filler     one kind alone: silence filler stutter start take remark. --skip filler: all but that kind
+    --pause 0.3       tighter: seconds of a long pause that stay, 0.5 without this
 
-- Cut between words: 0.05 s after the end of the last one, 0.05 s before the next. Never inside a word.
-- Leave a pause of 0.2 to 0.3 s, longer before something important.
-- Keep a "yeah" or "you know" that answers or means something.
-- A cut in a shot is seen as a jump. Say where, and hide it with another picture or a small zoom.
-- **Shorter**: keep the hook, one proof and the ending. Cut whole shots at their cuts, and whole sentences. If there is music, cut on a first beat of a bar: the brief lists them under Patterns. Add up what is left before you promise a length.
+1. Run it. The talk comes from top to bottom with the times of the original. A line that begins with a time stays. `-` goes. `?` is a question. `[12.88-14.44]` is silence that goes.
+2. Read the lines that stay, as an editor would. The command sees only words that come again. You see the rest: a start that is said again in other words, "no, wait", a wrong number put right, half a word. Take each out with `--also "its words"`, or with `--also FROM-TO` when they come more than once: from the start of its first word to the start of what stays.
+   Answer every `?`: `--also 18.6` takes it out, otherwise it stays. Repeating for effect is no slip, nor is a "yeah" that answers. `--skip 7.2` puts back what should not go.
+3. Run it again with all your `--also` and `--skip` in one command, since it remembers nothing. Read once more: what stays must be a whole, fluent talk.
+4. Tell the user what goes, how much shorter it gets and where you were unsure. `NAME.m4a` lets them hear it first. Save when they have agreed, or have told you to go ahead.
+5. `--save` never touches the original. It takes about as long as the video plays, and then prints what is said in it: you need not measure it again. Editing programs take the files that the output names, and every cut can still be moved there.
 
-Give a table: from, to, what it is, and the seconds saved in all. Then the command, if the user has ffmpeg, with the parts that stay:
+Silence stays by itself while the picture changes or music plays on. What is listed as louder, quieter or distorted is not mended: tell the user. It does not see the picture: a hand before the lens is for you to find on the sheets. In one long shot the picture jumps a little at each cut: say so, and that a second angle or every second piece a little larger hides it.
 
-    ffmpeg -i VIDEO -vf "select='between(t,0,9.10)+between(t,9.45,11.70)',setpts=N/FRAME_RATE/TB" -af "aselect='between(t,0,9.10)+between(t,9.45,11.70)',asetpts=N/SR/TB" OUT.mp4
-
-Run it only if the user asked for the cut and you may. Then check it: `pavfmt compare VIDEO OUT.mp4`.
+**Shorter still**: keep the hook, one proof and the ending. Take whole sentences out with `--also FROM-TO`. Where music plays, cut whole shots at their cuts, on a first beat of a bar: the brief lists them under Patterns. Add up what is left before you promise a length.

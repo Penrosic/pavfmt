@@ -1,18 +1,19 @@
 # Subtitles, captions and files for editing programs
 
-`pavfmt export VIDEO` writes them in one step. Do not type them from the brief.
+    pavfmt captions VIDEO              subtitles as .srt
+    pavfmt captions VIDEO --as vtt     for web pages
+    pavfmt captions VIDEO --save NEW.mp4      a new video with them in the picture, the word that is being said in yellow. --as ass: the file alone
+    --fix "Joan Doe=Joanne Dow"        what was heard = what it should be, for all of these
+    pavfmt export VIDEO                the cuts for an editing program, with subtitles and one word at a time
 
-| File in `PACK/export` | For |
-|---|---|
-| `NAME.srt` | subtitles, a sentence or less at a time |
-| `NAME.words.srt` | one word at a time, for captions that pop |
-| `NAME.xml` | Premiere Pro, DaVinci Resolve: the video cut at every measured cut, with markers for beats, texts, sentences and effects |
-| `NAME.fcpxml` | the same for Final Cut Pro |
+Never type them from the brief. They have at most two lines of 42 signs, 24 in an upright video, and end with a thought.
 
-**Names, terms, another spelling, or the user has the script**: first `pavfmt words VIDEO "Kettleby" "harbor -> harbour"` or `pavfmt words VIDEO script.txt`, then export. That puts them right in every file and in the transcript at once, at their times (`pavfmt help words`).
+**Names, terms, another spelling, or the user has the script**: first `pavfmt words VIDEO "Kettleby" "harbor -> harbour"` or `pavfmt words VIDEO script.txt`, then make the captions. That puts them right in every file and in the transcript at once, at their times (`pavfmt help words`).
 
-Then read the .srt once for misheard words: what stands on screen or on a name plate is right, what was heard is a guess. Keep the times. Mend the file where it is, copy nothing, and give the user its whole path.
+Read the .srt once before you burn or hand over anything, and mend names and misheard words with `--fix` or `pavfmt words`, first those the command names: what stands on screen or on a name plate is right, what was heard is a guess. Keep the times, copy nothing, and give the user the whole path. Burning takes about as long as the video plays.
 
 - **Another language**: translate the text of each entry, keep number and times, save as `NAME.de.srt` beside it. One entry stays one entry.
 - **With the sounds, for people who cannot hear**: `pavfmt help describe`.
-- **Editing programs**: tell the user to import the file there, that it points to the video where it is now, and that you did not open it in the program.
+- **For a talk you have tidied**: take the captions that `pavfmt tidy` wrote, with the times of the new video.
+
+`export` writes in `PACK/export`: `NAME.xml` for Premiere Pro and DaVinci Resolve, `NAME.fcpxml` for Final Cut Pro, the video cut at every measured cut, with markers for beats, texts, sentences and effects, and `NAME.srt` and `NAME.words.srt`. Tell the user to import the file there, that it points to the video where it is now, and that you did not open it in the program.

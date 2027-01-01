@@ -1,0 +1,94 @@
+"""Writing a new video or recording from an old one: the frames and the sound that stay, with captions drawn in if asked."""
+
+from __future__ import annotations
+
+from collections.abc import Iterable, Iterator
+from contextlib import contextmanager
+from fractions import Fraction
+from pathlib import Path
+
+import av
+import numpy as np
+from av.filter import Graph
+
+from .media import HDR, Media, early
+
+FILMS, SOUNDS = (".mp4", ".mov", ".mkv"), {".m4a": "aac", ".mp3": "libmp3lame", ".wav": "pcm_s16le"}  # what can be written, and how
+HERTZ = 48000
+
+
+@contextmanager
+def new(path: Path, known: Iterable[str]) -> Iterator[Path]:
+    """A place to write to that gets its right name when all is done: whoever stops it finds no half video."""
+    if path.exists():
+        raise SystemExit(f"{path} is there already. Give a name that is free: nothing is overwritten.")
+    if path.suffix.lower() not in known or not path.parent.is_dir():
+        raise SystemExit(f"Cannot save as {path}. Give a name that ends in {' or '.join(known)}, in a folder that is there.")
+    part = path.with_name(f"{path.stem}.part{path.suffix}")
+    yield part
+    part.replace(path)
+
+
+def film(media: Media, rate: Fraction, parts: Iterable[tuple[int, int]], sound: Iterator[np.ndarray], path: Path, captions: Path | None = None) -> None:
+    """The stretches of `media` given as frames at a steady `rate`, each with its piece of `sound`."""
+    wanted = [np.clip(np.searchsorted(media.times, (np.arange(a, b) + 0.5) * 1000 / float(rate)) - 1, 0, None) for a, b in parts]
+    frames = early(media.frames(pick={int(i) for part in wanted for i in part}, width=media.width, fmt="yuv420p"))  # with a width both sides become even
+    shown, coming, at = None, next(frames, None), 0
+    high, wide = coming.image.shape
+    high = high * 2 // 3
+    graph = drawing(captions, wide, high, rate) if captions else None
+    with av.open(str(path), "w", options={"movflags": "+faststart"}) as box:
+        picture = box.add_stream("libx264", rate, options={"crf": "18", "preset": "veryfast"}, pix_fmt="yuv420p", width=wide, height=high)
+        code = picture.codec_context
+        code.colorspace = code.color_primaries = code.color_trc = code.color_range = 1  # BT.709, 16 to 235
+        track = Track(box) if media.has_audio else None
+        for part, piece in zip(wanted, sound):
+            if track:
+                track.add(piece)
+            for index in part:
+                while coming and coming.index <= index:
+                    shown, coming = coming, next(frames, None)
+                frame = av.VideoFrame.from_ndarray((shown or coming).image, "yuv420p")
+                frame.pts, frame.time_base = at, 1 / rate
+                at += 1
+                if graph:
+                    graph.push(frame)
+                    frame = graph.pull()
+                box.mux(picture.encode(frame))
+        box.mux(picture.encode(None))
+        if track:
+            track.end()
+
+
+def drawing(captions: Path, wide: int, high: int, rate: Fraction) -> Graph:
+    graph = Graph()
+    steps = [graph.add_buffer(width=wide, height=high, format="yuv420p", time_base=1 / rate), graph.add("ass", filename=str(captions)), graph.add("buffersink")]
+    for one, other in zip(steps, steps[1:]):
+        one.link_to(other)
+    graph.configure()
+    return graph
+
+
+def hdr(media: Media) -> str:
+    """What to tell of a film made from this one."""
+    with av.open(str(media.path)) as box:
+        bright = box.streams[media.picture].codec_context.color_trc in HDR
+    return "\nThe original is HDR, the new one is not. To keep it, work in an editing program." if bright else ""
+
+
+class Track:
+    """A sound track that is being written."""
+
+    def __init__(self, box, codec: str = "aac"):
+        self.box, self.at = box, 0
+        self.stream = box.add_stream(codec, HERTZ, layout="stereo", **({} if codec == "pcm_s16le" else {"bit_rate": 192_000}))
+
+    def add(self, piece: np.ndarray) -> None:
+        if len(piece):
+            frame = av.AudioFrame.from_ndarray(np.ascontiguousarray(piece.T), "fltp", "stereo")
+            frame.rate, frame.pts = HERTZ, self.at
+            self.at += len(piece)
+            self.box.mux(self.stream.encode(frame))
+
+    def end(self) -> None:
+        self.box.mux(self.stream.encode(None))

@@ -1,0 +1,171 @@
+import csv
+import xml.etree.ElementTree as ET
+from fractions import Fraction
+
+import av
+import numpy as np
+import pytest
+from test_export import pack_of
+from test_pack import event
+
+from pavfmt.cli import main
+from pavfmt import film as films
+from pavfmt.media import Media
+from pavfmt.tidy import Tidy, clipped, listing
+
+FPS = 25
+TALK = [  # when each word is heard, in s
+    ("Today", 2.0, 2.3), ("I", 2.4, 2.5), ("want", 2.6, 2.8), ("to.", 2.9, 3.1),
+    ("Today", 4.0, 4.3), ("I", 4.4, 4.5), ("want", 4.6, 4.8), ("to", 4.9, 5.0), ("bake.", 5.1, 5.5),
+    ("It", 7.5, 7.7), ("is,", 7.8, 8.1), ("um,", 8.6, 8.9), ("easy.", 9.4, 9.8),
+]  # fmt: skip
+
+
+@pytest.fixture(scope="module")
+def talk(tmp_path_factory):
+    """12 s of a picture that counts its frames in eights by the grey of its two halves, and a tone wherever somebody says a word, each at its own pitch."""
+    path = tmp_path_factory.mktemp("talk") / "talk.mp4"
+    time = np.arange(12 * 48000) / 48000
+    sound = 0.001 * np.random.default_rng(0).standard_normal(len(time))
+    for n, (_, a, b) in enumerate(TALK):
+        here = (time >= a) & (time < b)
+        sound[here] += 0.3 * np.sin(2 * np.pi * (200 + 40 * n) * time[here])
+    with av.open(str(path), "w") as box:
+        v = box.add_stream("libx264", FPS, width=64, height=64, pix_fmt="yuv420p", options={"crf": "10"})
+        a = box.add_stream("aac", 48000, layout="mono")
+        for i in range(12 * FPS):
+            image = np.full((64, 64, 3), 20 + 30 * (i % 8), np.uint8)
+            image[32:] = 20 + 30 * (i // 8 % 8)
+            box.mux(v.encode(av.VideoFrame.from_ndarray(image, "rgb24")))
+        block = av.AudioFrame.from_ndarray(sound[None].astype(np.float32), "fltp", "mono")
+        block.rate, block.pts = 48000, 0
+        box.mux([*a.encode(block), *v.encode(None), *a.encode(None)])
+    return path
+
+
+def made(path, *more, folder="talk.mp4.pavfmt"):
+    words = [event("word", a * 1000, b * 1000, "voice", f"word{a}", text=w, speaker="V1", **({"filler": True} if w == "um," else {})) for w, a, b in TALK]
+    lines = [event("speech", a, b, "voice", text=t, speaker="V1") for t, a, b in (("Today I want to.", 2000, 3100), ("Today I want to bake.", 4000, 5500), ("It is, um, easy.", 7500, 9800))]
+    return pack_of(Media(path), [event("shot", 0, 12000, id="S01", n=1), *lines, *words, *more], folder)
+
+
+def times(plan, sure=True):
+    return [(round(c.start / 1000, 2), round(c.end / 1000, 2), c.kinds) for c in plan.cuts if c.sure == sure]
+
+
+def test_cuts_lie_on_frames_in_the_quiet_and_leave_a_natural_pause(talk):
+    plan = Tidy(made(talk))
+    assert times(plan) == [(0, 3.68, ("start",)), (5.76, 7.24, ("silence",)), (8.24, 9.24, ("filler",)), (10.4, 12, ("silence",))]
+    assert all((c.start * FPS / 1000).is_integer() for c in plan.cuts)
+    for c in plan.cuts:
+        assert all(c.end <= a * 1000 or c.start >= b * 1000 for w, a, b in TALK[4:] if w != "um,")
+
+
+def test_a_shorter_pause_and_one_kind_alone(talk):
+    assert times(Tidy(made(talk), only=["filler"])) == [(8.24, 9.24, ("filler",))]
+    assert times(Tidy(made(talk), rest=0.2, skip=["start", "filler"]))[1] == (3.2, 3.88, ("silence",))
+
+
+def test_what_is_skipped_stays_and_what_is_asked_for_goes(talk):
+    plan = Tidy(made(talk), skip=["8.7", "6-7"], also=["4-5.6"])
+    assert times(plan) == [(0, 7.2, ("start", "part you asked for")), (10.4, 12, ("silence",))]
+    assert times(Tidy(made(talk), also=["it is"]))[2] == times(Tidy(made(talk), also=["7.5-8.1"]))[2]
+    with pytest.raises(SystemExit, match="give the time, 2.00-2.50 or 4.00-4.50"):
+        Tidy(made(talk), only=["silence"], also=["today I"])
+    with pytest.raises(SystemExit, match="nothing is cut there"):
+        Tidy(made(talk), skip=["4.5"])
+    with pytest.raises(SystemExit, match="Kinds are silence"):
+        Tidy(made(talk), only=["noise"])
+    assert times(Tidy(made(talk), skip=["pauses", "starts"])) == times(Tidy(made(talk), only=["um"]))
+    with pytest.raises(SystemExit, match="Give the stretch"):
+        Tidy(made(talk), also=["4.5"])
+
+
+def test_silence_stays_while_something_happens_and_goes_when_asked(talk):
+    click = event("appear", 6500, 6600)
+    assert (5.76, 7.24, ("silence",)) in times(Tidy(made(talk, click)), sure=False)
+    assert "Silence that stays, because something happens in the picture: 5.76-7.24" in listing(Tidy(made(talk, click)))
+    assert (5.76, 7.24, ("silence",)) in times(Tidy(made(talk, click), also=["6"]))
+    assert all(why == ("silence",) for *_, why in times(Tidy(made(talk, event("music", -1, 12001, "music")), only=["silence"]), sure=False))
+
+
+def test_a_word_that_is_heard_at_another_time_is_a_question(talk):
+    pack = made(talk)
+    filler = next(e for e in pack.timeline["events"] if e["data"].get("filler"))
+    filler |= {"start": 8200, "end": 8350}
+    assert [(kinds, "“easy.” at 9.40" in c.why) for c, (*_, kinds) in zip([c for c in Tidy(pack).cuts if not c.sure], times(Tidy(pack), sure=False))] == [(("filler",), True)]
+
+
+def test_the_film_keeps_picture_and_sound_together(talk, tmp_path):
+    plan, out = Tidy(made(talk)), tmp_path / "new.mp4"
+    films.film(made(talk).media, plan.edit.own, plan.kept, plan.sound(), out)
+    film, kept = Media(out), [f for a, b in plan.kept for f in range(a, b)]
+    assert [[round((half.mean() - 20) / 30) for half in (f.image[:28], f.image[36:])] for f in film.frames()] == [[f % 8, f // 8 % 8] for f in kept]
+    sound, step = film.audio(48000, 1)[:, 0], 48000 // FPS
+    for n, (word, a, b) in enumerate(TALK[4:], 4):
+        if word != "um,":
+            at = (kept.index(round(a * FPS)) * step, kept.index(round(b * FPS) - 1) * step)
+            loud = np.abs(np.fft.rfft(sound[at[0] : at[1]]))
+            assert np.argmax(loud) * 48000 / (at[1] - at[0]) == pytest.approx(200 + 40 * n, abs=6), word
+    assert len(sound) == pytest.approx(len(kept) * step, abs=step)
+
+
+def test_no_join_clicks(talk):
+    plan = Tidy(made(talk))
+    sound, edges = np.concatenate(list(plan.sound()))[:, 0], np.cumsum([b - a for a, b in plan.kept])[:-1] * 48000 // FPS
+    for at in edges:
+        assert np.abs(np.diff(sound[at - 500 : at + 500])).max() < 0.02
+
+
+def test_the_files_hold_the_same_cuts_and_captions_have_new_times(talk, capsys):
+    pack = made(talk)
+    main(["tidy", str(pack.folder)])
+    told = capsys.readouterr().out
+    assert "12.00 s, 4.24 s after 4 cuts: 2 silences, 1 filler and 1 broken start. Nothing has been cut yet." in told
+    folder, plan = pack.folder / "tidy", Tidy(pack)
+    clips = [(int(c.find("in").text), int(c.find("out").text)) for c in ET.parse(folder / "talk.xml").findall(".//video/track/clipitem")]
+    spine = [(Fraction(c.get("start")[:-1]) * FPS, (Fraction(c.get("start")[:-1]) + Fraction(c.get("duration")[:-1])) * FPS) for c in ET.parse(folder / "talk.fcpxml").iter("asset-clip")]
+    rows = [(round(float(a) * FPS), round(float(b) * FPS)) for a, b, _ in csv.reader((folder / "talk.csv").open())]
+    assert clips == spine == rows == plan.kept
+    assert all(f"between(n,{a},{b - 1})" in (folder / "ffmpeg.txt").read_text("utf-8") for a, b in plan.kept)
+    assert "00:00:00,320 --> 00:00:02,340\nToday I want to bake.\n" in (captions := (folder / "talk.srt").read_text("utf-8")) and "It is easy." in captions
+    assert Media(talk).duration_ms == 12000
+
+
+def test_nothing_is_written_over(talk, tmp_path):
+    with pytest.raises(SystemExit, match="is there already"):
+        main(["tidy", str(made(talk).folder), "--save", str(talk)])
+    main(["tidy", str(made(talk).folder), "--save", str(tmp_path / "new.mp4")])
+    assert Media(tmp_path / "new.mp4").duration_ms == pytest.approx(4240, abs=45)
+
+
+def test_a_video_without_a_voice_says_so(talk):
+    with pytest.raises(SystemExit, match="Nobody talks"):
+        Tidy(pack_of(Media(talk), [event("shot", 0, 12000, id="S01", n=1)], "silent"))
+
+
+def test_distorted_sound_is_told_from_loud_sound():
+    time = np.arange(96000) / 48000
+    voice = np.random.default_rng(1).standard_normal(len(time)) * (0.3 + 0.2 * np.sin(7 * time))
+    assert not clipped(voice) and clipped(np.clip(voice, -0.3, 0.3))
+
+
+@pytest.mark.parametrize("ending", ["m4a", "mp3", "wav"])
+def test_a_recording_without_a_picture_is_tidied_too(talk, tmp_path, ending, capsys):
+    path = tmp_path / "talk.wav"
+    with av.open(str(talk)) as old, av.open(str(path), "w") as box:
+        track = box.add_stream("pcm_s16le", 48000, layout="mono")
+        for frame in old.decode(audio=0):
+            box.mux(track.encode(frame))
+        box.mux(track.encode(None))
+    pack = made(path)
+    pack.timeline["source"] |= {"picture": False, "width": 0, "height": 0}
+    pack.timeline["events"] = [e for e in pack.timeline["events"] if e["kind"] != "shot"]
+    pack.save()
+    assert [round(b - a, 1) for a, b, _ in times(Tidy(pack))] == [3.7, 1.5, 1.0, 1.6]
+    with pytest.raises(SystemExit, match=".m4a or .mp3 or .wav"):
+        main(["tidy", str(pack.folder), "--save", str(tmp_path / "new.mp4")])
+    main(["tidy", str(pack.folder), "--save", str(tmp_path / f"new.{ending}")])
+    assert Media(tmp_path / f"new.{ending}").duration_ms == pytest.approx(Tidy(pack).then(12000), abs=60)
+    main(["tidy", str(pack.folder)])
+    assert ".fcpxml" not in capsys.readouterr().out.split("In ")[-1] and (pack.folder / "tidy/talk.csv").is_file()

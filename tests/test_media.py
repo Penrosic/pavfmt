@@ -6,7 +6,7 @@ import av
 import cv2
 import numpy as np
 import pytest
-from av.video.reformatter import ColorTrc
+from av.video.reformatter import ColorTrc, Colorspace
 
 from pavfmt.media import Media, _to_sdr, _turn, early
 from pavfmt.scan import Scan
@@ -304,6 +304,23 @@ def test_turned_and_mirrored_pictures_stand_upright(matrix, shown):
     turned, across, down = _turn(frame)
     picture = np.array([list("ab"), list("cd")])
     assert "/".join("".join(row) for row in (picture.T if turned else picture)[::down, ::across]) == shown
+
+
+@pytest.mark.parametrize("matrix", [(1, 0, 0, 1), (0, 1, -1, 0), (-1, 0, 0, -1), (0, -1, 1, 0)])
+def test_pictures_for_a_new_video_stand_upright_in_the_colours_of_hd(tmp_path, monkeypatch, matrix):
+    image = np.zeros((48, 64, 3), np.uint8)
+    image[:24, :32], image[:24, 32:], image[24:] = (200, 40, 40), (40, 60, 200), (60, 180, 60)
+    with av.open(str(tmp_path / "a.mkv"), "w") as box:
+        v = box.add_stream("ffv1", 25, width=64, height=48, pix_fmt="yuv420p")
+        box.mux([*v.encode(av.VideoFrame.from_ndarray(image, "rgb24")), *v.encode(None)])
+    media = Media(tmp_path / "a.mkv")
+    a, b, c, d = matrix
+    turned = _turn(SimpleNamespace(side_data={"DISPLAYMATRIX": (np.array([a, b, 0, c, d, 0, 0, 0, 16384], np.int32) << 16).tobytes()}))
+    monkeypatch.setattr("pavfmt.media._turn", lambda _: turned)
+    media.width, media.height = (media.height, media.width) if turned[0] else (media.width, media.height)
+    seen, planes = (next(media.frames(fmt=fmt)).image for fmt in ("rgb24", "yuv420p"))
+    back = av.VideoFrame.from_ndarray(planes, "yuv420p").reformat(format="rgb24", src_colorspace=Colorspace.ITU709).to_ndarray()
+    assert back.shape == seen.shape and np.abs(back.astype(int) - seen).mean() < 3
 
 
 def test_wide_pixels_are_shown_wide(tmp_path):

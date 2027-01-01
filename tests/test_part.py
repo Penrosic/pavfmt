@@ -177,9 +177,9 @@ def test_its_commands_speak_the_times_of_the_whole_video(part, video, capsys):
     last = brief.all_items(part.timeline)[-1]
     assert (last["start"], last["end"]) == (12_000, 14_000)
     edit = Edit(part)
-    assert [(name, a // edit.fill, b // edit.fill) for name, a, b in edit.clips] == [("not measured", 0, 60), ("S01", 60, 65), ("S02", 65, 70), ("not measured", 70, 150)]
+    assert [(name, a // edit.fill, b // edit.fill) for name, a, b, into in edit.clips if into == a] == [("not measured", 0, 60), ("S01", 60, 65), ("S02", 65, 70), ("not measured", 70, 150)]
     assert "export" in export(str(part.folder)) and "00:00:11,200 --> " in next((part.folder / "export").glob("*talk.srt")).read_text("utf-8")
-    for command in (["style", str(part.folder), str(part.folder)], ["compare", str(part.folder), str(part.folder)]):
+    for command in (["style", str(part.folder), str(part.folder)], ["compare", str(part.folder), str(part.folder)], ["tidy", str(part.folder)], ["chapters", str(part.folder)], ["reframe", str(part.folder)]):
         with pytest.raises(SystemExit, match="only 0:12 to 0:14 of its video"):
             cli.main(command)
 

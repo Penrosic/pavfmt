@@ -1,4 +1,3 @@
-import re
 import xml.etree.ElementTree as ET
 from fractions import Fraction
 from urllib.parse import unquote, urlsplit
@@ -221,30 +220,6 @@ def said(text, start, step=300, **data) -> list[dict]:
     return [event("speech", start, words[-1]["end"], "voice", text=text, speaker=who), *words]
 
 
-def cues(text: str) -> list[tuple]:
-    return [(a, b, words) for a, b, words in re.findall(r"\d+\n(\S+) --> (\S+)\n(.+?)\n(?=\n|$)", text, re.S)]
-
-
-def test_subtitles_start_and_end_with_their_words_and_stop_at_commas():
-    events = said("We went up the hill in the morning, and nobody was there to open the gate for us.", 1000)
-    assert cues(export.subtitles(events, 42, 60)) == [
-        ("00:00:01,000", "00:00:03,350", "We went up the hill in the morning,"),
-        ("00:00:03,400", "00:00:06,350", "and nobody was there to open the gate for\nus."),
-    ]
-    assert cues(export.subtitles(events, 42, 0))[1] == ("00:00:01,300", "00:00:01,550", "went")
-
-
-def test_subtitles_leave_out_doubtful_words_and_never_overlap():
-    events = said("Yes I am sure", 3_600_000)
-    events[2]["data"]["doubt"] = True
-    events += said("No", 3_600_900, speaker="V2")
-    assert cues(export.subtitles(events, 42, 84)) == [("01:00:00,000", "01:00:00,900", "Yes am sure"), ("01:00:00,900", "01:00:01,150", "No")]
-
-
-def test_languages_without_spaces_get_none():
-    assert cues(export.subtitles(said("你好吗", 0, parts=["你", "好", "吗"]), 42, 84))[0][2] == "你好吗"
-
-
 def test_the_command_writes_the_files_and_says_what_is_in_them(tmp_path, capsys):
     media = film(tmp_path / "reel.mp4", 30, sound="stereo")
     pack_of(media, [*shots(media), *said("Hello there.", 200)], "reel.mp4.pavfmt")
@@ -252,12 +227,3 @@ def test_the_command_writes_the_files_and_says_what_is_in_them(tmp_path, capsys)
     out = capsys.readouterr().out
     assert "5 clips at 30 frames a second. 1 marker for 1 sentence." in out and len(out) < 1500
     assert {p.name for p in tmp_path.glob("reel.mp4.pavfmt/export/*")} == {"reel.xml", "reel.fcpxml", "reel.srt", "reel.words.srt"}
-
-
-def test_a_short_answer_inside_a_long_sentence_breaks_no_subtitle():
-    events = said("one two three four five six", 0, 1000) + said("Yes", 2500, speaker="V2")
-    assert cues(export.subtitles(events, 42, 14)) == [
-        ("00:00:00,000", "00:00:02,500", "one two three"),
-        ("00:00:02,500", "00:00:02,750", "Yes"),
-        ("00:00:03,000", "00:00:05,950", "four five six"),
-    ]

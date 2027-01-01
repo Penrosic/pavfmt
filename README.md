@@ -33,7 +33,7 @@ Now talk to it as you would to an editor who has seen the video:
 
 - "What happens in party.mp4?", "What is said at 0:12?", "Translate what they say."
 - "Is final.mp4 ready to post?", "What changed between v1.mp4 and v2.mp4?"
-- "Subtitles for talk.mp4, please", "Give me the cuts for Premiere", "Where are the ums and the long pauses?"
+- "Subtitles for talk.mp4, please", "Give me the cuts for Premiere", "Take the ums and the long pauses out", "How was my pitch?"
 - "When do they talk about the budget?", "Make chapters for lecture.mp4."
 - "Why does this reel work?", "What do these five videos have in common?", "Rebuild this intro as a web page."
 - "Write an audio description", "Log this footage", "Is this clip fit for children?"
@@ -57,9 +57,13 @@ pavfmt find videos/ "blue kettles"   the moment in all of them, best first
 pavfmt words talk.mp4 script.txt     names and terms spelled as in your script or list, and what was left out of it
 pavfmt compare reel.mp4 copy.mp4     what to change in a copy, or how two edits differ
 pavfmt check reel.mp4                before you publish: private things and how to blur them, hangs, stray frames, holes in the sound
-pavfmt export reel.mp4               subtitles, and the cuts as files for Premiere Pro, DaVinci Resolve and Final Cut Pro
+pavfmt export reel.mp4               the cuts as files for Premiere Pro, DaVinci Resolve and Final Cut Pro
 pavfmt report reel.mp4               one page for people: the video beside everything that was measured
 pavfmt reframe reel.mp4 --to 9:16    a vertical or square version that keeps people and words in the picture: the plan, and with --out the video
+pavfmt tidy talk.mp4                 a talk without its pauses, "um"s and false starts: first the list, then the video
+pavfmt captions talk.mp4             what is said as captions: srt, vtt, or ass with the spoken word lit up
+pavfmt talk pitch.mp4                how somebody talks, in numbers: pace, pauses, fillers, melody, questions
+pavfmt chapters talk.mp4             where something new begins, in the form video platforms read
 pavfmt style a.mp4 b.mp4 c.mp4       what several videos have in common
 pavfmt help check                    how to do a whole job well; `pavfmt help` lists the jobs
 pavfmt mcp setup                     all of this as tools for an AI app without a shell

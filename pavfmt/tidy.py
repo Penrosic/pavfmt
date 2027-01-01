@@ -1,0 +1,470 @@
+"""What could go out of a talk to a camera, and the files that take it out. It only proposes: the user says what goes.
+
+Every cut lies on a frame, outside the words that stay, and where it is quiet: an editing program joins the sound there without a click.
+"""
+
+from __future__ import annotations
+
+import textwrap
+from collections import Counter
+from collections.abc import Iterator
+from fractions import Fraction
+from functools import cached_property
+from itertools import pairwise
+from math import ceil, floor
+from pathlib import Path
+from typing import NamedTuple
+
+import av
+import numpy as np
+
+from .brief import LIMIT, UNSURE, clock, listed, many, shots_of
+from .chapters import chapters
+from .export import Edit, final_cut, premiere
+from .hearing import butterworth, db, filtered, mel_bank, runs
+from .film import FILMS, HERTZ, SOUNDS, Track, film, hdr, new
+from .pack import Pack, write
+from .slips import KINDS, STOP, Slip, slips
+from .subtitles import captions, line_of, spoken, srt
+from .times import on_clock, read, when
+from .words import tokens
+
+RATE, STEP = 16000, 5  # Hz, and ms between two measured levels
+FADE = 10  # ms in which two pieces of sound melt together
+REST = 0.5  # s of a long pause that stay after a sentence. Inside one it is less
+SAVES = 250  # ms. A pause that saves less stays as it is
+MUSIC, PICTURE, SOUND = "music plays on and would jump", "something happens in the picture", "something is heard"
+SHOWN = {"cut", "transition", "text"}  # events that a cut must not take out unasked
+STIRS = {"appear", "vanish", "change", "move", "camera"}  # these too, where nobody is seen who may just have moved
+LOUDER = 8  # dB over or under the rest of the talk that everybody hears
+BEFORE, AFTER = 300, 600  # ms that stay before the first word and after the last
+ASKED = "part you asked for"
+
+
+def kind(given: str) -> str:
+    """A kind of cut, also as people call it."""
+    word = given.lower().removesuffix("s")
+    return {"pause": "silence", "um": "filler", "uh": "filler", "repeat": "take", "retake": "take"}.get(word, word)
+
+
+class Cut(NamedTuple):
+    """Times in ms, all on frames. It lies between the words `before` and `after`. `why` is empty for silence alone."""
+
+    start: float
+    end: float
+    kinds: tuple[str, ...]
+    why: str
+    sure: bool
+    before: int
+    after: int
+
+    def touches(self, start: float, end: float) -> bool:
+        return start < self.end and end > self.start
+
+
+class SoundEdit:
+    """What `Edit` knows of a video, for a recording without a picture: its frames are hundredths of a second."""
+
+    def __init__(self, pack: Pack):
+        self.path, self.name = pack.media.path.resolve(), pack.media.path.stem
+        self.own = self.rate = Fraction(100)
+        self.fill, self.size = 1, (0, 0)
+        self.whole = floor(pack.media.duration_ms / 10)
+
+
+class Tidy:
+    def __init__(self, pack: Pack, rest: float = REST, only: list[str] = [], skip: list[str] = [], also: list[str] = []):
+        """`only` and `skip` are kinds of cuts. `skip` and `also` may be times too: what stays after all, and what goes too."""
+        only, skip = ([kind(given) for given in some] for some in (only, skip))
+        if wrong := [given for given in only if given not in KINDS] or [given for given in skip if given not in KINDS and not read(given)]:
+            raise SystemExit(f"There is nothing called {wrong[0]} to cut. Kinds are {', '.join(KINDS)}, and --skip takes times too.")
+        if not 0 <= rest <= 10:
+            raise SystemExit("--pause takes seconds, such as 0.5.")
+        self.events = pack.timeline["events"]
+        self.words = sorted((e for e in self.events if e["kind"] == "word"), key=lambda e: e["start"])
+        if not self.words:
+            raise SystemExit(f"Nobody talks in {pack.timeline['source']['file']}, as measured: there is nothing to tidy.")
+        self.pack, self.rest = pack, rest * 1000
+        self.seen = pack.timeline["source"].get("picture", True)
+        self.edit = Edit(pack) if self.seen else SoundEdit(pack)
+        self.length = float(self.edit.whole / self.edit.rate * 1000)
+        self.kinds = [k for k in KINDS if (k in only or not only) and k not in skip]
+        self.slips = [s for s in slips(self.words) if s.kind in self.kinds]
+        self.gone = {i for s in self.slips if s.sure for i in range(s.first, s.stop)}
+        self.wanted: list[tuple[float, float]] = []
+        self.left: list[tuple[float, float]] = []
+        self.cuts = sorted(self.propose())
+        for given in skip:
+            if given not in KINDS:
+                self.leave(*when(given), given)
+        for given in also:
+            self.take(*(read(given, self.length) or self.said(given)), given)
+        if self.wanted or len(skip) > sum(s in KINDS for s in skip):
+            self.cuts = sorted(self.propose())
+
+    def leave(self, start: float, end: float, given: str) -> None:
+        """Lets everything stay that a cut would take out at this time."""
+        found = [c for c in self.cuts if c.touches(start - 11, end + 11)]
+        if not found and len(self.kinds) == len(KINDS):  # else it may be one of a kind that stays anyway
+            raise SystemExit(f"--skip {given}: nothing is cut there.")
+        for c in found:
+            self.gone -= set(range(c.before + 1, c.after))
+            self.slips = [s for s in self.slips if not c.before < s.first < c.after]
+            self.left.append((c.start, c.end))
+
+    def said(self, given: str) -> tuple[float, float]:
+        """From when to when these words are said, in what stays so far."""
+        want, said = tokens(given), [(t, w) for i, w in enumerate(self.words) if i not in self.gone for t in tokens(w["data"]["text"])]
+        found = [(said[k][1]["start"], said[k + len(want) - 1][1]["end"]) for k in range(len(said) - len(want) + 1) if want == [t for t, _ in said[k : k + len(want)]]]
+        if len(found) != 1 or not want:
+            times = f"said more than once: give the time, {' or '.join(f'{clock(a)}-{clock(b)}' for a, b in found[:6])}" if found else "not said like that, as measured"
+            raise SystemExit(f"--also “{given}”: {times}.")
+        return found[0]
+
+    def take(self, start: float, end: float, given: str) -> None:
+        """Takes out a stretch, or what was in question at this time."""
+        if start == end:
+            c = next((c for c in self.cuts if not c.sure and c.touches(start - 11, start + 11)), None)
+            if not c:
+                raise SystemExit(f"--also {given}: there is no open question at that time. Give the stretch that is to go, as {clock(start)}-{clock(start + 2000)}.")
+            inside = set(range(c.before + 1, c.after))
+            start, end = c.start, c.end
+        else:
+            inside = {i for i, w in enumerate(self.words) if start < (w["start"] + w["end"]) / 2 < end}
+        self.gone |= inside
+        self.wanted.append((start, end))
+
+    # ---- where it is quiet
+
+    @cached_property
+    def voice(self) -> np.ndarray:
+        """The sound without rumble, enough of it to judge a voice."""
+        return filtered(self.pack.media.audio(RATE, 1)[:, 0], butterworth(100, None, 2, RATE), RATE).astype(np.float32)
+
+    @cached_property
+    def level(self) -> np.ndarray:
+        """dB of every 5 ms."""
+        size = RATE * STEP // 1000
+        return db(np.square(self.voice[: len(self.voice) // size * size]).reshape(-1, size).mean(1))
+
+    @cached_property
+    def talk(self) -> float:
+        """How loud the voice is."""
+        return float(np.median(np.concatenate([self.level[int(w["start"] / STEP) : int(w["end"] / STEP) + 1] for w in self.words])))
+
+    @cached_property
+    def quiet(self) -> float:
+        """dB. What is under it is heard as silence: near the quietest the room gets, or 40 dB under the voice."""
+        between = np.ones(len(self.level), bool)
+        for w in self.words:
+            between[max(0, int(w["start"] / STEP) - 20) : int(w["end"] / STEP) + 20] = False
+        room = float(np.percentile(self.level[between] if between.sum() > 40 else self.level, 20))
+        return min(max(room + 6, self.talk - 40), self.talk - 15)
+
+    def still(self, start: float, end: float) -> list[tuple[float, float]]:
+        """Stretches of 20 ms or more, in ms, where it is quiet."""
+        a = max(0, int(start / STEP))
+        return [((a + i) * STEP, (a + j) * STEP) for i, j in runs(self.level[a : ceil(end / STEP)] < self.quiet) if j - i >= 4]
+
+    def noise(self, start: float, end: float) -> float:
+        """ms in which something is heard."""
+        return end - start - sum(b - a for a, b in self.still(start, end))
+
+    def loud(self, at: float) -> bool:
+        """Whether the voice is heard at this moment."""
+        return 0 < at < self.length and self.level[max(0, int(at / STEP) - 1) : int(at / STEP) + 1].max(initial=-120) > self.talk - 15
+
+    def change(self, start: float, end: float) -> float:
+        """How much the sound changes, in dB over all pitches, when what is between these two times goes."""
+        size, (bank, _) = RATE // 100, mel_bank(RATE, 512, 32, 100, 7000)
+        a, b = int(start * RATE / 1000), int(end * RATE / 1000)
+        heard = [db(np.square(np.abs(np.fft.rfft(part * np.hanning(len(part)), 512))) @ bank.T + 1e-7) for part in (self.voice[max(0, a - size) : a], self.voice[b : b + size])]
+        return float(np.abs(heard[0] - heard[1]).mean())
+
+    @cached_property
+    def usual(self) -> float:
+        """The change that one in ten places inside words goes beyond."""
+        inside = [at for w in self.words for at in np.arange(w["start"] + 20, w["end"] - 20, 40)]
+        return float(np.percentile([self.change(at, at) for at in inside[:: len(inside) // 400 + 1]] or [0], 90))
+
+    def frames(self, start: float, end: float) -> list[float]:
+        """The times of all frames from here to there."""
+        tick = float(1000 / self.edit.own)
+        return [k * tick for k in range(ceil(start / tick), floor(end / tick) + 1)]
+
+    def calm(self, start: float, end: float, near: float) -> float:
+        """The frame nearest to a time at which it is quiet, or the quietest place of a stretch that never is."""
+        spots = [(abs(min(max(near, a), b) - near), a, b) for a, b in self.still(start, end)]
+        if spots:
+            _, a, b = min(spots)
+        else:
+            first = max(0, int(start / STEP))
+            a = b = (first + int(np.argmin(self.level[first : max(first + 1, ceil(end / STEP))]))) * STEP
+        tick = float(1000 / self.edit.own)
+        return min(self.frames(a, b) or self.frames(a - tick, b + tick), key=lambda t: abs(t - near))
+
+    # ---- what goes
+
+    def place(self, before: int, after: int) -> tuple[float, float, bool] | None:
+        """What to take out between two words that stay, and whether both ends of it are quiet. `before` is -1 ahead of the first word."""
+        inner = self.words[before + 1 : after]
+        left = max((w["end"] for i, w in enumerate(self.words[max(0, before - 9) : before + 1], max(0, before - 9)) if i not in self.gone), default=0.0)  # another voice may still talk
+        right = self.words[after]["start"] if after < len(self.words) else self.length
+        first = inner[0]["start"] + 30 if inner else right
+        last = max(w["end"] for w in inner) - 30 if inner else left
+        if before < 0:
+            start, lead = 0.0, BEFORE
+        elif after == len(self.words):
+            lag, end = AFTER, self.length
+        else:
+            text, rest = self.words[before]["data"]["text"], self.rest
+            rest *= 1 if STOP.search(text) else 0.6 if text[-1] in ",;:，、；：،" else 0.4
+            lag = min(first - left, rest / 2)
+            lead = min(right - last, rest - lag)
+            lag = min(first - left, rest - lead)
+        if before >= 0:
+            start = self.calm(left - 10, first, left + lag)
+        if after < len(self.words):
+            end = self.calm(last, right + 10, right - lead)
+        clean = not (self.loud(start) or self.loud(end))
+        if inner and not clean and 0 < start < end < self.length:  # words that run together: where does it sound least like a cut?
+            starts = self.loud(start) and self.frames(left - 15, left + 35) or [start]
+            ends = self.loud(end) and self.frames(right - 35, right + 15) or [end]
+            most = 0.7 * (last - first + 60)  # of what is said must go
+            change, start, end = min((self.change(a, b) + 100 * (b - a < most), a, b) for a in starts for b in ends)
+            clean = change < self.usual
+        return (start, end, clean) if end > start else None
+
+    def propose(self) -> Iterator[Cut]:
+        stay = [-1, *(i for i in range(len(self.words)) if i not in self.gone), len(self.words)]
+        for before, after in pairwise(stay):
+            inner = after - before > 1
+            if not inner and "silence" not in self.kinds and not self.wanted or not (found := self.place(before, after)):
+                continue
+            start, end, clean = found
+            own = [s for s in self.slips if before < s.first < after and s.first in self.gone]
+            parts, asked = self.tell(before, after, own), any(a < end and b > start for a, b in self.wanted)
+            cut = Cut(start, end, tuple(dict.fromkeys(kind for kind, _ in parts)) or ("silence",), "", True, before, after)
+            if not inner and not asked and (end - start < SAVES or "silence" not in self.kinds or any(cut.touches(a, b) for a, b in self.left)):
+                continue
+            doubt = "" if asked else self.doubt(cut, clean)
+            yield cut._replace(why=" · ".join(filter(None, [*(text for _, text in parts), doubt])), sure=not doubt)
+        for s in self.slips:
+            if not s.sure and s.first not in self.gone:
+                before, after = max(i for i in stay if i < s.first), min(i for i in stay if i >= s.stop)
+                if found := self.place(before, after):
+                    yield Cut(*found[:2], (s.kind,), self.tell(s.first - 1, s.stop, [s])[0][1], False, before, after)
+
+    def doubt(self, cut: Cut, clean: bool) -> str:
+        """Why this may be a bad cut."""
+        inside = [e for e in self.events if cut.start + 50 < e["start"] < cut.end - 50]
+        if any(e["kind"] == "music" and e["start"] < cut.start and e["end"] > cut.end for e in self.events):
+            return MUSIC
+        inner = self.words[cut.before + 1 : cut.after]
+        if any(e["kind"] in SHOWN or not inner and e["kind"] in STIRS and not self.faces(e["start"]) for e in inside):
+            return PICTURE  # the silence after a click is the useful part of a screen recording
+        if inner and all(self.noise(w["start"], w["end"]) < 40 for w in inner):  # the recogniser heard it, but not then
+            near = self.words[min(cut.after, len(self.words) - 1)]
+            return f"nothing is heard at that time. It may come right before or within “{near['data']['text']}” at {clock(near['start'])}: if so, take it out there with --also FROM-TO"
+        if inner:
+            return "" if clean else "the words run together here: one may lose its edge"
+        heard = not clean or self.noise(cut.start, cut.end) > max(200, 0.4 * (cut.end - cut.start)) or any(e["kind"] == "effect" and e.get("conf", 1) >= UNSURE for e in inside)
+        return SOUND if heard else ""
+
+    def faces(self, at: float) -> bool:
+        """Whether somebody is seen: then what moves is mostly that person."""
+        return any(s["start"] <= at < s["end"] and s["data"].get("people") for s in shots_of(self.pack.timeline))
+
+    def tell(self, before: int, after: int, own: list[Slip]) -> list[tuple[str, str]]:
+        """The kind of everything said between two words that stay, with its words."""
+        quote = lambda a, b: "“" + " ".join(w["data"]["text"] for w in self.words[a:b]) + "”"
+        found, at = [], before + 1
+        for s in own:
+            if s.first > at:
+                found.append((ASKED, quote(at, s.first)))
+            if s.first >= at:  # not a filler inside a take that goes as a whole
+                again = clock(self.words[s.again]["start"]) if s.again else ""
+                note = {"stutter": " said twice", "start": f" breaks off and begins again at {again}", "take": f" is said again at {again}", "remark": ", a remark to oneself?"}.get(s.kind, "")
+                found.append((s.kind, quote(s.first, s.stop) + note))
+                at = s.stop
+        return found + ([(ASKED, quote(at, after))] if at < after else [])
+
+    # ---- the tidied video
+
+    @cached_property
+    def kept(self) -> list[tuple[int, int]]:
+        """What stays, as frames of the file."""
+        edges = [0, *(round(float(t / 1000 * self.edit.own)) for c in self.cuts if c.sure for t in (c.start, c.end)), self.edit.whole // self.edit.fill]
+        return [(a, b) for a, b in zip(edges[::2], edges[1::2]) if b > a]
+
+    def then(self, ms: float) -> float:
+        """Where a moment of the video is once the cuts are made. What is in a cut comes down to its join."""
+        return ms - sum(min(ms, c.end) - c.start for c in self.cuts if c.sure and c.start < ms)
+
+    def after(self) -> dict:
+        """The timeline of the tidied video, as far as it is known from this one."""
+        left, last = [], "."
+        led = {self.words[i - 1]["id"] for i in self.gone if i and self.words[i]["data"].get("filler")}
+        for e in self.events:
+            at, end = self.then(e["start"]), self.then(e["end"])
+            if at == end and e["end"] > e["start"]:
+                continue
+            e = e | {"start": at, "end": end}
+            if e["kind"] == "word":
+                text = e["data"]["text"]
+                text = text[:1].upper() + text[1:] if STOP.search(last) else text  # the middle of a sentence may begin one now
+                last = text.rstrip(",") if e["id"] in led else text  # that comma belonged to the filler
+                e["data"] = e["data"] | {"text": last}
+            left.append(e)
+        return self.pack.timeline | {"events": left, "source": self.pack.timeline["source"] | {"duration": self.then(self.length)}}
+
+    @cached_property
+    def whole(self) -> np.ndarray:
+        """The sound of the whole video, in full quality."""
+        return self.pack.media.audio(HERTZ, 2)
+
+    def sound(self) -> Iterator[np.ndarray]:
+        """The sound that stays, piece by piece. Two pieces melt into one another for 10 ms, so that no join clicks."""
+        whole = self.whole
+        half = HERTZ * FADE // 2000
+        places = [(round(a * HERTZ / self.edit.own), min(len(whole), round(b * HERTZ / self.edit.own))) for a, b in self.kept]
+        rise = ((np.arange(2 * half) + 0.5) / (2 * half)).astype(np.float32)[:, None]
+        joins = [whole[b - half : b + half] * (1 - rise) + whole[c - half : c + half] * rise for (_, b), (c, _) in pairwise(places)]
+        for n, (a, b) in enumerate(places):
+            piece = whole[a:b].copy()
+            if n and len(piece) > half:
+                piece[:half] = joins[n - 1][half:]
+            if n < len(joins) and len(piece) > half:
+                piece[-half:] = joins[n][:half]
+            yield piece
+
+    def ffmpeg(self, sound: Path, out: Path) -> str:
+        """One command that makes the same film. It counts frames from the first one shown, wherever the file's own times begin."""
+        media = self.pack.media
+        with av.open(str(media.path)) as box:
+            begin = media.origin / 1000 - (box.start_time or 0) / av.time_base
+        stays = "+".join(f"between(n,{a},{b - 1})" for a, b in self.kept)
+        picture = f"[0:v]fps={self.edit.own}:start_time={begin:.4f},select='{stays}',setpts=N/FRAME_RATE/TB[v]"
+        return f'ffmpeg -i "{media.path.resolve()}" -i "{sound.resolve()}" -filter_complex "{picture}" -map "[v]" -map 1:a -c:v libx264 -crf 18 -pix_fmt yuv420p -c:a copy "{out}"\n'
+
+    def write_sound(self, path: Path) -> None:
+        with av.open(str(path), "w") as box:
+            track = Track(box, SOUNDS[path.suffix.lower()])
+            for piece in self.sound():
+                track.add(piece)
+            track.end()
+
+
+# ---- what the command prints
+
+
+def listing(tidy: Tidy) -> str:
+    """The talk from top to bottom with the cuts where they come."""
+    lines, line, said = [], "", tidy.words
+    first = {-1: "silence before the first word"}
+    row = lambda sign, c: f"{sign} {clock(c.start)}-{clock(c.end)}  {(c.end - c.start) / 1000:.2f} s  {c.why or first.get(c.before) or 'silence'}"
+    told = {c.before: c for c in tidy.cuts if c.sure}
+    asks = {c.before + 1: c for c in tidy.cuts if not c.sure and c.kinds != ("silence",)}
+    stops = {e["end"] for e in tidy.events if e["kind"] == "speech"} | {said[c.after - 1]["end"] for c in asks.values()}
+    for i in range(-1, len(said)):  # -1: before the first word
+        if i >= 0 and i not in tidy.gone:
+            line = f"{line} {said[i]['data']['text']}" if line else f"  {clock(said[i]['start'])}{on_clock(said[i]['start'])}  {said[i]['data']['text']}"
+        cut, ask = told.get(i), asks.get(i + 1)
+        if cut and not cut.why and line:
+            line += f" [{clock(cut.start)}-{clock(cut.end)}]"
+            cut = None
+        if line and (cut or ask or i == len(said) - 1 or said[i]["end"] in stops):
+            lines.append(line)
+            line = ""
+        lines += [row("-", cut)] if cut else []
+        lines += [row("?", ask)] if ask else []
+    for why in (PICTURE, SOUND, MUSIC):
+        spared = [f"{clock(c.start)}-{clock(c.end)}" for c in tidy.cuts if not c.sure and c.kinds == ("silence",) and c.why == why and c.end - c.start > 500]
+        if spared:
+            lines.append(f"  Silence that stays, because {why}: {', '.join(spared)}")
+    return "\n".join(lines)
+
+
+def summary(tidy: Tidy) -> str:
+    name, sure = tidy.pack.timeline["source"]["file"], [c for c in tidy.cuts if c.sure]
+    saved = sum(c.end - c.start for c in sure)
+    if not sure:
+        return f"{name}: {clock(tidy.length)} s, nothing that surely can go" + (", and something to decide." if tidy.cuts else ".")
+    count = Counter(k for c in sure for k in c.kinds)
+    told = listed([many(count[k], what) for k, what in [*KINDS.items(), (ASKED, ASKED)] if count[k]])
+    return f"{name}: {clock(tidy.length)} s, {clock(tidy.length - saved)} s after {many(len(sure), 'cut')}: {told}."
+
+
+def faults(plan: Tidy) -> str:
+    """Sentences that stay and are much louder or quieter than the rest, or distorted."""
+    found = []
+    for e in plan.events:
+        if e["kind"] != "speech" or e["end"] - e["start"] < 800 or plan.then(e["end"]) == plan.then(e["start"]):
+            continue
+        own = np.concatenate([plan.level[int(w["start"] / STEP) : int(w["end"] / STEP) + 1] for w in plan.words if e["start"] <= w["start"] < e["end"]] or [plan.level[:0]])
+        off = float(np.median(own)) - plan.talk if len(own) else 0
+        told = [f"{abs(off):.0f} dB {'louder' if off > 0 else 'quieter'} than the rest"] if abs(off) >= LOUDER else []
+        told += ["distorted: it was too loud for the microphone"] if clipped(plan.whole[int(e["start"] * HERTZ / 1000) : int(e["end"] * HERTZ / 1000)].mean(1)) else []
+        if told:
+            found.append(f"{clock(e['start'])}-{clock(e['end'])} {' and '.join(told)}")
+    more = f"\nAnd {len(found) - 8} more." if len(found) > 8 else ""
+    return "Sound that no cut mends:\n" + "\n".join(found[:8]) + more if found else ""
+
+
+def clipped(sound: np.ndarray) -> bool:
+    """Whether the tops of the waves are cut off: then many samples are as loud as the loudest. Otherwise the louder, the fewer."""
+    sizes = np.abs(sound)
+    counts = np.histogram(sizes, np.arange(0.3, 1.5, 0.1) * np.percentile(sizes, 99.9))[0]
+    return any(counts[k] + counts[k + 1] > 1.2 * (counts[k - 1] + counts[k - 2] + 20) for k in range(2, len(counts) - 1))
+
+
+def files(plan: Tidy) -> str:
+    """Writes what makes these cuts elsewhere, and says what is what."""
+    folder, name, after = plan.pack.folder / "tidy", plan.edit.name, plan.after()
+    made = {
+        f"{name}.srt": ("captions for what is left", srt(captions(spoken(after["events"]), line_of(plan.edit.size)))),
+        "chapters.txt": ("chapters for it, without titles", chapters(after)),
+        f"{name}.csv": ("LosslessCut", "".join(f"{float(a / plan.edit.own):.3f},{float(b / plan.edit.own):.3f},{n}\n" for n, (a, b) in enumerate(plan.kept, 1))),
+    }
+    if plan.seen:
+        made |= programs(plan, folder, name)
+    made = {file: (what, text) for file, (what, text) in made.items() if text}
+    for file, (_, text) in made.items():
+        write(folder / file, text)
+    plan.write_sound(folder / f"{name}.m4a")
+    return f"In {folder}: {name}.m4a (how it will sound, for the user to hear first), {', '.join(f'{file} ({what})' for file, (what, _) in made.items())}, cuts.txt (this list)."
+
+
+def programs(plan: Tidy, folder: Path, name: str) -> dict[str, tuple[str, str]]:
+    edit = Edit(plan.pack, plan.kept)
+    for cut in plan.cuts:  # a marker on every join
+        if cut.sure and 0 < cut.start and cut.end < plan.length:
+            at = round(float(plan.then(cut.start) / 1000 * edit.rate))
+            inside = ", within the voice: lay a crossfade of a frame over the sound" if plan.loud(cut.start) or plan.loud(cut.end) else ""
+            edit.markers.append((at, at + 1, cut.why or "silence", f"{clock(cut.start)}-{clock(cut.end)} taken out{inside}"))
+    return {
+        f"{name}.xml": ("Premiere Pro and DaVinci Resolve", premiere(edit)),
+        f"{name}.fcpxml": ("Final Cut Pro", final_cut(edit)),
+        "ffmpeg.txt": ("the same as one ffmpeg command", plan.ffmpeg(folder / f"{name}.m4a", edit.path.with_name(f"{name}-tidy.mp4"))),
+    }
+
+
+def tidy(pack: Pack, rest: float, only: list[str], skip: list[str], also: list[str], save: Path | None) -> str:
+    plan = Tidy(pack, rest, only, skip, also)
+    if save:
+        if not any(c.sure for c in plan.cuts):
+            raise SystemExit("There is nothing to cut.")
+        seen = save.suffix.lower() in FILMS
+        with new(save, (*FILMS, *SOUNDS) if plan.seen else tuple(SOUNDS)) as part:
+            if seen:
+                film(pack.media, plan.edit.own, plan.kept, plan.sound(), part)
+            else:
+                plan.write_sound(part)
+        said = " ".join(e["data"]["text"] for e in plan.after()["events"] if e["kind"] == "word")
+        return f"{summary(plan)}\nSaved as {save}. {pack.media.path.name} is as it was.{hdr(pack.media) if seen else ''}\nNow it says, and that needs no measuring again: {textwrap.shorten(said, 3000, placeholder=' …')}"
+    text = listing(plan)
+    write(pack.folder / "tidy" / "cuts.txt", f"{summary(plan)}\n{text}\n")
+    if len(text) > LIMIT:
+        text = text[:LIMIT].rsplit("\n", 1)[0] + f"\nThe rest is in {pack.folder / 'tidy' / 'cuts.txt'}."
+    made = files(plan) if any(c.sure for c in plan.cuts) else ""
+    return "\n\n".join(filter(None, [summary(plan) + " Nothing has been cut yet.", text, faults(plan), made]))

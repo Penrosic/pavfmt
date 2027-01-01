@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import re
 import textwrap
-from bisect import bisect_left, bisect_right
+from bisect import bisect_right
 from collections import Counter, defaultdict
 from fractions import Fraction
 from math import floor
@@ -20,6 +20,7 @@ import numpy as np
 
 from .brief import many, shots_of, span, tell
 from .pack import Pack, write
+from .subtitles import captions, line_of, one_by_one, spoken, srt
 
 NTSC = Fraction(1000, 1001)
 TIMELINES = [24 * NTSC, Fraction(24), Fraction(25), 30 * NTSC, Fraction(30), Fraction(50), 60 * NTSC, Fraction(60)]  # what all three programs take
@@ -56,14 +57,16 @@ def first_frame(code: str, rate: Fraction) -> int:
 
 
 class Edit:
-    """The video on whole frames: `clips` as (name, first frame, first frame after), `markers` as (frame, end, name, comment)."""
+    """The video on whole frames: `clips` as (name, first frame, first frame after, its first frame in the file), `markers` as (frame, end, name, comment).
 
-    def __init__(self, pack: Pack):
+    `kept` are the stretches of the file that stay, as frames of its own, when some of it goes."""
+
+    def __init__(self, pack: Pack, kept: list[tuple[int, int]] | None = None):
         media, timeline = pack.media, pack.timeline
         self.path, self.name, self.size = media.path.resolve(), media.path.stem, (media.width, media.height)
         self.own, self.fill, self.steady = rates(media.fps, media.times)
         self.rate = self.own * self.fill
-        self.length = max(frame(media.times[-1], self.own) + 1, frame(media.duration_ms, self.own)) * self.fill  # the last picture may stand, or sound go on
+        self.whole = self.length = max(frame(media.times[-1], self.own) + 1, frame(media.duration_ms, self.own)) * self.fill  # the last picture may stand, or sound go on
         with av.open(str(self.path)) as box:
             self.code = box.streams[media.picture].metadata.get("timecode") or box.metadata.get("timecode") or "00:00:00:00"
             sound = box.streams[media.sound].codec_context if media.has_audio else None
@@ -74,8 +77,15 @@ class Edit:
         if part := timeline["source"].get("part"):  # the rest of the video stays in one piece on either side
             shots = [{"id": "not measured", "start": 0}, *shots, {"id": "not measured", "start": part[1]}]
         edges = [0, *(frame(middles.get(s["start"], s["start"]), self.own) * self.fill for s in shots[1:]), self.length]
-        self.clips = [(s["id"], a, b) for s, a, b in zip(shots, edges, edges[1:]) if b > a]
-        self.markers, self.counts = self.mark(timeline["events"])
+        self.clips = [(s["id"], a, b, a) for s, a, b in zip(shots, edges, edges[1:]) if b > a]
+        self.markers, self.counts = self.mark(timeline["events"]) if kept is None else ([], Counter())
+        if kept is not None:
+            parts = [(name, max(a, x * self.fill), min(b, y * self.fill)) for name, a, b, _ in self.clips for x, y in kept]
+            self.clips, self.length = [], 0
+            for name, a, b in parts:
+                if b > a:
+                    self.clips.append((name, self.length, self.length + b - a, a))
+                    self.length += b - a
 
     def mark(self, events: list[dict]) -> tuple[list[tuple[int, int, str, str]], Counter]:
         """One marker a frame, because some programs keep only one."""
@@ -137,7 +147,7 @@ def premiere(edit: Edit) -> str:
         put(made, "name", edit.path.name)
         put(made, "pathurl", _local(edit.path))
         put_rate(made, edit.own)
-        put(made, "duration", edit.length // edit.fill)
+        put(made, "duration", edit.whole // edit.fill)
         put_code(made, edit.own, edit.code)
         media = put(made, "media")
         put_picture(put(media, "video"), edit.own)
@@ -160,15 +170,15 @@ def premiere(edit: Edit) -> str:
     lanes = [("video", 1), *(("audio", n + 1) for n in range(edit.channels))]
     for kind, lane in lanes:
         track = put(video if kind == "video" else audio, "track")
-        for n, (name, start, end) in enumerate(edit.clips, 1):
+        for n, (name, start, end, into) in enumerate(edit.clips, 1):
             clip = put(track, "clipitem", id=f"{kind}{lane}-{n}")
             put(clip, "name", name)
-            put(clip, "duration", edit.length // edit.fill)
+            put(clip, "duration", edit.whole // edit.fill)
             put_rate(clip, edit.own)
             put(clip, "start", start)
             put(clip, "end", end)
-            put(clip, "in", start // edit.fill)
-            put(clip, "out", end // edit.fill)
+            put(clip, "in", into // edit.fill)
+            put(clip, "out", (into + end - start) // edit.fill)
             put_file(clip)
             if kind == "audio":
                 source = put(clip, "sourcetrack")
@@ -213,60 +223,33 @@ def final_cut(edit: Edit) -> str:
         SubElement(resources, "format", id="r2", frameDuration=seconds(edit.fill), **size)
     own = "r2" if edit.fill > 1 else "r1"
     sound = {"hasAudio": "1", "audioSources": "1", "audioChannels": str(edit.channels), "audioRate": str(edit.hertz)} if edit.channels else {}
-    whole = {"start": seconds(0, origin), "duration": seconds(edit.length)}
+    whole = {"start": seconds(0, origin), "duration": seconds(edit.whole)}
     asset = SubElement(resources, "asset", id="r3", name=edit.name, format=own, hasVideo="1", videoSources="1", **whole, **sound)
     SubElement(asset, "media-rep", kind="original-media", src=edit.path.as_uri())
     event = SubElement(SubElement(root, "library"), "event", name=edit.name)
-    sequence = SubElement(SubElement(event, "project", name=edit.name), "sequence", format="r1", duration=whole["duration"], tcStart="0s", tcFormat="NDF")
+    sequence = SubElement(SubElement(event, "project", name=edit.name), "sequence", format="r1", duration=seconds(edit.length), tcStart="0s", tcFormat="NDF")
     spine = SubElement(sequence, "spine")
-    for name, start, end in edit.clips:
-        place = {"offset": seconds(start), "start": seconds(start, origin), "duration": seconds(end - start)}
+    for name, start, end, into in edit.clips:
+        place = {"offset": seconds(start), "start": seconds(into, origin), "duration": seconds(end - start)}
         SubElement(spine, "asset-clip", ref="r3", name=name, format=own, tcFormat="DF" if ";" in edit.code else "NDF", **place)
-    starts = [start for _, start, _ in edit.clips]
+    starts = [clip[1] for clip in edit.clips]
     for start, _, name, comment in edit.markers:  # a marker counts in the time of the file, inside its clip
-        SubElement(spine[bisect_right(starts, start) - 1], "marker", start=seconds(start, origin), duration=seconds(1), value=name, note=comment)
+        n = bisect_right(starts, start) - 1
+        SubElement(spine[n], "marker", start=seconds(start - starts[n] + edit.clips[n][3], origin), duration=seconds(1), value=name, note=comment)
     return tree(root, "fcpxml")
-
-
-def subtitles(events: list[dict], line: int, most: int) -> str:
-    """The spoken words in pieces of up to `most` characters, in lines of `line`. A piece lasts from its first word to its last."""
-    pieces, spoken = [], sorted((e for e in events if e["kind"] == "word"), key=lambda e: e["start"])
-    starts = [e["start"] for e in spoken]
-    for said in (e for e in events if e["kind"] == "speech"):
-        own = lambda e: e["data"].get("speaker") == said["data"].get("speaker")
-        words = list(filter(own, spoken[bisect_left(starts, said["start"]) : bisect_left(starts, said["end"])]))
-        glue = "" if "".join(w["data"]["text"] for w in words) == said["data"]["text"] else " "
-        text = lambda some: glue.join(w["data"]["text"] for w in some)
-        left = [w for w in words if not w["data"].get("doubt")]
-        while left:
-            n = 1
-            while n < len(left) and len(text(left[: n + 1])) <= most and left[n]["start"] - left[n - 1]["end"] < 700:
-                n += 1
-            if n < len(left):  # better to stop at a comma than in the middle of a thought
-                n = next((k for k in range(n, n // 2, -1) if re.search(r"[^\w\s'’-]$", left[k - 1]["data"]["text"])), n)
-            pieces.append((left[0]["start"], left[n - 1]["end"], textwrap.fill(text(left[:n]), line)))
-            left = left[n:]
-    pieces.sort()
-    ends = [min(end, after[0]) for (_, end, _), after in zip(pieces, [*pieces[1:], (float("inf"),)])]  # two voices may overlap
-    return "\n".join(f"{n}\n{_clock(start)} --> {_clock(end)}\n{text}\n" for n, ((start, _, text), end) in enumerate(zip(pieces, ends), 1))
-
-
-def _clock(ms: float) -> str:
-    seconds, ms = divmod(round(ms), 1000)
-    return f"{seconds // 3600:02}:{seconds // 60 % 60:02}:{seconds % 60:02},{ms:03}"
 
 
 def export(given: str) -> str:
     pack = Pack.open(given)
     if not pack.timeline["source"].get("picture", True):
-        raise SystemExit(f"{pack.timeline['source']['file']} has no picture, so it has no cuts to hand on.")
+        raise SystemExit(f"{pack.timeline['source']['file']} has no picture, so it has no cuts to hand on. What is said as subtitles: pavfmt captions.")
     edit, events = Edit(pack), pack.timeline["events"]
-    line = 42 if edit.size[0] > edit.size[1] else 24
+    talk = spoken(events)
     made = {
         ".xml": ("Premiere Pro and DaVinci Resolve", premiere(edit)),
         ".fcpxml": ("Final Cut Pro", final_cut(edit)),
-        ".srt": ("subtitles", subtitles(events, line, 2 * line)),
-        ".words.srt": ("one word at a time", subtitles(events, line, 0)),
+        ".srt": ("subtitles", srt(captions(talk, line_of(edit.size)))),
+        ".words.srt": ("one word at a time", srt(one_by_one(talk))),
     }
     made = {edit.name + ending: file for ending, file in made.items() if file[1]}
     for name, (_, text) in made.items():

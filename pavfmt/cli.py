@@ -56,11 +56,21 @@ pavfmt words PACK FILE ...                the user's own words: a script, subtit
 pavfmt compare ORIGINAL COPY              what to change in a copy, causes first, or how two edits differ
             [--show N]                    fault N as a picture: the original above, the copy below
 pavfmt check VIDEO                        before you publish: private things and how to blur them, hangs, stray frames, holes in the sound
-pavfmt export PACK                        subtitles, and the cuts as files for Premiere Pro, DaVinci Resolve and Final Cut Pro
+pavfmt export PACK                        the cuts as files for Premiere Pro, DaVinci Resolve and Final Cut Pro, with subtitles
 pavfmt report PACK                        one page for a person: the video with all that was measured, in one file
 pavfmt reframe PACK [--to 9:16]           a vertical version that keeps people and words in the picture: where each shot is cropped; also 1:1, 4:5, 16:9
             [--out FILE.mp4]              and make it
             [--set S03=fit S05=640]       another way for a shot
+pavfmt tidy VIDEO                         a talk to a camera without its pauses, "um"s and broken starts: a list of cuts to agree on
+            [--also 12.3 14-17.5 "words"] take out these too: a place it asks about, a stretch or words of your own choice
+            [--skip 40.2 stutter]         leave these in, by time or by kind; --only filler: nothing but that kind
+            [--pause 0.5]                 seconds of a long pause that stay
+            [--save NEW.mp4]              make the video
+pavfmt captions VIDEO [--as srt|vtt|ass]  what is said as captions; ass lights up the word that is being said
+            [--fix "Joan Doe=Joanne Dow"] as heard=as it should be, everywhere
+            [--save NEW.mp4]              the video with them in the picture, word by word lit up
+pavfmt talk VIDEO                         how somebody talks, in numbers: pace, pauses, fillers, melody, questions
+pavfmt chapters VIDEO                     where it goes on to something new, in the form video platforms read; the titles are yours
 pavfmt style PACK PACK ...                what several videos have in common: habits, numbers, ranges
             [--check PACK]                where one more video leaves that style, and by how much
 pavfmt mcp setup                          how to give all this to an AI app without a shell
@@ -440,6 +450,45 @@ def whole(args: list[str]) -> str:
     return "\n\n".join(map(export, a.packs))
 
 
+def spoken(args: list[str]) -> str:
+    """The commands for people who talk in a video."""
+    p = argparse.ArgumentParser(prog="pavfmt", usage=HELP, add_help=False)
+    p.add_argument("command")
+    p.add_argument("video")
+    if args[0] == "captions":
+        p.add_argument("--as", dest="kind", choices=("srt", "vtt", "ass"))
+        p.add_argument("--fix", nargs="+", action="extend", default=[])
+        p.add_argument("--save", type=Path)
+        a = p.parse_args(args)
+        from .subtitles import save
+
+        at_work.add(f"writing {a.save or 'captions'}")
+        with signs_of_life():
+            return save(Pack.open(a.video), "ass" if a.save else a.kind or "srt", a.fix, a.save)
+    if args[0] == "chapters":
+        from .chapters import chapters
+
+        pack = Pack.open(p.parse_args(args).video)
+        refuse_parts(pack)
+        return chapters(pack.timeline) or f"{pack.timeline['source']['file']} has no three parts of 10 s or more that differ: video platforms take no fewer. Do without chapters."
+    if args[0] == "talk":
+        from .talk import talk
+
+        return talk(Pack.open(p.parse_args(args).video).timeline)
+    for name in ("--also", "--skip", "--only"):
+        p.add_argument(name, nargs="+", action="extend", default=[])
+    p.add_argument("--pause", type=float, default=0.5)
+    p.add_argument("--save", type=Path)
+    a = p.parse_args(args)
+    from .tidy import tidy
+
+    at_work.add(f"writing {a.save}" if a.save else "looking for what can go")
+    with signs_of_life():
+        pack = Pack.open(a.video)
+        refuse_parts(pack)
+        return tidy(pack, a.pause, *([part for g in given for part in re.split(",(?! )", g) if part] for given in (a.only, a.skip, a.also)), a.save)
+
+
 def ready(given: str) -> Pack:
     """The pack of a video, measured first if there is none or the video has changed. A pack that is there stays as it is."""
     video, folder = Path(given), folder_for(Path(given))
@@ -509,6 +558,7 @@ def main(args: list[str] | None = None) -> None:
     from .find import find
 
     does = {"find": lambda args: find(args[1:]), "words": given, "reframe": reshaped} | dict.fromkeys(("at", "listen", "look", "note"), closer) | dict.fromkeys(("export", "style"), whole) | dict.fromkeys(("compare", "check", "report"), finished)
+    does |= dict.fromkeys(("tidy", "captions", "chapters", "talk"), spoken)
     if args[0] not in does and args[1:] and (job := GUIDE / f"{args[0]}.md").is_file():  # a job that begins with the brief
         print(job.read_text("utf-8"))
         args = args[1:]
