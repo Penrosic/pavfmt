@@ -1690,7 +1690,7 @@ def _fixed(tracks: list[Track], stands: dict, small: np.ndarray, ratio: float, c
     asked = np.unique(np.linspace(0, len(small) - 1, 40).astype(int))
     for track in sorted((t for t in tracks if stands.get(id(t))), key=lambda t: -sum(x.conf**4 for x in _looks(t)) * len(_plain(t.full.text))):
         line = _resting(track)
-        if id(track) in gone or track.counts or len(small) < long:
+        if id(track) in gone or track.counts or len(small) < long or any(_next_number(track, o) for o in tracks if o is not track):
             continue
         follower = Follower(track, line, {line.frame: small[line.frame]}, ratio, cuts, drift)
         there = [int(i) for i in asked if follower.find(small[i], follower.box, np.zeros(2), 0)[0] > 0.6]
@@ -1715,6 +1715,15 @@ def _fixed(tracks: list[Track], stands: dict, small: np.ndarray, ratio: float, c
     return [t for t in tracks if id(t) not in gone]
 
 
+def _next_number(one: Track, two: Track) -> bool:
+    """Whether two lines in one place are the same words round another number, as a clock a minute later. A number that runs is one text."""
+    if one.counts or two.counts or one.rolls or two.rolls:
+        return False
+    a, b = one.full, two.full
+    numbers = {re.sub(r"\D", "", x.text) for x in (a, b)}
+    return len(numbers) > 1 and "" not in numbers and min(a.conf, b.conf) > SURE and _around(a.text) == _around(b.text) and _covered(a.box, b.box) > 0.6
+
+
 def _looks(track: Track) -> list[Line]:
     """Its readings without those that were only carried on."""
     return [x for k, x in enumerate(track.lines) if not k or x.conf != track.lines[k - 1].conf or x.text != track.lines[k - 1].text]
@@ -1730,18 +1739,21 @@ def _carried_on(tracks: list[Track], stands: dict, small: np.ndarray, ratio: flo
         line = _resting(track)
         follower = Follower(track, line, {line.frame: small[line.frame]}, ratio, cuts, drift)
         last, taken, step = track.last - 1, [], max(1, patience // 25)
+        other = [o for o in tracks if o is not track and _next_number(track, o)]
+        limit = min((o.first for o in other if o.first >= track.lines[-1].frame), default=len(small))
+        floor = max((o.last for o in other if o.lines[-1].frame <= track.lines[0].frame), default=0)
         if track.enter == "cut":  # small print is not looked for far back when it is first read
-            while (seen := next((i for i in range(track.first - step, max(track.first - patience, 0) - 1, -step) if _there_still(follower, small[i])), None)) is not None:
+            while (seen := next((i for i in range(track.first - step, max(track.first - patience, floor) - 1, -step) if _there_still(follower, small[i])), None)) is not None:
                 track.first = seen
-            while track.first > 0 and _there_still(follower, small[track.first - 1]):
+            while track.first > floor and _there_still(follower, small[track.first - 1]):
                 track.first -= 1
         while True:
-            while (seen := next((i for i in range(last + step, min(last + patience, len(small) - 1) + 1, step) if _there_still(follower, small[i])), None)) is not None:
+            while (seen := next((i for i in range(last + step, min(last + patience, limit - 1) + 1, step) if _there_still(follower, small[i])), None)) is not None:
                 last = seen
-            while last >= track.last and last + 1 < len(small) and _there_still(follower, small[last + 1]):
+            while last >= track.last and last + 1 < limit and _there_still(follower, small[last + 1]):
                 last += 1
             more = [o for o in tracks if o is not track and id(o) not in gone and track.first <= o.first <= last + patience and o.last > track.last - 2 and _overlap(o.full.box, line.box) > 0.3]
-            more = [o for o in more if SequenceMatcher(None, _plain(o.full.text), _plain(line.text)).ratio() > 0.7 and (o.first <= last + 2 or _hangs_on(follower, small, last, o))]
+            more = [o for o in more if not _next_number(track, o) and SequenceMatcher(None, _plain(o.full.text), _plain(line.text)).ratio() > 0.7 and (o.first <= last + 2 or _hangs_on(follower, small, last, o))]
             gone |= {id(o) for o in more}
             taken += more
             track.best = max([track.full, *(o.full for o in more)], key=lambda x: (x.conf > 0.9, len(_plain(x.text)), x.conf))  # the whole line, not what was typed of it so far
@@ -2097,7 +2109,8 @@ class Follower:
             return None
         starts = cols + x0
         within = [came[(starts >= b[0] / self.ratio) & (starts < b[2] / self.ratio)] for w, b in self.line.words() if len(w) > 2]
-        if within and np.median([np.ptp(np.percentile(w, (15, 85))) if len(w) else 0 for w in within]) <= 1 < len(self.line.words()):
+        cut_through = np.mean([len(w) > 0 and np.ptp(np.percentile(w, (10, 90))) >= 1 for w in within]) > 0.6 if within else False
+        if within and not cut_through and np.median([np.ptp(np.percentile(w, (15, 85))) if len(w) else 0 for w in within]) <= 1 < len(self.line.words()):
             return None  # word by word
         jumps = np.flatnonzero(np.diff(came) > 0)
         blank = np.flatnonzero(~self.bare[y0:y1, x0:x1].any(0))
@@ -2105,7 +2118,8 @@ class Follower:
         steps = np.unique(came.clip(early, late))
         steady = len(steps) > 0.75 * (steps[-1] - steps[0] + 1)  # a wipe moves in every frame, typing waits between letters
         slow = (late - early) * self.beat > 900 and self._grew_by_letters()
-        if along < 0 or steady and np.mean(between) < 0.6 and not slow:
+        by_letters = np.mean(between) > (0.6 if len(between) > 8 else 0.85)  # a few steps can end between letters by luck
+        if along < 0 or steady and not by_letters and not slow:
             return int(early), "wipe", int(late)
         return self._past_cursor(int(early), slice(cols[0], next((k for k in blank if k > cols[0]), x1 - x0))), "type", int(late)
 

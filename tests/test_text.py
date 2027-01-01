@@ -671,6 +671,26 @@ def test_what_credit_lines_have_in_common_is_no_text_of_its_own():
     assert not text._told_by_longer(credit("Visual", 3, 40, 160), 3, 900, lines) and not text._told_by_longer(lines[0], 0, 100, lines)
 
 
+def test_a_clock_a_minute_later_is_another_text():
+    screen = Screen("CLOCK", lambda ink, i: ink)  # the letters hardly change
+    (home,) = screen.track.lines
+    early, late = Track([text.replace(home, text="18:42", frame=10)], first=0, last=30), Track([text.replace(home, text="18:43", frame=40)], first=30, last=60)
+    assert [(t.full.text, t.first, t.last) for t in text.lay(screen, [early, late])] == [("18:42", 0, 30), ("18:43", 30, 60)]
+    late.counts = {"from": "18:43", "to": "18:50"}
+    assert not text._next_number(early, late)
+
+
+def test_a_quick_wipe_over_several_words_is_no_word_by_word():
+    def drawn(come):
+        screen = Screen("MAP OLD FERN", lambda ink, i: np.where(np.arange(480) < come(i), ink, 0))
+        (home,) = screen.track.lines
+        screen.track.lines = [text.replace(home, frame=30)]
+        text.follow(screen, [screen.track])
+        return screen.track.enter
+
+    assert {drawn(lambda i, pace=pace: 90 + pace * max(0, i - 5)) for pace in (50, 62, 78)} == {"wipe"}
+
+
 def test_dropped_space_is_put_back():
     one = line("ABCD", (0, 0, 200, 60))
     one.mask = np.ones((60, 200), np.uint8)
