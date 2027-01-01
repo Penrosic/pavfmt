@@ -274,6 +274,7 @@ def finish(timeline: dict, job: Job, folder: Path) -> dict:
     import numpy as np
 
     from . import sheets
+    from .flicker import flicker
     from .hangs import hangs
 
     begun = time.time()
@@ -300,8 +301,9 @@ def finish(timeline: dict, job: Job, folder: Path) -> dict:
             timeline["warnings"].append(f"The pictures could not be drawn: {why}")
     try:
         timeline["hangs"] = hangs(job.scan, brief.shots_of(timeline))
+        timeline["flicker"] = flicker(job.scan)
     except Exception as problem:  # `check` says that nobody looked for them
-        say(f"  hangs could not be looked for: {problem}"[:200])
+        say(f"  hangs and flashing could not be looked for: {problem}"[:200])
     # damage shows only while frames and sound are decoded, so this comes last
     timeline["warnings"] = list(dict.fromkeys([*job.media.warnings, *timeline["warnings"]]))
     say(f"  pictures: {time.time() - begun:.1f} s")

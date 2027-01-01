@@ -10,6 +10,8 @@ import numpy as np
 
 from . import private
 from .brief import UNSURE, clock, hanging, listed, many, measured, shots_of, span
+from .faint import contrasts
+from .flicker import LIMIT
 from .pack import Pack
 from .times import told
 from .words import tokens
@@ -18,6 +20,7 @@ MOST = 12  # lines
 GRAVE, PLAIN, SMALL = 3, 2, 1  # a stranger could use it, everybody notices it, some do
 HOP = 10  # ms, one step of the sound's level
 READ = 5  # words a second that most people can read
+LEAST = 3  # contrast of large letters, as in WCAG 1.4.3
 
 
 def changed(one: np.ndarray, two: np.ndarray) -> float:
@@ -104,6 +107,34 @@ class Check:
         gap = captions["median_offset"]
         if abs(gap) > 250 and captions["words"] >= 8 and captions["spread"] < abs(gap) + 150:  # all of them by about the same
             self.tell(self.begin, f"The captions come {abs(gap)} ms {'before' if gap > 0 else 'after'} the voice: move all of them.")
+
+    def faint(self) -> bool:
+        """Texts laid over the picture that are hardly lighter or darker than what is around them."""
+        begins = [s["start"] for s in self.shots]
+        laid = [e for e in self.of("text") if e["conf"] >= UNSURE and e["end"] - e["start"] > 700 and {"box", "colour", "height"} <= e["data"].keys()]
+        laid = [e for e in laid if e["data"].get("role") == "caption" or e["data"].get("role") == "title" and all(abs(e["start"] - at) > 100 for at in begins)]  # else it may be a sign
+        try:
+            weak = [(ratio, e) for ratio, e in zip(contrasts(self.pack.media, laid) if laid else (), laid) if ratio and ratio < LEAST]
+        except SystemExit:
+            return False
+        if weak:
+            ratio, e = min(weak, key=lambda one: one[0])
+            more = f", and {many(len(weak) - 1, 'more text')}" if len(weak) > 1 else ""
+            self.tell(e["start"], f"Text {private.quoted(e['data']['text'])} ({span(e)}){more}: hard to read, its contrast is {ratio:.1f} to 1 and large letters need {LEAST}. Give it an outline or a darker ground.")
+        return True
+
+    def buttons(self) -> None:
+        """Captions where the apps for upright videos put the name, the description and the sound."""
+        low = [e for e in self.of("text") if e["data"].get("role") == "caption" and "box" in e["data"] and e["data"]["box"][1] + e["data"]["box"][3] > 0.8 * self.source["height"]]
+        if self.source["height"] > 1.5 * self.source["width"] and len(low) > 1:
+            self.tell(low[0]["start"], f"{len(low)} captions, the first {private.quoted(low[0]['data']['text'])}, stand in the lowest fifth, where TikTok, Reels and Shorts put the name and the description. Move them up if it goes there.", SMALL)
+
+    def flicker(self) -> bool:
+        if "flicker" not in self.timeline:
+            return False
+        for start, end, most in self.timeline["flicker"]:
+            self.tell(start, f"A large part of the picture flashes {most} times in a second ({clock(start)}-{clock(end)}), and more than {LIMIT} can set off seizures (WCAG 2.3.1). Slow it down, make it weaker, or warn before it.", GRAVE)
+        return True
 
     # Private things
 
@@ -203,7 +234,10 @@ class Check:
         done, blind = ["private things in what can be read or is said"], []
         if self.source.get("picture", True):
             self.texts()
+            self.buttons()
             done.append("texts at the edge or too short")
+            (done if self.faint() else blind).append("contrast of titles and captions")
+            (done if self.flicker() else blind).append("flashing")
             (done if self.strays() else blind).append("stray and black frames")
             (done if self.hangs() else blind).append("hangs in what moves")
         if self.source["sound"]:

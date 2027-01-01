@@ -12,6 +12,7 @@ One clock: milliseconds from the first shown frame, or from the first sound wher
 `words` lists what came of the files of `pavfmt words`: `[{file, lines}]`. The files lie in the folder `words/` of the pack.
 `absent` lists what was looked for and not found. `pictures` lists every picture in the pack: `file`, `kind`, `start`, `end`, `tokens`, and `times` of the frames on it.
 `hangs` lists moments in which the picture stands still although the same thing moves right before and after: `[ms, for how many ms, how it goes on]`, which is `ahead` (it jumps: pictures were lost), `same` (where it stopped) or empty (not clear).
+`flicker` lists stretches in which a large part of the picture flashes more than three times in a second: `[from, to, flashes in the worst second]`.
 `parts` is there for long videos: `[start, end]` of each file in `parts/`. What readers saw is in `findings.jsonl`, one line each: `target`, `start`, `end`, `from`, `text`.
 
 Every event: `id`, `track`, `kind`, `start`, `end`, `conf` (0 to 1), `err` (plus or minus, ms), `by` (what measured it), `data`.

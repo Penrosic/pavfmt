@@ -82,6 +82,13 @@ def test_what_is_private_comes_first_and_is_never_told_whole(tmp_path, monkeypat
     assert [p.start for p in covered] == [3000]
 
 
+def test_captions_under_the_buttons_and_flashing(tmp_path):
+    low = [event("text", "text", 1000 * k, 1000 * k + 900, text=f"caption {k}", role="caption", box=[10, 140, 60, 10]) for k in range(3)]
+    (row,) = told(tmp_path, Film(), low, width=90, height=160)
+    assert "3 captions, the first “caption 0”, stand in the lowest fifth" in row
+    assert told(tmp_path, Film(), low, height=160) == []  # no video for a phone held upright
+
+
 def test_only_a_whole_other_picture_is_a_leftover(tmp_path):
     short = ((0, 2000), (2000, 2080), (2080, 6000))
     look = lambda *pictures, shots=short: told(tmp_path, Film(pictures=pictures), shots=shots)
