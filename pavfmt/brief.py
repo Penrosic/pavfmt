@@ -126,6 +126,15 @@ def shots_of(timeline: dict) -> list[dict]:
     return sorted(shots, key=lambda e: e["start"]) or [{"id": "S01", "kind": "shot", "start": start, "end": end, "data": {"n": 1}}]
 
 
+def hanging(spots: list[list]) -> str:
+    """Hangs in words, the longest first, and how it goes on where that is the same for all of them."""
+    spots = sorted(spots, key=lambda spot: -spot[1])
+    hows = {how for *_, how in spots if how}
+    after = {"ahead": ", then jumps ahead: pictures were lost. Record or export it again", "same": ", then goes on where it stopped: what drew it was late"}
+    told = [f"{clock(ms)} for {long / 1000:.2f} s" for ms, long, _ in spots[:8]] + [f"{len(spots) - 8} shorter ones"] * (len(spots) > 8)
+    return f"The picture hangs while something moves: {', '.join(told)}{after[hows.pop()] if len(hows) == 1 else ''}."
+
+
 def running(timeline: dict, start: float, end: float) -> list[dict]:
     """The shots of a stretch, also one that began before it."""
     return [s for s in shots_of(timeline) if s["start"] < end - 1 and s["end"] > start + 1]
@@ -1145,6 +1154,8 @@ class Brief:
         wide = [e for e in self.wide if e["end"] - e["start"] >= least and e["kind"] != "section"]
         told = lambda e: "camera wobbles slightly" if self.faint(e) else self.plain(e) + (self.look(e) if e["kind"] == "text" else "")
         lines += [f"- {span(e)} {told(e)}" for e in wide]
+        hangs = [spot for spot in self.timeline.get("hangs", []) if self.start <= spot[0] < self.end]
+        lines += [f"- {hanging(hangs)}"] if hangs else []
         parts = [f"{clock(e['start'])} {tell(e).removeprefix('music: ')}" for e in self.of("section") if e["end"] - e["start"] >= least]
         lines += [f"- music, part by part: {' · '.join(parts)}"] if parts else []
         for e in self.of("music"):

@@ -220,7 +220,7 @@ TOOLS = {
     ),
     "check": Tool(
         "Find faults",
-        "Faults of a finished video before it is published: hangs, stray frames, holes and clicks in the sound. It lists places to look at, because some are meant.",
+        "Faults of a finished video before it is published: private things that can be read or heard, hangs, stray frames, holes and clicks in the sound. It lists places to look at, because some are meant.",
         {"video": VIDEO},
     ),
     "export": Tool(

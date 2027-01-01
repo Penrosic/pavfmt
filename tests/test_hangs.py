@@ -7,7 +7,7 @@ import pytest
 from pavfmt.hangs import hangs
 
 WALL = cv2.resize(np.random.default_rng(0).integers(0, 255, (18, 120), np.uint8), (1800, 270), interpolation=cv2.INTER_CUBIC)
-SHOT = [{"start": 0, "end": 1e9}]
+SHOT = [{"start": 0, "end": 1e9, "data": {"setup": 1}}]
 
 
 def film(draw, seconds: float = 2, fps: int = 60, times=None) -> SimpleNamespace:
@@ -77,4 +77,7 @@ def test_people_on_film_who_are_further_on_after_it():
         return np.vstack([np.hstack(tiles[k : k + 6]) for k in range(0, 24, 6)])
 
     assert hangs(film(crowd, fps=30), SHOT) == []
-    assert [(ms, how) for ms, _, how in hangs(film(lambda t: crowd(held(t, 1, 0.4)), fps=30), SHOT)] == [(1000, "ahead")]
+    stops = film(lambda t: crowd(held(t, 1, 0.4)), fps=30)
+    assert [(ms, how) for ms, _, how in hangs(stops, SHOT)] == [(1000, "ahead")]
+    parted = lambda *views: [{"start": a, "end": b, "data": {"setup": n}} for a, b, n in zip((0, 1400), (1400, 2000), views)]
+    assert len(hangs(stops, parted(1, 1))) == 1 and hangs(stops, parted(1, 2)) == []  # the same view after the leap, or another one

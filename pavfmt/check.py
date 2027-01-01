@@ -8,12 +8,14 @@ from itertools import groupby
 import cv2
 import numpy as np
 
-from .brief import UNSURE, clock, many, measured, shots_of, span
+from . import private
+from .brief import UNSURE, clock, hanging, listed, many, measured, shots_of, span
 from .pack import Pack
 from .times import told
 from .words import tokens
 
 MOST = 12  # lines
+GRAVE, PLAIN, SMALL = 3, 2, 1  # a stranger could use it, everybody notices it, some do
 HOP = 10  # ms, one step of the sound's level
 READ = 5  # words a second that most people can read
 
@@ -30,13 +32,14 @@ class Check:
         self.pack, self.timeline, self.source = pack, pack.timeline, pack.timeline["source"]
         self.events, self.shots = pack.timeline["events"], shots_of(pack.timeline)
         self.tick, (self.begin, self.over) = 1000 / self.source["fps"], measured(self.source)
-        self.found: list[tuple[float, str]] = []
+        self.found: list[tuple[int, float, str]] = []
+        self.after: list[str] = []  # what stands below the list
 
     def of(self, *kinds: str) -> list[dict]:
         return [e for e in self.events if e["kind"] in kinds]
 
-    def tell(self, at: float, text: str) -> None:
-        self.found.append((at, text))
+    def tell(self, at: float, text: str, weight: int = PLAIN) -> None:
+        self.found.append((-weight, at, text))
 
     def near(self, ms: float, reach: float, *kinds: str) -> bool:
         return any(min(abs(ms - e["start"]), abs(ms - e["end"])) <= reach for e in self.of(*kinds))
@@ -73,12 +76,9 @@ class Check:
         """Found while the pack was made. Older packs do not say."""
         if "hangs" not in self.timeline:
             return False
-        spots = sorted(self.timeline["hangs"], key=lambda spot: -spot[1])
-        if spots:
-            hows = {how for *_, how in spots if how}
-            after = {"ahead": ", then jumps ahead: pictures were lost. Record or export it again", "same": ", then goes on where it stopped: what drew it was late"}
-            told = [f"{clock(ms)} for {long / 1000:.2f} s" for ms, long, _ in spots[:8]] + [f"{len(spots) - 8} shorter ones"] * (len(spots) > 8)
-            self.tell(spots[0][0], f"The picture hangs while something moves: {', '.join(told)}{after[hows.pop()] if len(hows) == 1 else ''}.")
+        if spots := self.timeline["hangs"]:
+            at, longest, _ = max(spots, key=lambda spot: spot[1])
+            self.tell(at, hanging(spots), PLAIN if longest >= 100 else SMALL)
         return True
 
     # Text
@@ -95,15 +95,53 @@ class Check:
             x, y, wide, high = d["box"]
             sides = [side for side, off in (("left", x < 0.004 * w), ("right", x + wide > 0.996 * w)) if off]
             if sides and d.get("enter") != "slide" and high > 0.035 * h:  # smaller print is part of a map or a page
-                self.tell(e["start"], f"Text “{d['text']}” ({span(e)}) touches the {' and '.join(sides)} edge: is part of it cut off?")
+                self.tell(e["start"], f"Text {private.quoted(d['text'])} ({span(e)}) touches the {' and '.join(sides)} edge: is part of it cut off?", SMALL)
             words = len(tokens(d["text"]))
             real = sum(len(w) > 1 and w[0].isalpha() for w in tokens(d["text"]))  # a smear read as letters has hardly any
             if d["role"] == "title" and real > 2 and words < 13 and long < words / READ / 2:
-                self.tell(e["start"], f"Text “{d['text']}” stays {long:.2f} s: too short to read, {many(words, 'word')} need about {max(0.5, words / READ):.1f} s.")
+                self.tell(e["start"], f"Text {private.quoted(d['text'])} stays {long:.2f} s: too short to read, {many(words, 'word')} need about {max(0.5, words / READ):.1f} s.", SMALL)
         captions = (self.timeline.get("sync") or {}).get("captions") or {"median_offset": 0}
         gap = captions["median_offset"]
         if abs(gap) > 250 and captions["words"] >= 8 and captions["spread"] < abs(gap) + 150:  # all of them by about the same
             self.tell(self.begin, f"The captions come {abs(gap)} ms {'before' if gap > 0 else 'after'} the voice: move all of them.")
+
+    # Private things
+
+    def private(self) -> None:
+        """What a stranger could use, never written out in full, and the command that covers it."""
+        found = [*private.shown(self.of("text")), *private.heard(self.of("word"))]
+        try:
+            found += private.codes(self.pack)
+        except SystemExit:  # the video is gone
+            pass
+        for sure in (True, False):
+            kinds: dict[str, list[private.Private]] = {}
+            for one in sorted((p for p in found if p.sure == sure), key=lambda p: p.start):
+                if all(one.text != p.text or one.start > p.end + 1000 for p in kinds.setdefault(one.kind, [])):  # a page that scrolled: read twice
+                    kinds[one.kind].append(one)
+            for kind, rows in kinds.items():
+                told = listed([f"{p.masked} {'heard ' if p.line is None and not p.box else ''}{clock(p.start)}{f'-{clock(p.end)}' if p.end > p.start else ''}" for p in rows[:6]] + [f"{len(rows) - 6} more"] * (len(rows) > 6))
+                what = "Cover it" if len(rows) == 1 else "Cover them"
+                what += ", and make a new one if anybody has seen it already." if kind in private.USABLE else "."
+                self.tell(rows[0].start, f"Private: {kind}, {told}. {what if sure else 'Is it meant to be known?'}", GRAVE if sure else SMALL)
+        if hide := [p for p in found if p.sure or p.line and p.line["data"].get("role") == "ui"]:
+            try:
+                self.after += ["", "This covers what is private, in every frame, also while the page moves (needs ffmpeg). Look at the result before you share it:", self.cover(hide)]
+            except SystemExit:
+                self.after += ["", "With the video beside its folder, `check` also gives the command that covers it."]
+        people = {p["person"] for s in self.shots for p in s["data"].get("people", ()) if p["person"]}
+        if len(people) > 1:
+            self.after += ["", f"The faces of {len(people)} people can be seen. Do all of them know?"]
+
+    def cover(self, found: list[private.Private]) -> str:
+        from . import cover
+
+        film, places = self.pack.media, []
+        for track in cover.follow(film, [(p.start, p.end, p.box or p.line["data"]["box"], "" if p.box else p.text) for p in found if p.box or p.line]):
+            if not any(cover.same(track, other) for other in places):
+                places.append(track)
+        mute = [(p.start, p.end) for p in found if not (p.box or p.line)]
+        return cover.command(film, places, mute)
 
     # Sound
 
@@ -125,7 +163,7 @@ class Check:
         self.jumps(level)
         for e in self.of("loudness"):
             if e["data"].get("peak", -9) > 0.5:
-                self.tell(self.begin, f"The sound peaks at {e['data']['peak']:+.1f} dBTP, which can crackle on some players. Turn it down until the peak is under -1.")
+                self.tell(self.begin, f"The sound peaks at {e['data']['peak']:+.1f} dBTP, which can crackle on some players. Turn it down until the peak is under -1.", SMALL)
         words = [w for w in self.of("word") if not w["data"].get("doubt")]
         if words and words[-1]["end"] > self.source["duration"] - 40 and level[-3:].max() > level.max() - 30:
             self.tell(words[-1]["start"], f"The last word, “{words[-1]['data']['text']}”, runs into the end: is it cut off?")
@@ -161,7 +199,8 @@ class Check:
                 self.tell(e["start"], f"The background sound jumps by {jump:.0f} dB at the cut at {clock(e['start'])}. Blend the two over 2 or 3 frames.")
 
     def run(self) -> str:
-        done, blind = [], []
+        self.private()
+        done, blind = ["private things in what can be read or is said"], []
         if self.source.get("picture", True):
             self.texts()
             done.append("texts at the edge or too short")
@@ -175,7 +214,7 @@ class Check:
                 blind.append("the sound, because the video is gone")
         name, rows = self.source["file"], sorted(self.found)
         name += f", only {told(self.begin)}-{told(self.over)}" if "part" in self.source else ""
-        lines = [f"{name}: {many(len(rows), 'thing')} to look at. Any of them may be meant." if rows else f"{name}: nothing looks wrong."]
-        lines += [f"{n}. {clock(at)} {text}" for n, (at, text) in enumerate(rows[:MOST], 1)]
+        lines = [f"{name}: {many(len(rows), 'thing')} to look at, the worst first. Any of them may be meant." if len(rows) > 1 else f"{name}: 1 thing to look at. It may be meant." if rows else f"{name}: nothing looks wrong."]
+        lines += [f"{n}. {clock(at)} {text}" for n, (_, at, text) in enumerate(rows[:MOST], 1)]
         lines += [f"And {len(rows) - MOST} more."] if len(rows) > MOST else []
-        return "\n".join([*lines, f"Checked: {', '.join(done)}." + (f" Not checked: {', '.join(blind)}." if blind else "")])
+        return "\n".join([*lines, *self.after, *[""] * bool(self.after), f"Checked: {', '.join(done)}." + (f" Not checked: {', '.join(blind)}." if blind else "")])

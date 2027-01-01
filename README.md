@@ -56,7 +56,7 @@ pavfmt videos/                       the packs of all videos in a folder; may be
 pavfmt find videos/ "blue kettles"   the moment in all of them, best first
 pavfmt words talk.mp4 script.txt     names and terms spelled as in your script or list, and what was left out of it
 pavfmt compare reel.mp4 copy.mp4     what to change in a copy, or how two edits differ
-pavfmt check reel.mp4                faults such as hangs, stray frames and holes in the sound
+pavfmt check reel.mp4                before you publish: private things and how to blur them, hangs, stray frames, holes in the sound
 pavfmt export reel.mp4               subtitles, and the cuts as files for Premiere Pro, DaVinci Resolve and Final Cut Pro
 pavfmt report reel.mp4               one page for people: the video beside everything that was measured
 pavfmt reframe reel.mp4 --to 9:16    a vertical or square version that keeps people and words in the picture: the plan, and with --out the video

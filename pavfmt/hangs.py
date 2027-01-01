@@ -27,8 +27,14 @@ def hangs(scan: Scan, shots: list[dict]) -> list[list]:
     such as film in a file with more frames and animation drawn on twos.
     """
     found = []
-    for s in shots:
-        first, stop = np.searchsorted(scan.ms, [s["start"] + 1, s["end"] - 1])
+    views: list[list[dict]] = []
+    for s in shots:  # where much was lost the picture leaps, and that was told as a cut to the same view
+        if views and s["data"]["setup"] == views[-1][-1]["data"]["setup"]:
+            views[-1].append(s)
+        else:
+            views.append([s])
+    for view in views:
+        first, stop = np.searchsorted(scan.ms, [view[0]["start"] + 1, view[-1]["end"] - 1])
         new = np.union1d(first, first + np.flatnonzero(~scan.repeat[first:stop]))
         ms = scan.ms[new] if first < stop else new
         held = np.diff(ms)

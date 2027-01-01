@@ -54,7 +54,7 @@ def told(tmp_path, media, events=(), shots=((0, 2000), (2000, 6000)), hangs=(), 
     pack.media = media
     text = Check(pack).run()
     assert "stray and black frames" in text
-    return [line.split(" ", 1)[1] for line in text.splitlines() if line[0].isdigit()]
+    return [line.split(" ", 1)[1] for line in text.splitlines() if line[:1].isdigit()]
 
 
 def test_a_clean_video_and_one_fault_of_each_kind(tmp_path):
@@ -69,6 +69,17 @@ def test_a_clean_video_and_one_fault_of_each_kind(tmp_path):
     assert len(jump) == 1 and "jumps by 18 dB at the cut at 2.00" in jump[0]
     stray = told(tmp_path, Film(pictures=((0, picture(1)), (2000, picture(2)), (2040, picture(3)))), shots=((0, 2000), (2000, 2040), (2040, 6000)))
     assert len(stray) == 1 and "S02 is only 1 frame long, between S01 and S03" in stray[0]
+
+
+def test_what_is_private_comes_first_and_is_never_told_whole(tmp_path, monkeypatch):
+    covered = []
+    monkeypatch.setattr(Check, "cover", lambda self, found: covered.extend(found) or "ffmpeg ...")
+    mail = event("text", "text", 3000, 5000, text="mira@castell.example", role="ui", box=[40, 40, 60, 10])
+    title = event("text", "text", 1000, 1100, text="write to hello@castell.example right now", role="title", box=[40, 20, 60, 10])
+    rows = told(tmp_path, Film(hole=(2000, 2100)), [title, mail])
+    assert rows[0] == "3.00 Private: an e-mail address, mi…le 3.00-5.00. Cover it." and "The sound is gone" in rows[1]
+    assert len(rows) == 4 and "castell" not in " ".join(rows)
+    assert [p.start for p in covered] == [3000]
 
 
 def test_only_a_whole_other_picture_is_a_leftover(tmp_path):

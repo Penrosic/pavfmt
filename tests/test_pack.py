@@ -1189,3 +1189,9 @@ def test_no_note_from_one_stage_to_the_next_is_left_in_the_timeline():
     job = SimpleNamespace(events=[blink], of=lambda *kinds: [])
     sift(job)
     assert job.events == [blink] and "loose" not in blink.data
+
+
+def test_hangs_stand_in_the_brief():
+    told = lambda *hangs: brief.render(timeline([event("shot", 0, 3000, n=1, id="S01")], hangs=list(hangs)), [])
+    assert "- The picture hangs while something moves: 2.00 for 0.30 s, 1.00 for 0.07 s, then jumps ahead" in told([1000, 67, "ahead"], [2000, 300, ""])
+    assert "hangs" not in told()

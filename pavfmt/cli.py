@@ -55,7 +55,7 @@ pavfmt words PACK FILE ...                the user's own words: a script, subtit
                                           says what was not said; or typed: "Kettleby" "lumen fox -> Lumenvox"
 pavfmt compare ORIGINAL COPY              what to change in a copy, causes first, or how two edits differ
             [--show N]                    fault N as a picture: the original above, the copy below
-pavfmt check VIDEO                        faults of a finished video: hangs, stray frames, holes in the sound
+pavfmt check VIDEO                        before you publish: private things and how to blur them, hangs, stray frames, holes in the sound
 pavfmt export PACK                        subtitles, and the cuts as files for Premiere Pro, DaVinci Resolve and Final Cut Pro
 pavfmt report PACK                        one page for a person: the video with all that was measured, in one file
 pavfmt reframe PACK [--to 9:16]           a vertical version that keeps people and words in the picture: where each shot is cropped; also 1:1, 4:5, 16:9
