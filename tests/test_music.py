@@ -277,6 +277,41 @@ def test_a_tone_after_the_music_does_not_hide_it(monkeypatch):
     assert found.data["tempo"] == 120 and 7000 < found.end < 8500
 
 
+def plucked(times, seconds=40):
+    """Soft notes over a pad, without drums."""
+    rng, t = np.random.default_rng(5), np.arange(int(0.6 * RATE)) / RATE
+    sound = 0.02 * np.sin(2 * np.pi * 220 * np.arange(seconds * RATE) / RATE) + rng.normal(0, 1e-4, seconds * RATE)
+    for at in times:
+        f = 220 * 2 ** (rng.choice([0, 3, 5, 7, 10, 12]) / 12)
+        note = 0.1 * np.exp(-6 * t) * (1 - t / 0.6) * sum(np.sin(2 * np.pi * f * k * t) / k for k in (1, 2, 3, 4))
+        at = int(at * RATE)
+        sound[at : at + len(note)] += note[: len(sound) - at]
+    return sound.astype(np.float32)
+
+
+def test_notes_on_one_grid_are_a_pulse_without_drums():
+    talk = [(a, a + 2.5) for a in np.arange(1, 38, 4)]  # only heard in the pauses
+    grid = 0.2 + 0.4 * np.arange(99)
+    gap, first = music.pulse(plucked(grid), talk, 0.0, 40.0)
+    assert abs(gap - 0.4) < 0.001 and abs((first - 0.2 + 0.2) % 0.4 - 0.2) < 0.02
+    free = np.cumsum(np.random.default_rng(1).uniform(0.25, 0.6, 90))
+    assert music.pulse(plucked(free[free < 39]), talk, 0.0, 40.0) is None
+    assert music.pulse(plucked([]), [], 0.0, 40.0) is None and music.pulse(plucked(grid), [(0.0, 40.0)], 0.0, 40.0) is None
+
+
+def test_a_pulse_without_drums_is_told_as_a_maybe(monkeypatch):
+    sound = plucked(0.2 + 0.4 * np.arange(99))
+    job = SimpleNamespace(audio=np.stack([sound, sound], 1), mono16=np.zeros(16000, np.float32), events=[], absent=[], of=lambda *k: [])
+    job.once = lambda work: work(job)
+    monkeypatch.setattr(music, "music_spans", lambda job: ([(0.0, 40.0)], np.zeros(527)))
+    monkeypatch.setattr(music, "beat_logits", lambda mono: np.full((2, 2000), -5.0, np.float32))
+    monkeypatch.setattr(hearing, "names", lambda: [])
+    music.run(job)
+    (found,) = job.events  # no beats: nobody knows on which of the notes they lie
+    assert found.conf < 0.6 and abs(found.data["tempo"] - 150) < 0.3
+    assert job.absent[0].startswith("the beats of the music from 0 to 40 s: no drums, only notes on an even grid of 0.400 s, one at ")
+
+
 def test_faint_likeness_to_music_is_no_music(monkeypatch):
     score = np.zeros((38, 1))
     score[10:22] = 0.35  # a busy street now and then sounds a little like it

@@ -732,6 +732,48 @@ def add_sections(job: Job, power: np.ndarray, voice: np.ndarray, centres: np.nda
         job.absent.append("changes of section in the music")
 
 
+def pulse(mono: np.ndarray, words: list[tuple[float, float]], low: float, high: float) -> tuple[float, float] | None:
+    """The gap of the even grid that notes keep without any drums, and the first place on it, in s. None if there is no such grid.
+
+    Heard only between the words. Notes close together say the same thing once, so every two seconds are one witness. On real notes that were shifted at
+    random to have no grid, luck passes once in 150 times.
+    """
+    if not 6 < high - low < 300:
+        return None
+    size, second = 1024, hearing.RATE // 4
+    part = hearing.resample(mono[int(low * hearing.RATE) : int(high * hearing.RATE)], 1, 4)
+    frames = np.lib.stride_tricks.sliding_window_view(part, size)[:: second // 100]
+    bins, window = slice(8, 430), np.hanning(size).astype(np.float32)  # 94 Hz to 5 kHz, fine enough to part the notes
+    level = np.concatenate([hearing.db(np.square(np.abs(np.fft.rfft(frames[i : i + 1024] * window)[:, bins]))) for i in range(0, len(frames), 1024)])
+    level = np.maximum(level, np.percentile(level, 99.8) - 60)
+    rise = np.pad(np.partition(np.clip(level[6:] - level[:-6], 0, 25), -25, 1)[:, -25:].mean(1), 3)  # a note lifts a few bins, noise all of them a little
+    tops = np.flatnonzero((rise == hearing.highest_near(rise, 13)) & (rise > hearing.rank_near(rise, 30, 61) + 2))  # a bump on the way down is no note
+    at = low + tops / 100 + size / 2 / second + 0.028  # the window feels a note that long before its middle is there
+    at = at[[not any(a - 0.06 < t < b + 0.12 for a, b in words) for t in at]]
+    if len(at) < 12:
+        return None
+    witnesses = np.split(at, np.flatnonzero(np.diff(at // 2)) + 1)
+
+    def agree(rates: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+        """For each rate: how well the witnesses agree on where its grid lies, the share of the notes that are on it, and where it lies."""
+        each = np.array([np.exp(2j * np.pi * np.outer(rates, notes)).sum(1) for notes in witnesses])
+        whole = each.sum(0)
+        return np.square(np.abs(whole)) / np.square(np.abs(each)).sum(0), np.abs(whole) / len(at), np.angle(whole) / (2 * np.pi)
+
+    rates = np.arange(0.8, 5, 0.1 / (high - low))
+    score, share, _ = agree(rates)
+    best = int(np.argmax(score * (share > 0.5)))
+    if share[best] <= 0.5 or score[best] < np.log(21 * (high - low)):
+        return None
+    rate = rates[best]
+    for slower in (rate / 3, rate / 2):  # a grid also fits all that lie between its places
+        if slower > 0.8 and agree(np.array([slower]))[1][0] > 0.9 * share[best]:
+            rate = slower
+            break
+    place = agree(np.array([rate]))[2][0]
+    return 1 / rate, (np.ceil(low * rate - place) + place) / rate
+
+
 def describe(power: np.ndarray, centres: np.ndarray, beat: bool) -> str:
     """What the music is made of, in words that were measured."""
     level = hearing.db(power.sum(1))
@@ -791,8 +833,14 @@ def run(job: Job) -> None:
     known: list[tuple[float, np.ndarray, list[Event]]] = []
     for low, high, mine in found:
         if not mine:
-            add_music(job, low, high, {"tempo": None}, mono, notes, bass, power, centres, names, 0.6)
-            job.absent.append(f"a beat in the music from {low:.0f} to {high:.0f} s")
+            data, conf, where = {"tempo": None}, 0.6, f"music from {low:.0f} to {high:.0f} s"
+            if even := pulse(mono, [(e.start / 1000, e.end / 1000) for e in job.of("word")], low, high):
+                tempo, conf = 60 / even[0], 0.5
+                data = {"tempo": round(tempo, 1), "steady": True} if tempo < 151 else {"tempo": round(tempo / 2, 1), "tempo_or": round(tempo, 1), "steady": True}
+                job.absent.append(f"the beats of the {where}: no drums, only notes on an even grid of {even[0]:.3f} s, one at {even[1]:.2f} s")
+            else:
+                job.absent.append(f"a beat in the {where}")
+            add_music(job, low, high, data, mono, notes, bass, power, centres, names, conf)
         songs: list[list[dict]] = []
         for p in mine:
             if songs and abs(p["tempo"] / songs[-1][0]["tempo"] - 1) < 0.015 and p["size"] == songs[-1][0]["size"]:
