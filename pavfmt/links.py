@@ -57,8 +57,9 @@ def anchors(events: list[Event]) -> list[tuple[float, str, Event]]:
 
 
 def pair_effects(events: list[Event], length: float) -> list[dict]:
-    """Give each sure sound effect the picture event it most likely belongs to, with the runners-up."""
-    moments = sorted([*anchors(events), *((e.start, "click", e) for e in events if e.kind == "click")], key=lambda a: a[0])
+    """Give each sure sound effect the sure picture event it most likely belongs to, with the runners-up."""
+    moments = [*anchors(events), *((e.start, "click", e) for e in events if e.kind == "click")]
+    moments = sorted((m for m in moments if m[2].conf >= UNSURE), key=lambda m: m[0])
     times = [m[0] for m in moments]
     crowd = len(set(np.round(times, -1))) / max(length, 1)
     links = []

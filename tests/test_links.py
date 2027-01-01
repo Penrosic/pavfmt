@@ -55,6 +55,12 @@ def test_a_sound_in_doubt_belongs_to_nothing():
     assert links == [] and sync["unpaired_sounds"] == []
 
 
+def test_a_sound_is_never_tied_to_what_may_not_have_happened():
+    maybe = Event("picture", "appear", 3000, 3000, conf=0.5, id="a1")
+    assert join([maybe, effect(3010, "click", "s1")], 9000, 33.3)[0] == []
+    assert join([maybe, cut(3060, "c1"), effect(3010, "click", "s1")], 9000, 33.3)[0][0]["picture"] == "c1"
+
+
 def spoken_and_shown(role, gaps):
     said = [Event("voice", "word", 1000 * i, 1000 * i + 300, data={"text": f"word{i}"}) for i in range(1, 7)]
     return said + [Event("text", "text", 1000 * i - gap, 1000 * i + 500, data={"text": f"word{i}", "role": role}) for i, gap in enumerate(gaps, 1)]
