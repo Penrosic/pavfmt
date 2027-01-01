@@ -14,6 +14,7 @@ import numpy as np
 
 from .core import Event, Job
 from .hearing import bridged, highest_near, rank_near, runs
+from .scan import tiles
 
 WORKERS = 3  # for whole pictures only: on small patches threads spend more time waiting for each other than working
 CELL = 6  # px here: change is judged per cell
@@ -122,7 +123,10 @@ def fit_ease(ms: np.ndarray, values: np.ndarray, first: float, last: float, begi
 
 def _choose(rms: np.ndarray, values: np.ndarray) -> int:
     """The simplest family that fits. Going past the end must be seen in the numbers, not only allowed by the fit."""
-    best = min((int(np.where(FAMILY == f, rms, np.inf).argmin()) for f in ("in", "out", "in-out")), key=lambda k: rms[k])
+    into, out, both = (int(np.where(FAMILY == f, rms, np.inf).argmin()) for f in ("in", "out", "in-out"))
+    best = min(into, out, key=lambda k: rms[k])
+    if rms[best] > 1.25 * rms[both] + 0.05:  # half of an in-out is an in: slow at both ends only if both were seen
+        best = both
     if rms[0] <= 1.25 * rms[best] + 0.12 or not np.isfinite(rms[best]):
         best = 0
     main = values[:, np.ptp(values, 0).argmax()]
@@ -144,6 +148,7 @@ class Stretch:
     def __init__(self, job: Job, start: float, end: float):
         index, ms, self.luma, self.ratio = job.scan.window(start, end)
         self.h, self.w = self.luma.shape[1:]
+        self.middle = np.array([(self.w - 1) / 2, (self.h - 1) / 2, 1])
         steps = job.scan.step[index] / (self.ratio, self.ratio, 1, 1)
         self.lights: dict[tuple[int, int], tuple[float, float] | None] = {}
         self.path = np.empty((len(ms), 3, 3))
@@ -254,6 +259,16 @@ def _rhythm(repeat: np.ndarray, ms: np.ndarray) -> np.ndarray:
     for a, b in short:
         out[a:b] = (np.abs(begins - ms[a]) < 700).sum() >= 4
     return out
+
+
+def _paced(repeat: np.ndarray, ms: np.ndarray) -> dict:
+    """How many new pictures a second a cartoon, stop motion or a time lapse shows, when each is held for several frames of the file."""
+    new = np.flatnonzero(~repeat[1:]) + 1
+    held = np.diff(new)
+    if len(held) < 6 or np.median(held) < 2 or (held == np.median(held)).mean() < 0.75:
+        return {}
+    rate = 1000 / float(np.median(np.diff(ms[new])))
+    return {"pictures_per_second": round(rate, 1)} if rate < 16 else {}
 
 
 # Changes grouped into tubes
@@ -892,6 +907,10 @@ def _describe(s: Stretch, tube: Tube, track: Track, alive: bool = False) -> list
     solid = fade > 0.12
     if solid.sum() < 2:
         return []
+    if track.before and track.after:
+        along = np.array([(s.carry(track.frames[0], i) @ (*pose[0, :2], 1))[:2] for i in track.frames])
+        if np.abs(pose[:, :2] - along).max() < 0.15 * np.ptp(along, 0).max() + 0.3 < np.ptp(along, 0).max():
+            return []  # it stands still on a page that the camera moves over
     turned = abs(np.median(pose[solid][-3:, 3]) - np.median(pose[solid][:3, 3])) > np.radians(TURN)
     shape = np.column_stack([pose[:, :2], np.exp(pose[:, 2]) * reach / 2, pose[:, 3] * reach / 2])
     first, last = s.ms[max(tube.first - 1, 0)], s.ms[tube.last]
@@ -983,6 +1002,46 @@ def _describe(s: Stretch, tube: Tube, track: Track, alive: bool = False) -> list
     return events
 
 
+def _uncovered(s: Stretch, tube: Tube, part: np.ndarray, lean: float) -> Event | None:
+    """Something that comes or goes from one side to the other in its place, as when a bar grows: every pixel shows either what was or what will be."""
+    a, b = max(tube.first - 1, 0), tube.last
+    (y0, *_, y1), (x0, *_, x1) = (np.flatnonzero(part.any(axis))[[0, 0, -1]] for axis in (1, 0))
+    crop, sides = np.s_[y0 : y1 + 1, x0 : x1 + 1], np.array([x1 - x0 + 1, y1 - y0 + 1])
+
+    def off(i: int, k: int) -> np.ndarray:
+        """How far frame i is from frame k in the place, whether what is there stays on the screen or goes with the camera."""
+        return cv2.min(*(cv2.absdiff(s.luma[i][crop], image[crop]) for image in (s.luma[k], s.plate(k, i)))).astype(np.int16)
+
+    gap = off(b, a)
+    clear = part[crop] & (gap > 2 * CLEAR)
+    if b - a < 4 or clear.mean() < 0.12 or clear.sum() < 40:
+        return None
+    room = (_room(s, tube) > 0) & (cv2.dilate(part.astype(np.uint8), BLOCK, iterations=3) == 0)
+    turned = []
+    for i in range(a, b + 1):
+        to_old, to_now = off(i, a)[clear], off(i, b)[clear]
+        if (np.minimum(to_old, to_now) > 0.25 * gap[clear]).mean() > 0.12 or (s.apart(a, i)[room] > 2 * CLEAR).sum() > 0.03 * clear.sum():
+            return None  # it fades, or something passes by outside
+        turned.append(to_now < to_old)
+    turned = np.array(turned)
+    down, across = np.nonzero(clear)
+    place = np.column_stack([across / sides[0], down / sides[1], np.ones(len(down))])
+    when = len(turned) - turned.sum(0)
+    plane = np.linalg.lstsq(place, when, rcond=None)[0]
+    side = int(np.abs(plane[:2]).argmax())
+    begins = (x0, y0)[side] if plane[side] > 0 else ((s.w, s.h)[side] - 1 - (x1, y1)[side])
+    if when.var() < 1 or (when - place @ plane).var() > 0.15 * when.var() or abs(plane[1 - side]) > 0.25 * abs(plane[side]) or begins < 3:
+        return None  # in no order, or from beyond the picture's edge, where it may as well slide in
+    way = (("left", "right"), ("up", "down"))[side][int(plane[side] > 0)]
+    ms, rest = s.ms[a : b + 1], s.frame_ms * np.arange(1, REST + 1)
+    share = np.pad(turned.mean(1), REST, constant_values=(0, 1))
+    fit = fit_ease(np.concatenate([ms[0] - rest[::-1], ms, ms[-1] + rest]), share[:, None] * sides[side], ms[0], ms[-1])
+    data = {"box": _mask_box(part, s.ratio), "style": "wipe", "direction": way}
+    if lean < 0:
+        return _event("vanish", ms[-1], ms[-1], 0.9, s.frame_ms / 2, **data)
+    return _event("appear", max(fit["start"], s.ms[0]), fit["end"], 0.9, s.frame_ms / 2, **data, ease=fit["ease"], curve=fit["alike"])
+
+
 def _instant(s: Stretch, tube: Tube, parts: list[tuple[np.ndarray, float]], known: list[Thing]) -> list[Event]:
     """What changed from one frame to the next."""
     if not parts:
@@ -1044,6 +1103,15 @@ def _things(s: Stretch, active: np.ndarray, sways: bool) -> tuple[list[Event], d
         if tube.last == tube.first:
             events.extend(_instant(s, tube, parts, known) if drawn else [])
             return drawn
+        whole = [(np.any([p for p, _ in parts], 0), sum(o * p.sum() for p, o in parts))] if len(parts) > 1 else []
+        for pieces in (whole, parts) if drawn else ():  # a bar that grows, a line that is written: nothing travels
+            wiped = [_uncovered(s, tube, *piece) for piece in pieces]
+            if wiped and all(wiped):
+                events.extend(wiped)
+                gone = [piece for piece, lean in pieces if lean < 0]
+                known[:] = [x for x in known if not any((x.mask & piece).sum() > 0.5 * x.mask.sum() for piece in gone)]
+                known.extend(Thing(tube.last, piece, s.plate(max(tube.first - 1, 0), tube.last)) for piece, lean in pieces if lean > 0)
+                return True
         good, parts = _recall(s, tube, parts, known)  # what is known to be drawn may move over living footage too
         if drawn and (parts or not good):
             tracks = [_best_track(s, tube, parts)]
@@ -1064,7 +1132,8 @@ def _things(s: Stretch, active: np.ndarray, sways: bool) -> tuple[list[Event], d
         for tube in group:
             if not one(tube, known):
                 living[tube.cells] = True
-    events = _loops(s, events) + _light(s, whole) + pulses
+    events = _ticks(_loops(s, events), (s.w * s.ratio, s.h * s.ratio)) + _light(s, whole) + pulses
+    _series(events, s.frame_ms)
     return events, {"living": round(float(living.mean()), 2)}
 
 
@@ -1076,10 +1145,12 @@ def _light(s: Stretch, whole: np.ndarray) -> list[Event]:
     steps = runs(lit & (np.abs(step) > 2))
     lit_steps = [k for a, b in steps for k in range(a, b)]
     turns = np.array([(a, b) for a, b in zip(lit_steps, lit_steps[1:]) if step[a] * step[b] < 0 and s.ms[b] - s.ms[a] < LOOP_MS], int).reshape(-1, 2)
-    for many in np.split(turns, np.flatnonzero(np.diff(s.ms[turns[:, 1]]) > LOOP_MS) + 1):
-        if len(many) > 2:
-            a, b = next(p for p, q in steps if q > many[0, 0]), next(q - 1 for _, q in steps if q > many[-1, 1])  # a soft step takes several frames
-            out.append(_event("change", s.ms[a], s.ms[b], 0.7, s.frame_ms, box=box, style="cut", times=len(many) // 2 + 1))
+    flickers = [many for many in np.split(turns, np.flatnonzero(np.diff(s.ms[turns[:, 1]]) > LOOP_MS) + 1) if len(many) > 2]
+    if flickers:  # one flicker with rests in it, as in old film. What is no stronger belongs to it
+        spans = [(next(p for p, q in steps if q > many[0, 0]), next(q - 1 for _, q in steps if q > many[-1, 1])) for many in flickers]  # a soft step takes several frames
+        out.append(_event("change", s.ms[spans[0][0]], s.ms[spans[-1][1]], 0.7, s.frame_ms, box=box, style="cut", times=sum(map(len, flickers)) // 2 + 1))
+        lit &= np.abs(step) > 2.5 * np.median(np.abs(step[np.concatenate(flickers)[:, 1]]))
+        for a, b in spans:
             lit[a : b + 2] = False
     for a, b in runs(bridged(lit, round(GAP_MS / s.frame_ms))):
         if a < 4 or b > len(s) - 4 or s.moved(a - 1, b) >= 2:
@@ -1111,6 +1182,51 @@ def _loops(s: Stretch, events: list[Event]) -> list[Event]:
         kept = {k: first.data[k] for k in ("box", "style", "box_from", "box_to", "scale", "rotate") if k in first.data}
         out.append(_event("move" if first.kind == "move" else "change", first.start, chain[-1].end, min(e.conf for e in chain), first.err, **kept, **more))
     return out
+
+
+def _ticks(events: list[Event], size: tuple[float, float]) -> list[Event]:
+    """Small events worth telling: a clock or a counter is one thing that changes so often, and what is a hair wide does not travel."""
+    out, places = [], []
+    for e in sorted(events, key=lambda e: e.start):
+        box = e.data.get("box") or [max(sides) for sides in zip(e.data["box_from"], e.data["box_to"])]
+        if e.kind == "move":
+            if min(box[2:]) >= 0.008 * min(size):
+                out.append(e)
+        elif e.kind != "change" or "times" in e.data or box[2] * box[3] > 0.005 * size[0] * size[1]:
+            out.append(e)
+        elif same := next((p for p in places if _overlap(p[0].data["box"], box) > 0.3), None):
+            same.append(e)
+        else:
+            places.append([e])
+    for place in places:
+        if len(place) < 3:
+            out += place
+            continue
+        gaps = np.diff([e.start for e in place])
+        steady = {"every": round(float(gaps.mean()))} if gaps.std() < 0.2 * gaps.mean() else {}
+        out.append(_event("change", place[0].start, place[-1].end, min(e.conf for e in place), place[0].err, box=place[0].data["box"], style="cut", times=len(place), **steady))
+    return out
+
+
+def _series(events: list[Event], frame_ms: float) -> None:
+    """Things of one size that come in one after another at a steady pace: each is told which of how many it is, and the pace."""
+    moves = {tuple(e.data["box_to"]): e for e in events if e.kind == "move"}
+    came = [(moves.get(tuple(e.data["box"]), e).start, e) for e in events if e.kind == "appear"]
+    came.sort(key=lambda row: row[0])
+    left = list(range(len(came)))
+    while left:
+        row = [left.pop(0)]
+        for k in list(left):
+            (start, e), (last, before) = came[k], came[row[-1]]
+            alike = e.data["style"] == before.data["style"] and all(abs(a - b) <= max(4, 0.08 * b) for a, b in zip(e.data["box"][2:], before.data["box"][2:]))
+            pace = came[row[1]][0] - came[row[0]][0] if len(row) > 1 else start - last
+            if alike and 25 < start - last < 500 and abs(start - last - pace) <= max(frame_ms, 0.1 * pace):
+                row.append(k)
+                left.remove(k)
+        if len(row) > 2:
+            gap = round((came[row[-1]][0] - came[row[0]][0]) / (len(row) - 1))
+            for n, k in enumerate(row, 1):
+                came[k][1].data |= {"series": [n, len(row)], "gap": gap}
 
 
 def _pulses(s: Stretch, active: np.ndarray) -> tuple[list[Event], np.ndarray]:
@@ -1286,9 +1402,64 @@ def _speeds(s: Stretch, pace: np.ndarray, diff: np.ndarray) -> list[Event]:
     return out
 
 
+def _leaps(s: Stretch, thumbs: np.ndarray, freezes: list[Event]) -> list[Event]:
+    """Footage that goes on faster or slower from one frame to the next, or after a freeze.
+
+    Then every part of the picture changes so many times more at once and keeps to it, while the camera goes nowhere. When only something in it gets
+    busier, the rest does not follow.
+    """
+    reach, out = round(500 / s.frame_ms), []
+    if reach < 4:
+        return out  # too few frames to tell a pace by
+
+    def way(part: slice) -> float:
+        return float(np.abs((s.carry(part.start, part.stop - 1) @ s.middle - s.middle)[:2]).max())
+
+    stops = [(int(np.searchsorted(s.ms, f.start + 1)), int(np.searchsorted(s.ms, f.end - 1))) for f in freezes]
+    for a, b in stops:
+        if a > reach and b < len(s) - reach and way(slice(a - reach, a)) < 0.02 * s.w and (rate := _times_faster(thumbs[max(a - 3 * reach, 0) : a], thumbs[b + 1 : b + 3 * reach])):
+            out.append(_event("speed", s.ms[b], s.ms[b], 0.5, 2 * s.frame_ms, **{"from": 1.0, "to": round(rate, 1)}))
+    parts = tiles(thumbs)
+    change = np.concatenate([[0.0], np.abs(np.diff(parts, axis=0)).mean(2).mean(1)])
+    level = np.log(change + 0.1)
+    for t in sorted(range(reach + 1, len(s) - reach), key=lambda t: -abs(level[t] - level[t - 1])):
+        before, after = slice(t - reach, t), slice(t, t + reach)
+        low, high = np.median(level[before]), np.median(level[after])
+        if abs(level[t] - level[t - 1]) < 0.3:
+            break
+        if abs(high - low) < 0.7 or max(np.median(change[before]), np.median(change[after])) < 0.4:
+            continue
+        share = (level - low) / (high - low)
+        if (share[before] > 0.5).mean() > 0.1 or (share[after] < 0.5).mean() > 0.1 or max(way(before), way(after)) > 0.02 * s.w:
+            continue
+        one, two = (np.median(np.abs(np.diff(parts[x], axis=0)).mean(2), 0) + 0.15 for x in (before, after))
+        least, most = np.percentile(np.log(two / one) * np.sign(high - low), (20, 80))
+        near = any(a - reach < t < b + reach for a, b in stops) or any(abs(e.start - s.ms[t]) < 1000 for e in out)
+        if near or least < 0.6 or most - least > 0.8:
+            continue
+        rates = [rate for k in (1, 2, 3) if (rate := _times_faster(thumbs[max(t - k * reach, 0) : t], thumbs[t : t + k * reach]))]
+        if len(rates) > 1:  # what happens in the picture changes too, so no one stretch can be trusted
+            out.append(_event("speed", s.ms[t], s.ms[t], 0.5, 2 * s.frame_ms, **{"from": 1.0, "to": round(float(np.median(rates)), 1)}))
+    return out
+
+
+def _times_faster(before: np.ndarray, after: np.ndarray) -> float | None:
+    """How many times faster the second stretch runs: it changes as much in one frame as the first does in so many. None when that does not explain it."""
+    lags = np.array([1, 2, 3, 5, 8, 12, 18, 27, 40])
+    apart = [[np.log(np.median([cv2.mean(cv2.absdiff(*pair))[0] for pair in zip(x[k:], x)]) + 0.05) for k in lags if k <= 0.6 * len(x)] for x in (before, after)]
+    best = (0.25, 1.0)
+    for rate in np.exp(np.linspace(-2, 2, 81)):
+        at = np.log(lags[: len(apart[1])] * rate)
+        known = (at > -0.01) & (at < np.log(lags[len(apart[0]) - 1]) + 0.01)
+        if known.sum() > 1:
+            off = np.interp(at[known], np.log(lags[: len(apart[0])]), apart[0]) - np.array(apart[1])[known]
+            best = min(best, (float(np.sqrt((off**2).mean())), float(rate)))
+    return best[1] if abs(np.log(best[1])) > 0.5 else None
+
+
 def _camera(s: Stretch, job: Job) -> tuple[list[Event], bool]:
     """Pans, zooms, turns and shakes that a viewer would notice, and whether the picture sways as if hand-held."""
-    centre = np.array([(s.w - 1) / 2, (s.h - 1) / 2, 1])
+    centre = s.middle
     steps = np.zeros((len(s), 4))
     for i in range(1, len(s)):
         m = s.carry(i - 1, i)
@@ -1344,6 +1515,20 @@ def _fixed(s: Stretch, a: int, b: int) -> list[int] | None:
     count, near = cv2.connectedComponents(cv2.dilate(held, np.ones((15, 15), np.uint8)))
     near *= held
     return _mask_box(near == np.bincount(near.ravel(), minlength=count)[1:].argmax() + 1, s.ratio)
+
+
+def _rest(s: Stretch) -> dict:
+    """The camera when it makes no move worth telling: still, or a little to and fro as one that is held or stabilised."""
+    way, ms, window = np.array([(at @ s.middle - s.middle)[:2] for at in s.path]), s.ms - s.ms[0], round(130 / s.frame_ms)
+    calm = np.column_stack([_smooth(line, window) for line in way.T])
+    reach = np.ptp(np.percentile(calm, (2, 98), axis=0), axis=0)
+    if reach.max() < 0.3 or (way - calm).std(0).max() > 0.15 * reach.max():
+        return {"camera": "still"}
+    line = calm[:, reach.argmax()]
+    line = line - np.polyval(np.polyfit(ms, line, 1), ms)
+    turns = len(_turns(line, 0.25 * np.ptp(line))) - 2
+    data = {"across": round(float(reach[0] * s.ratio), 1), "down": round(float(reach[1] * s.ratio), 1)} | ({"every": round(2 * float(ms[-1]) / (turns + 1))} if turns > 3 else {})
+    return {"camera": "sways" if reach.max() < 0.01 * s.w else "drifts", "sway": data}
 
 
 def _shifts(zoom: Event, pan: Event, short: float) -> bool:
@@ -1426,11 +1611,13 @@ def _stretch(job: Job, a: float, b: float) -> tuple[list[Event], dict]:
     if len(s) < 3:
         return [], {}
     active = _activity(s)
-    pace = np.array([0.0, *(s.moved(i - 1, i) for i in range(1, len(s)))]) / s.frame_ms
     camera, sways = _camera(s, job)
     things, about = _things(s, active, sways)
+    within = slice(s.index[0], s.index[-1] + 1)
+    pace = np.array([0.0, *(s.moved(i - 1, i) for i in range(1, len(s)))]) / s.frame_ms
     joins = job.of("cut", "transition", "flash")
     things = [e for e in things if e.data.get("style") != "cut" or not any(j.start - 100 < e.start < j.end + 100 for j in joins)]
+    freezes = _freezes(s, job, active, pace)
     speeds = _speeds(s, pace, job.scan.diff[s.index])
     if speeds:  # one steady drift seen at changing speed
         drifts = [e for e in camera if e.data["move"].startswith(("pan", "tilt"))]
@@ -1439,7 +1626,8 @@ def _stretch(job: Job, a: float, b: float) -> tuple[list[Event], dict]:
         for drift in drifts[:1]:
             drift.end = max(e.end for e in drifts)
             drift.data = {k: drift.data[k] for k in ("move", "made_by")} | {"amount": round(sum(e.data["amount"] for e in drifts), 1), "ease": "linear"}
-    return camera + things + speeds + _freezes(s, job, active, pace), about | ({} if camera else {"camera": "still"})
+    speeds += [e for e in _leaps(s, job.scan.luma[s.index], freezes) if all(abs(e.start - x.start) > 1000 for x in speeds)]
+    return camera + things + speeds + freezes, about | _paced(job.scan.repeat[within], job.scan.ms[within]) | ({} if camera else _rest(s))
 
 
 def run(job: Job) -> None:
@@ -1449,6 +1637,9 @@ def run(job: Job) -> None:
         job.events += events
         if shot:
             shot.data |= about
-    for kind, words in (("camera", "camera movement"), ("move", "things that travel, scale or turn inside a shot"), ("freeze", "frozen footage"), ("speed", "changes of playback speed")):
+    for shot in job.of("shot"):
+        if any(e.start < shot.end and e.end > shot.start for e in job.of("camera")):  # still in one part of it only
+            shot.data = {k: v for k, v in shot.data.items() if k not in ("camera", "sway")}
+    for kind, words in (("camera", "camera movement"), ("move", "things that travel, scale or turn inside a shot"), ("freeze", "frozen footage"), ("speed", "sudden changes of playback speed")):
         if not job.of(kind):
             job.absent.append(words)

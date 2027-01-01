@@ -635,7 +635,7 @@ class Brief:
         if key == "movement":
             return {"still": "nothing moves"}.get(d, f"{d} movement") if isinstance(d, str) else ""
         if key == "camera":
-            return "camera still" if d == "still" else ""
+            return {"still": "camera still", "sways": "camera sways a little", "drifts": "camera drifts, as when held by hand"}.get(d, "")
         return f"mostly {' and '.join(list(dict.fromkeys(colour(c) for c in d))[:2])}" if d and self.detail >= 2 else ""
 
     @cached_property

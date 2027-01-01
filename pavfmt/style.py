@@ -183,7 +183,7 @@ class Video:
     def movement(self) -> None:
         camera, moves, n = [e for e in self.events["camera"] if e["data"].get("made_by") != "camera"], self.events["move"], self.numbers
         zooms = [e for e in camera if e["data"]["move"].startswith("zoom") and e["data"].get("made_by") == "edit"]
-        n["still"] = self.share(sum(s["data"].get("camera") == "still" for s in self.shots), len(self.shots))
+        n["still"] = self.share(sum(s["data"].get("camera") in ("still", "sways") for s in self.shots), len(self.shots))
         n["zooms"] = self.share(sum(any(s["start"] <= z["start"] + 1 < s["end"] for z in zooms) for s in self.shots), len(self.shots))
         n["zoom"] = median(max(z["data"]["amount"], 1 / z["data"]["amount"]) for z in zooms) if zooms else None
         n["moves"], n["move"] = self.a_minute(len(moves)), median(self.last("move")) if moves else None

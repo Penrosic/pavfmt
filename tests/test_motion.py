@@ -64,6 +64,13 @@ def test_a_curve_is_named_and_its_ends_are_found(ease):
     assert fit["start"] == pytest.approx(410, abs=17) and fit["end"] == pytest.approx(1010, abs=17)
 
 
+def test_what_speeds_up_until_it_is_cut_off_is_not_slow_at_both_ends():
+    ms = np.arange(225) * 1000 / 30
+    line = np.log(1 + 0.3 * (ms / 7500) ** 3)[:, None] * 135
+    assert fit_ease(ms, line, 1000, ms[-1])["ease"] == "in"
+    assert fit_ease(ms, line[::-1], 0, 6500)["ease"] == "out"
+
+
 def test_a_card_slides_in_and_lands_on_time(tmp_path):
     ground = view(textured(1))
     frames = [card(ground, -80 + 320 * ease_out((k - 10) / 18), 300) if k > 10 else ground for k in range(45)]
@@ -210,6 +217,10 @@ def test_a_picture_that_flickers_is_told_once(tmp_path):
     job = moved(tmp_path / "a.mp4", [np.clip(picture * light[k] + rng.normal(0, 2, picture.shape), 0, 255).astype(np.uint8) for k in range(75)])
     (flicker,) = job.of("move", "appear", "vanish", "change")
     assert flicker.data["times"] > 10 and flicker.end - flicker.start > 2000
+    rests = np.where((np.arange(150) // 25) % 2 == 0, np.resize(light, 150), 1)  # it rests, and starts again, with a single jump in a rest
+    rests[95:] *= 1.05
+    job = moved(tmp_path / "b.mp4", [np.clip(picture * rests[k] + rng.normal(0, 2, picture.shape), 0, 255).astype(np.uint8) for k in range(150)])
+    assert len(job.of("move", "appear", "vanish", "change")) == 1
 
 
 def test_things_that_touch_but_come_apart_in_time_are_two_and_a_wipe_is_one(tmp_path):
@@ -231,6 +242,61 @@ def test_stragglers_scattered_over_a_thing_do_not_split_it():
     cells = active.any(0)
     tube = motion.Tube(1, 9, (0, 0, 48, 48), cells, 40.0)
     assert motion._staggered(SimpleNamespace(ms=np.arange(12) * 33.3, w=48, h=48, apart=lambda a, b: np.zeros((48, 48), np.uint8)), active, tube) == [tube]
+
+
+def test_footage_that_suddenly_runs_faster_is_told_and_a_busier_corner_is_not(tmp_path):
+    rng, picture = np.random.default_rng(3), textured(12).astype(np.float32)
+    waves = [(rng.uniform(0.01, 0.04, 2), rng.uniform(0.5, 2.5), rng.uniform(0, 6)) for _ in range(12)]
+    y, x = np.mgrid[:H, :W]
+
+    def scene(clock: float, corner: float) -> np.ndarray:
+        there = np.where((y < 200) & (x < 160), corner, clock)
+        return np.clip(view(picture) + sum(9 * np.sin(a * x + b * y + speed * there + at) for (a, b), speed, at in waves), 0, 255).astype(np.uint8)
+
+    whole = moved(tmp_path / "a.mp4", [scene(t := (k if k < 40 else 40 + 4 * (k - 40)) / 30, t) for k in range(80)])
+    (speed,) = whole.of("speed")
+    assert speed.start == pytest.approx(40 / 30 * 1000, abs=67) and speed.data["to"] == pytest.approx(4, abs=1)
+    assert not moved(tmp_path / "b.mp4", [scene(k / 30, (k if k < 40 else 40 + 4 * (k - 40)) / 30) for k in range(80)]).of("speed")
+
+
+def test_a_bar_that_grows_does_not_slide_and_a_flat_card_from_the_edge_does(tmp_path):
+    def tall(k):
+        return round(300 * ease_out((k - 15) / 18))
+
+    (bar,) = moved(tmp_path / "a.mp4", [page((90, 500 - tall(k), 60, tall(k), 150)) for k in range(50)]).of("move", "appear", "vanish", "change", "camera")
+    assert bar.kind == "appear" and (bar.data["style"], bar.data["direction"], bar.data["ease"]) == ("wipe", "up", "out")
+    assert (bar.start, bar.end) == pytest.approx((500, 1100), abs=20)
+    right = [round(300 * ease_out((k - 15) / 18)) for k in range(50)]
+    assert moved(tmp_path / "b.mp4", [page((max(0, x - 200), 200, min(x, 200), 120, 110)) for x in right]).of("appear")[0].data["style"] == "slide"
+
+
+def test_a_camera_that_sways_is_not_still_and_makes_no_move(tmp_path):
+    picture = textured(14)
+    swaying = [view(picture, dx=1.5 * np.sin(k / 30 * 2 * np.pi / 1.2), dy=0.8 * np.cos(k / 30 * 2 * np.pi / 1.2)) for k in range(120)]
+    job = moved(tmp_path / "a.mp4", swaying)
+    assert not job.events
+    s = motion.Stretch(job, 0, 5000)
+    rest = motion._rest(s)
+    assert rest["camera"] == "sways" and rest["sway"]["across"] == pytest.approx(3, abs=0.6) and rest["sway"]["every"] == pytest.approx(1200, abs=250)
+    assert motion._rest(motion.Stretch(moved(tmp_path / "b.mp4", [view(picture)] * 30), 0, 1000)) == {"camera": "still"}
+
+
+def test_like_cards_at_a_steady_pace_are_a_series_and_at_an_uneven_one_not():
+    def cards(starts, wide=100):
+        return [motion._event("appear", at, at + 300, 0.9, 16, box=[120 * n, 50, wide + n, 80], style="slide") for n, at in enumerate(starts)]
+
+    even, uneven = cards((1000, 1083, 1167, 1250)), cards((1000, 1080, 1290, 1330))
+    for events in (even, uneven):
+        motion._series(events, 1000 / 60)
+    assert [e.data["series"] for e in even] == [[1, 4], [2, 4], [3, 4], [4, 4]] and {e.data["gap"] for e in even} == {83}
+    assert not any("series" in e.data for e in uneven)
+
+
+def test_pictures_held_for_two_frames_are_told_and_film_in_a_faster_file_is_not():
+    ms = np.arange(96) * 1000 / 24
+    assert motion._paced(np.arange(96) % 2 == 1, ms) == {"pictures_per_second": 12.0}
+    assert not motion._paced(np.arange(150) % 5 == 4, np.arange(150) * 1000 / 30)
+    assert not motion._paced(np.ones(96, bool), ms) and not motion._paced(np.zeros(96, bool), ms)
 
 
 def test_no_part_of_a_shot_is_left_out_beside_its_fades():
@@ -263,3 +329,12 @@ def test_a_slow_flicker_starts_with_its_first_step(tmp_path, soft):
     job = moved(tmp_path / "a.mp4", [(picture * (1 - 0.4 * dark(k))).astype(np.uint8) for k in range(135)])
     (flicker,) = job.of("move", "appear", "vanish", "change")
     assert flicker.start == pytest.approx(533, abs=34) and flicker.end == pytest.approx(3500 + soft * 33, abs=34) and flicker.data["times"] == 2
+
+
+def test_a_clock_is_told_once_and_a_large_picture_that_changes_every_time():
+    def changes(box):
+        return motion._ticks([motion._event("change", at, at, 0.8, 16, box=box, style="cut") for at in (1000, 2000, 3000, 4000)], (1440, 900))
+
+    (clock,) = changes([1347, 870, 17, 12])
+    assert (clock.start, clock.end, clock.data["times"], clock.data["every"]) == (1000, 4000, 4, 1000)
+    assert len(changes([100, 100, 700, 500])) == 4
