@@ -978,6 +978,8 @@ class Check:
 
         def same(start: float, end: float) -> bool:
             start, end, k = max(0, start), min(end, self.a.length), self.a.shot_at((start + end) / 2)
+            if start >= end:  # the original is over by then
+                return False
             near = gap[(ms > start - 300) & (ms < end + 300)]
             louder = float(np.median(near)) if len(near) else whole
             tries = [(0.0, start, end)]
@@ -1231,7 +1233,7 @@ def beside(check: Check) -> str:
     for role in ("caption", "title"):
         looks = [x.styles.get(role) for x in brief]
         if any(looks):
-            place = lambda v: f"{many(round(v['words']), 'word')} at a time, {v.get('colour', '')}" + (f", letters {v['tall']:.1%} of the height, at {v['at']:.0%} of it" if "at" in v else "")
+            place = lambda v: f"{many(round(v['signs']), 'character') if 'signs' in v else many(round(v['words']), 'word')} at a time, {v.get('colour', '')}" + (f", letters {v['tall']:.1%} of the height, at {v['at']:.0%} of it" if "at" in v else "")
             for v, side in zip(looks, (a, b)):
                 if v and "middle" in v and "height" in v:
                     v |= {"at": v["middle"] / side.source["height"], "tall": v["height"] / side.source["height"]}

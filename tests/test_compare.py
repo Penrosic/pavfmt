@@ -259,6 +259,7 @@ class Film:
         return self
 
     def audio(self, rate, channels, start=0, end=12000):
+        assert 0 <= start <= end, "a stretch of negative length"
         return self.sound[round(start * 48) : round(end * 48), None]
 
     def frames(self, start=0, end=12000, pick=(), width=None):
@@ -352,6 +353,16 @@ def test_the_sound_overrules_an_effect_that_was_heard_in_only_one(pack):
     assert "same. All" in compare(a, b)
     b.media = Film(knock=8000)
     assert len(faults(compare(a, b))) == 1
+
+
+def test_a_sound_after_the_end_of_the_original_is_told(pack):
+    longer = [*SHOTS[:-1], (6, 3500)]
+    a, b = pack("a"), pack("b", longer, [*THINGS, effect(13_000)])
+    a.media, b.media = Film(), Film()
+    b.media.sound = np.concatenate([b.media.sound, b.media.sound[: round(1.5 * 48000)]])
+    told = compare(a, b)
+    assert "S06 is 1.50 s too long" in told and "Sound at 13.00 is not in the original" in told, told
+    assert "the original above, the copy below" in compare(a, b, 2)
 
 
 def test_a_stretch_that_is_quieter_is_told_from_when_to_when_and_by_how_much(pack):
@@ -469,6 +480,13 @@ def test_two_different_edits_are_set_side_by_side(pack):
     assert told.startswith("Not a copy: 0 of 30 shots of b.mp4 are in a.mp4") and not faults(told)
     assert "| median shot | 2.00 s | 0.42 s |" in told and "| first cut | 2.00 | 0.40 |" in told
     assert "| first text | 2.50 | 0.00 |" in told and "voices" not in told
+
+
+def test_captions_without_spaces_are_set_side_by_side_by_their_signs(pack):
+    quick = [(n + 30, 400 + 10 * (n % 5)) for n in range(30)]
+    captions = lambda words: [text(words, 1000 * k, 1000 * k + 900, role="caption") for k in range(5)]
+    told = compare(pack("a", things=captions("今天天气很好")), pack("b", quick, captions("so good today")))
+    assert "| captions | 6 characters at a time" in told and "| 3 words at a time" in told, told
 
 
 def test_a_fault_is_shown_side_by_side(pack):
