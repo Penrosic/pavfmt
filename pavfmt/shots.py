@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections import defaultdict
+from collections.abc import Iterable
 
 import cv2
 import numpy as np
@@ -23,6 +24,7 @@ def run(job: Job) -> None:
     joins = film.fades(flashes)
     joins += film.rushes(flashes + joins)
     cuts = film.cuts(flashes + joins)
+    joins += film.emptied(flashes + joins, cuts)
     joins += film.blends(sorted(flashes + joins + film.arrivals + [(t, t) for t in cuts], key=lambda j: j[:2]))
     joins.sort(key=lambda j: j[0])
     found = [film.event("flash", a, b, conf, **data) for a, b, conf, data in flashes]
@@ -210,6 +212,26 @@ class Film:
                         found = [f for f in found if f not in double] + [(*span, 0.95, {"type": name})]
         return found
 
+    def emptied(self, taken: list[tuple], cuts: Iterable[int]) -> list[tuple]:
+        """Everything on a page goes, and something else comes: a new scene, though the page itself stays."""
+        near, later, found = round(700 / self.frame_ms), round(1500 / self.frame_ms), []
+        low = np.array([x < 0.5 * min(self.spread[max(0, t - near) : t + 1].max(), self.spread[t : t + later].max()) for t, x in enumerate(self.spread)])
+        for p, q in runs(low):
+            if q - p < 3 or any(a < q and p < b for a, b, *_ in taken) or found and p < found[-1][1] + near:
+                continue
+            full, before = self.spread[max(0, p - near) : p + 1], max(0, p - near)
+            a = before + int(np.flatnonzero(full > 0.93 * full.max())[-1])
+            b = p + int(np.flatnonzero(self.spread[p:q] < 1.2 * self.spread[p:q].min() + 0.2)[0])
+            rise = self.spread[q : q + later]
+            if not len(rise) or b - a < 2 or (b - a) * self.frame_ms > 1200:
+                continue
+            c = q + int(np.flatnonzero(rise > 0.9 * rise.max())[0])
+            if a * self.frame_ms < 500 or any(a - 3 < t < c + 3 for t in cuts):
+                continue
+            if self.page(b, b) > 0.6 and not self.goes_on(a, c) and not self.same(a, c):
+                found.append((a + 1, b, 0.8, {"type": "fade_out"}))
+        return found
+
     def on_a_page(self, a: int, b: int) -> bool:
         """Most of the picture stays just as it is: a card or a title comes or goes on an empty page, and no picture fades."""
         rows, cols = np.minimum(self.bars[a], self.bars[b]).reshape(2, 2).any(1)
@@ -253,6 +275,8 @@ class Film:
                 data = {"type": "zoom"}
             elif abs(travel[side]) > 0.3 and one_way and self.smear(a, end)[side] > 0.5:
                 data = {"type": "whip", "direction": way}
+            elif max(np.median(x) for x in (self.leap[max(0, a - 6) : a], self.leap[b : b + 6]) if len(x)) > 0.5 * np.median(self.leap[a:end]):
+                continue  # the camera goes as fast before or after: nothing is pushed in
             elif 0.6 < abs(travel[side]) < 1.25 and one_way and self.alien[a:b].max() < 0.6:
                 data = {"type": "push", "direction": way}
             else:
@@ -484,7 +508,8 @@ class Film:
             inside = a + np.flatnonzero(clear) if clear.any() else np.arange(a, b)
             still = inside[np.argsort(self.scan.diff[inside], kind="stable")[: max(1, len(inside) // 4)]]
             face = int(still[np.abs(still - inside.mean()).argmin()])
-            like = [k for k, other in enumerate(setups, 1) if self.recoloured(other, face) < 8]
+            blank = self.spread[face] < 4  # an empty picture is no view that anyone comes back to
+            like = [k for k, other in enumerate(setups, 1) if not blank and self.spread[other] >= 4 and self.recoloured(other, face) < 8]
             setup = setup if a in kept else next((k for k in like if self.same(setups[k - 1], face)), None)
             if setup is None:
                 setups.append(face)

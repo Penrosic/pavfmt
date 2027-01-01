@@ -222,3 +222,18 @@ def test_a_shot_has_the_colours_a_viewer_names_without_the_bars(tmp_path):
     assert told(sand, sky, bar=30) == told(sand, sky) == ["orange", "blue"]
     assert told((0.6, 8, 8, 10), (0.4, 240, 150, 60)) == ["orange", "black"]  # a low sun behind dark houses
     assert told((0.8, 30, 42, 26), (0.2, 90, 92, 96)) == ["dark green"]  # a wood from above
+
+
+def test_a_page_that_is_emptied_and_filled_again_is_two_scenes(tmp_path):
+    first, second, bare = page((60, 120, 300, 103), (120, 440, 150, 104)), page((200, 300, 240, 105)), page()
+    gone = [cv2.addWeighted(first, 1 - k / 9, bare, k / 9, 0) for k in range(1, 9)]
+    comes = [cv2.addWeighted(bare, 1 - k / 9, second, k / 9, 0) for k in range(1, 9)]
+    events, _ = found(tmp_path / "a.mp4", [first] * 30 + gone + [bare] * 8 + comes + [second] * 30)
+    assert [e[3]["type"] for e in events if e[0] == "transition"] == ["fade_out"] and len([e for e in events if e[0] == "shot"]) == 2
+
+
+def test_black_is_no_view_to_come_back_to(tmp_path):
+    a, black = view(textured(106)), np.full((640, 480), 6, np.uint8)
+    events, _ = found(tmp_path / "a.mp4", [black] * 20 + [a] * 20 + [black] * 20)
+    views = [e[3]["setup"] for e in events if e[0] == "shot"]
+    assert len(views) == len(set(views)) == 3
