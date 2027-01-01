@@ -910,7 +910,7 @@ def run(job: Job) -> None:
             add("silence", a, b, 1.0, 10, "level")
         job.absent.append("sound: the track is there but silent")
         return
-    spoken, parts = hearing.voice_alone(sound, job.of("word")), stretches(len(sound) // 48)
+    spoken, parts = job.once(hearing.voice), stretches(len(sound) // 48)
     power, voice, lifted = (room((len(sound) // (48 * STEP) + 1, 64), np.float32) for _ in range(3))
     for part in parts:
         cut = slice(part.low * 48, part.high * 48 if part is not parts[-1] else None)

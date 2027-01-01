@@ -506,7 +506,7 @@ def test_a_long_sound_is_worked_through_in_stretches_that_meet(monkeypatch):
 
     def told(cuts):
         monkeypatch.setattr(sound, "stretches", lambda _: [sound.Stretch(*c) for c in cuts])
-        made = SimpleNamespace(audio=both(x), mono16=np.zeros(24 * 16000), media=SimpleNamespace(duration_ms=24000), events=[], absent=[], once=lambda f: {})
+        made = SimpleNamespace(audio=both(x), mono16=np.zeros(24 * 16000), media=SimpleNamespace(duration_ms=24000), events=[], absent=[], once=lambda f: {} if f is sound.ahead else f(made))
         events = [Event("music", "beat", 500.0 * i, 500.0 * i, data={"down": i % 4 == 0}) for i in range(32)] + [Event("music", "music", 0, 16000)]
         made.of = lambda *kinds: [e for e in events if e.kind in kinds]
         monkeypatch.setattr(sound, "ambience", lambda *_: [])

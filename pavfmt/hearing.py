@@ -201,6 +201,11 @@ def over_time(job) -> tuple[np.ndarray, np.ndarray]:
 SIZE, HOP, LATE = 960, 480, 4  # the enhancer reads 20 ms windows every 10 ms and answers four windows later
 
 
+def voice(job) -> np.ndarray:
+    """The voice in the whole sound, for `job.once`: music and effects are both heard without it."""
+    return voice_alone(job.audio, job.of("word"))
+
+
 def voice_alone(sound: np.ndarray, words: list) -> np.ndarray:
     """An estimate of the voice in all channels added, sample for sample, zero away from the words."""
     out = room((len(sound),), np.float32)

@@ -81,6 +81,28 @@ def trim(span: tuple[float, float], power: np.ndarray) -> tuple[float, float]:
     return max(start, span[0]), min(end, span[1])
 
 
+def end_under_voice(job: Job, power: np.ndarray, alone: np.ndarray, low: float, high: float) -> float:
+    """Where music ends that breaks off while somebody speaks and does not come back before `high`. `trim` only hears the voice there.
+
+    26 dB under itself is deeper than any dip, and what is left of a voice can only add to it. `alone` are the rows of `power` without words.
+    """
+    rows = np.arange(int(low * 100), min(int(high * 100), len(power)))
+    level, heard = hearing.db(power[rows].sum(1)), alone[rows]
+    if not heard.any():
+        return high
+    least = np.percentile(level[heard], 90) - 26
+    last = low + np.flatnonzero(heard & (level > least))[-1] / 100
+    if high - last < 1:
+        return high
+    cut = slice(int(max(last - 1, 0) * hearing.RATE), int(high * hearing.RATE))
+    rest, centres = hearing.mel(job.audio[cut].mean(1) - job.once(hearing.voice)[cut], 2048, 240, 40)  # 200 rows a second
+    level = hearing.db(rest[: len(rest) // 20 * 20].sum(1).reshape(-1, 20).mean(1))
+    last = np.flatnonzero(hearing.rank_near(level, 3, 7) > least)[-1:] / 10 + 0.1  # a hiss the voice leaves behind is short
+    if not len(last) or len(level) / 10 - last[0] < 1:
+        return high
+    return cut.start / hearing.RATE + steps(rest, centres, last[0], 0.5, False)[0]
+
+
 def is_music(part: np.ndarray, beats: list[float]) -> bool:
     """A few booms also score as music and draw beats from the model. Music sounds without a break, or strikes on most of its beats."""
     level = hearing.levels(part[:, None])
@@ -826,6 +848,7 @@ def run(job: Job) -> None:
                 mine = [p for p in mine if np.mean([b[3] for b in p["beats"]]) > 0.5]
                 sure = [b[0] for p in mine for b in p["beats"] if b[3] > 0.8]
                 a, b = min([a, *sure[:1]]), max([b, *sure[-1:]])
+                b = end_under_voice(job, power, alone, a, b)  # the beat model counts on for a moment when the music is out
                 for p in mine:
                     p["beats"] = [row for row in p["beats"] if a <= row[0] <= b]
                 found.append((a, b, [p for p in mine if p["beats"]]))

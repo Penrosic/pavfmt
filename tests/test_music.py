@@ -2,6 +2,7 @@ import tracemalloc
 from types import SimpleNamespace
 
 import numpy as np
+import pytest
 
 from pavfmt import hearing, music
 from pavfmt.core import Event
@@ -287,6 +288,25 @@ def plucked(times, seconds=40):
         at = int(at * RATE)
         sound[at : at + len(note)] += note[: len(sound) - at]
     return sound.astype(np.float32)
+
+
+@pytest.mark.parametrize(("under", "back", "end"), [(0.0, 9, 5.0), (0.15, 9, 9.0), (0.0, 7, 9.0)], ids=["it stops", "it makes way", "it comes back"])
+def test_music_that_breaks_off_under_a_voice_ends_there(monkeypatch, under, back, end):
+    rng, t = np.random.default_rng(2), np.arange(9 * RATE) / RATE
+    chord = 0.1 * sum(np.sin(2 * np.pi * f * t) for f in (110, 220, 277, 330)) * np.where((t < 5) | (t > back), 1, under)
+    voice = np.where(t > 4.9, 0.3, 0) * np.sin(2 * np.pi * 150 * t) * (1 + np.sin(2 * np.pi * 4 * t)) + np.where(t > 4.9, rng.normal(0, 0.02, len(t)), 0)
+    words = [Event("voice", "word", a, a + 290) for a in range(4900, 8900, 300)]
+    both = (chord + voice + rng.normal(0, 1e-5, len(t))).astype(np.float32)
+    job = SimpleNamespace(audio=np.stack([both, both], 1), mono16=np.zeros(16000, np.float32), events=[], absent=[], of=lambda *kinds: words if "word" in kinds else [])
+    job.once = lambda work: work(job)
+    monkeypatch.setattr(music, "music_spans", lambda job: ([(0.0, 9.0)], np.zeros(527)))
+    monkeypatch.setattr(music, "beat_logits", lambda mono: answers(even(120, 0, 9), 9))  # it goes on counting after the last beat
+    monkeypatch.setattr(hearing, "voice_alone", lambda sound, words: 0.99 * voice.astype(np.float32))
+    monkeypatch.setattr(hearing, "names", lambda: [])
+    music.run(job)
+    (found,) = [e for e in job.events if e.kind == "music"]
+    assert abs(found.end / 1000 - end) < 0.1
+    assert max(e.start for e in job.events if e.kind == "beat") <= found.end
 
 
 def test_notes_on_one_grid_are_a_pulse_without_drums():
