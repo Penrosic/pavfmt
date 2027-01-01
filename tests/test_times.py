@@ -56,6 +56,26 @@ def test_a_clock_or_a_bare_number_is_a_time_only_inside_the_video():
     assert times.read("18:42", math.inf) == (1_122_000, 1_122_000)
 
 
+def test_the_clock_stands_beside_the_seconds_from_two_minutes_on():
+    assert [times.on_clock(ms) for ms in (0, 119_999, 120_000, 1_325_400, 3_723_900)] == ["", "", " (2:00)", " (22:05)", " (1:02:03)"]
+
+
+def test_every_line_of_a_long_video_has_it_once():
+    from pavfmt import brief
+
+    event = lambda kind, a, b, track, **data: {"id": f"{kind}{a}", "track": track, "kind": kind, "start": a, "end": b, "data": data}
+    shots = [event("shot", t, t + 100_000, "picture", n=t // 100_000 + 1) | {"id": f"S{t // 100_000 + 1:02d}"} for t in range(0, 1_400_000, 100_000)]
+    said = [event(kind, a, a + 900, "voice", text=text, speaker="V1") for a, text in ((5000, "early"), (1_325_400, "late"), (1_325_950, "later")) for kind in ("speech", "word")]
+    source = {"file": "a.mp4", "width": 180, "height": 320, "fps": 25, "frames": 35_000, "duration": 1_400_000, "sound": True, "measured": ["shots", "speech"]}
+    made = {"source": source, "events": [*shots, *said], "parts": [[0, 700_000], [700_000, 1_400_000]]}
+    near = brief.around(made, 1_320_000, 1_327_000).splitlines()
+    assert near[0].startswith("1320.00-1327.00 (22:00) · S14") and [line.count("(22:0") for line in near[1:]] == [1, 0, 0, 0]  # not again while it is the same
+    assert brief.find(made, [], "late").startswith("1325.40-1326.30 (22:05) said in S14") and "(0:" not in brief.find(made, [], "early")
+    overview, part = brief.render(made, []), brief.render(made, [], 1)
+    assert "parts/02.md 700.00-1400.00 (11:40)" in overview and "  1325.40 (22:05) V1: “late”" in overview and "  5.00 V1: “early”" in overview
+    assert "part 2 of 2, 700.00-1400.00 (11:40)" in part and "S14 1300.00-1400.00 (21:40)" in part
+
+
 def pack(folder):
     shown = {"id": "text1", "track": "text", "kind": "text", "start": 2000, "end": 20_000, "data": {"text": "18:42", "box": [0, 0, 9, 9], "role": "label"}}
     shot = {"id": "S01", "track": "picture", "kind": "shot", "start": 0, "end": 24_000, "data": {"n": 1}}

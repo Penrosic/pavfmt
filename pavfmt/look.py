@@ -13,7 +13,7 @@ from .brief import clock, many, shots_of
 from .notes import at, inside
 from .pack import Pack
 from .sheets import INK, TILE, Cell, Track, capacity, fits, frame_at, full, grid, save, shape_for, sheet, shrink, slot, sound_picture, strip_times, tokens, write
-from .times import when
+from .times import on_clock, when
 
 SHEETS = 4  # the most one `look` may write
 
@@ -72,7 +72,7 @@ def look(pack: Pack, given: str, box: list[int] | None = None, every: bool = Fal
             name = f"look/{clock(f.ms)}{tail}.webp"
             cost = save(full(image), pack.folder / name)
             moved = "" if abs(f.ms - asked) < 6 else f" (asked {clock(asked)})"
-            lines.append(f"{pack.folder / name} · {cost:,} tokens · frame {f.index} at {clock(f.ms)}{moved}")
+            lines.append(f"{pack.folder / name} · {cost:,} tokens · frame {f.index} at {clock(f.ms)}{on_clock(f.ms)}{moved}")
         return "\n".join(lines)
     return stretch(pack, [inside(pack, *when(g)) for g in given.split()], box, every, fps, tail)
 
@@ -122,7 +122,7 @@ def drawn(pack: Pack, rows: list[list[int]], box, name: str, most: int = 1000) -
             continue
         file = pack.folder / f"{name}{f'_{n // per + 1}' if len(cells) > per else ''}.webp"
         cost = save(sheet(page, w, h, cols), file)
-        lines.append(f"{file} · {cost:,} tokens · {many(len(shown), 'frame')}, {clock(shown[0].ms)} to {clock(shown[-1].ms)}")
+        lines.append(f"{file} · {cost:,} tokens · {many(len(shown), 'frame')}, {clock(shown[0].ms)} to {clock(shown[-1].ms)}{on_clock(shown[0].ms)}")
     return "\n".join(lines)
 
 

@@ -150,7 +150,7 @@ def test_the_overview_finds_any_sentence_title_or_sudden_thing():
     overview = brief.render(made, [{"target": "P2W1", "start": 180_000, "end": 200_000, "from": "", "text": "A cook talks"}])
     assert len(made["parts"]) == 4 and len(overview) <= brief.LIMIT
     third = overview.split("parts/03.md")[1].split("parts/04.md")[0]
-    assert "  431.25 shows “NO LIMITS”" in third and "  300.00 3-frame insert S51" in overview
+    assert "  431.25 (7:11) shows “NO LIMITS”" in third and "  300.00 (5:00) 3-frame insert S51" in overview
     assert "\n  0.00 V1: “sentence number 0” · 6.00 “sentence number 1” · " in overview
     assert all(re.search(rf"\b{t}\.00 (V1: )?“sentence number {t // 6}”", overview) for t in range(0, 720, 6))
     assert "saw: A cook talks" in overview

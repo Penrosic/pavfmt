@@ -29,6 +29,13 @@ def when(text: str) -> tuple[float, float]:
     raise SystemExit(wrong)
 
 
+def on_clock(ms: float) -> str:
+    """The same moment as people read it, to stand behind the seconds from two minutes on."""
+    minutes, seconds = divmod(int(ms / 1000), 60)
+    hours, rest = divmod(minutes, 60)
+    return "" if minutes < 2 else f" ({hours}:{rest:02d}:{seconds:02d})" if hours else f" ({minutes}:{seconds:02d})"
+
+
 def _ends(text: str) -> tuple[float, float] | None:
     parts = [part.strip() for part in re.split("[-–—]", text)]
     found = [_moment(part) for part in parts]

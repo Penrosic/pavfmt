@@ -16,6 +16,7 @@ from itertools import accumulate, groupby
 from statistics import median
 
 from . import screens
+from .times import on_clock
 from .words import tokens
 
 LIMIT = 28_000  # characters. The tightest reader cuts what a command prints at about 10,000 tokens
@@ -631,7 +632,7 @@ class Brief:
         return "\n".join(lines)
 
     def heading(self, shot: dict) -> str:
-        head = f"{shot['id']} {span(shot)}"
+        head = f"{shot['id']} {span(shot)}{on_clock(shot['start'])}"
         if starts := shot["data"].get("starts"):
             return f"{head} · {len(starts)} very short shots, starting at {', '.join(map(clock, starts))}"
         if shot["data"].get("insert"):
@@ -1341,7 +1342,7 @@ def _write(timeline: dict, findings: list[dict], detail: int, part: int | None =
     b.is_part, b.overview, b.text_room = part is not None, bool(parts) and part is None, room
     title = f"# {b.source['file']} · pavfmt brief"
     if b.is_part:
-        title += f" · part {part + 1} of {len(parts)}, {clock(start)}-{clock(end)}"
+        title += f" · part {part + 1} of {len(parts)}, {clock(start)}-{clock(end)}{on_clock(start)}"
     how = b.how() + ("\n- This is the overview. Find the moment under Parts, then open that part and the picture that shows the moment, both in one step." if b.overview else "")
     out = [title, "\n".join([*b.facts(), b.reading()]).rstrip(), "## How to read this\n" + how]
     out += [f"## Pictures\n{files}"] if (files := b.files()) else []
@@ -1378,7 +1379,7 @@ def _absent(lines: list[str]) -> str:
 def _index(timeline: dict, findings: list[dict], n: int, part: list[float], room: int) -> str:
     """What to find in a part and when: titles, names, every sentence, sudden things. As full as the room allows."""
     b = Brief(timeline, findings, FULL, *part)
-    head = [f"parts/{n + 1:02d}.md {clock(part[0])}-{clock(part[1])}"]
+    head = [f"parts/{n + 1:02d}.md {clock(part[0])}-{clock(part[1])}{on_clock(part[0])}"]
     head += [f"{b.shots[0]['id']}-{b.shots[-1]['id']}"] if b.shots else []
     head += [many(len(b.of("effect")), "sound effect")] if "sound" in b.measured else []
     head += [", ".join("music" + (f" {d['tempo']:g} BPM{doubt(e)}" if d.get("tempo") else "") + f" {span(e)}" + (f" (the song of {clock(d['again'])})" if "again" in d else "") for e in map(b.song, b.of("music")[:4]) for d in [e["data"]])] if b.of("music") else []
@@ -1400,14 +1401,15 @@ def _index(timeline: dict, findings: list[dict], n: int, part: list[float], room
     lines.sort(key=lambda line: line[1])
     saw = [f"  saw: {f['text']}" for target, f in b.findings.items() if target.startswith(f"P{n + 1}W")][:4]
     for most, words in ((3, 99), (3, 20), (2, 20), (2, 10), (1, 10), (1, 6), (0, 6)):
-        rows, last = [], None
+        rows, last, minute = [], None, part[0] // 60_000
         for rank, ms, sort, text in lines:
             if rank <= most:
                 time, text = clock(ms), _first(text, words)
                 if last and last[1] == sort:  # neighbours of one sort share a line
                     rows[-1] += f" / {text}" if last[0] == time else f" · {time} {text}"
                 else:
-                    rows.append(f"  {time} {sort}{text}")
+                    rows.append(f"  {time}{on_clock(ms) if ms // 60_000 > minute else ''} {sort}{text}")  # once a minute: an overview has many lines
+                    minute = ms // 60_000
                 last = time, sort
         text = "\n".join([" · ".join(head), *rows, *saw])
         if len(text) <= room:
@@ -1468,13 +1470,16 @@ def around(timeline: dict, start: float, end: float, heard: bool = False) -> str
     moment = end - start < 1
     slack = 500 / timeline["source"]["fps"] if moment else 0
     shots = b.shots[max(0, bisect_right(b.starts, start + 1) - 1) : max(1, bisect_right(b.starts, max(end - 1, start + 1)))]
-    lines = [clock(start) + ("" if moment else f"-{clock(end)}") + " · " + ", ".join(f"{s['id']} {span(s)}" for s in shots)]
+    told_clock = on_clock(start)
+    lines = [clock(start) + ("" if moment else f"-{clock(end)}") + told_clock + " · " + ", ".join(f"{s['id']} {span(s)}" for s in shots)]
     now = [e for e in events if e["start"] <= end + slack and e["end"] >= start - slack]
     for e in now:
         err = f" ±{e['err']:.0f} ms" if e.get("err") else ""
         told = b.told(b.known(e)) + _numbers(e["data"])
         track = "" if told.startswith(e["track"]) else f"{e['track']}: "
-        lines.append(f"  {span(e)} {track}{told}{err}")
+        now_clock = on_clock(e["start"])
+        lines.append(f"  {span(e)}{now_clock if now_clock != told_clock else ''} {track}{told}{err}")
+        told_clock = now_clock
     if not now:
         lines.append("  nothing measured here")
     if moment:
@@ -1518,8 +1523,8 @@ def hits(timeline: dict, findings: list[dict], phrase: str, near: bool = True) -
         close = [(ratio, how, i, j) for how, row in rows.items() for ratio, i, j in _alike([token for token, _ in row], want, len(tokens(phrase)))]
         places = [place for _, *place in sorted(close, reverse=True)[:5]]
     shot_at = lambda ms: b.shots[max(0, bisect_right(b.starts, ms + 1) - 1)]["id"]
-    lines = [(f["start"], f["end"], f"{span(f)} a reader saw: {f['text']}") for f in noted]
-    lines += [(e["start"], e["end"], f"{span(e)} heard in {shot_at(e['start'])}: {e['data'].get('shape', 'background')}, perhaps {name}~{sure:.2f}") for e, name, sure in heard]
+    lines = [(f["start"], f["end"], f"{span(f)}{on_clock(f['start'])} a reader saw: {f['text']}") for f in noted]
+    lines += [(e["start"], e["end"], f"{span(e)}{on_clock(e['start'])} heard in {shot_at(e['start'])}: {e['data'].get('shape', 'background')}, perhaps {name}~{sure:.2f}") for e, name, sure in heard]
     for how, i, j in places:
         row = rows[how]
         first, last = row[i][1], row[j][1]
@@ -1528,7 +1533,7 @@ def hits(timeline: dict, findings: list[dict], phrase: str, near: bool = True) -
         around = " ".join(dict.fromkeys(e["data"]["text"] for _, e in row[max(0, i - 4) : j + 5])) if how == "said" else first["data"]["text"]
         shot = shot_at(first["start"])
         who = f" by {first['data']['speaker']}" if how == "said" and len(b.speakers) > 1 else ""
-        lines.append((first["start"], last["end"], f"{clock(first['start'])}-{clock(last['end'])} {how}{who} in {shot}: “{around}”"))
+        lines.append((first["start"], last["end"], f"{clock(first['start'])}-{clock(last['end'])}{on_clock(first['start'])} {how}{who} in {shot}: “{around}”"))
     return like, sorted(lines)
 
 
