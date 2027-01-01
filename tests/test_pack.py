@@ -343,7 +343,7 @@ def test_listen_cuts_the_sound_on_the_picture_clock(pack):
 def test_listen_tells_the_sudden_rises_of_a_busy_stretch_too(pack, monkeypatch):
     monkeypatch.setattr(look, "at", lambda *_, **more: "\n".join(f"line {i}" for i in range(90)))
     told = look.listen(pack, "0.5-2").splitlines()
-    assert "sudden rises" in told[-1] and "1.0" in told[-1] and len(told) == 83  # two files, 80 lines and this one
+    assert "10 more" in told[-2] and "sudden rises" in told[-1] and "1.0" in told[-1] and len(told) == 84  # two files and 80 lines before these
 
 
 def test_only_what_a_viewer_notices_is_told_and_the_rest_is_counted():

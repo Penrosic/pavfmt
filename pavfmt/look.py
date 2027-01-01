@@ -216,7 +216,8 @@ def listen(pack: Pack, given: str) -> str:
     heard = at(pack, given, heard=True).splitlines()
     known = [(e["start"] - start + before, max(e["end"], e["start"] + 40) - start + before) for e in pack.timeline["events"] if e["kind"] in ("word", "beat")]
     jumps = [(ms - before + start, by, band) for ms, by, band in rises(stereo.mean(1), known)]
-    del heard[80:]
+    if len(heard) > 81:
+        heard[80:] = [f"  and {len(heard) - 80} more: ask for a shorter stretch"]
     if told := [f"{clock(ms)} +{by:.0f} dB {band}" for ms, by, band in jumps if start <= ms < end]:
         heard.append(f"  sudden rises, but for words and beats, to 0.01 s: {', '.join(told)}")
     return f"{pack.folder / name}.webp · {cost:,} tokens\n{pack.folder / name}.wav · for a reader that can hear\n" + "\n".join(heard)

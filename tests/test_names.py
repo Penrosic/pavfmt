@@ -115,6 +115,11 @@ def test_a_title_is_no_name_and_the_name_comes_after_it(line):
     assert told(job(said(0, 1500, line))) == {"Anna Fenn": (True, None, "V1")}
 
 
+@pytest.mark.parametrize("line", ["She said, hi, I'm Anna Fenn.", "And he goes: my name is Anna Fenn.", "He was like I'm Anna Fenn."])
+def test_a_quoted_greeting_names_nobody(line):
+    assert told(job(said(0, 1500, line))) == {}
+
+
 def test_a_name_may_begin_like_a_title():
     assert told(job(said(0, 1500, "Hi, I'm Cora St. Clair."))) == {"Cora St. Clair": (True, None, "V1")}
     assert told(job(said(0, 1500, "Hi, I'm Drew."))) == {"Drew": (True, None, "V1")}

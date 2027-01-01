@@ -61,6 +61,7 @@ INTRODUCED = re.compile(
     rf"(?:(?P<hello>\b(?i:hi|hello|hey|hola|hallo|bonjour|ciao)\b[^.?!]{{0,20}})?\b(?i:i'm|i am)|(?P<name>\b(?i:my name is|my name's|me llamo|mi nombre es|je m'appelle|ich heiße|mein name ist|mi chiamo|meu nome é)))"
     rf"\s+(?:(?:{TITLES})\.?\s+)*(?P<who>{WORD}(?:\s+{WORD}){{0,2}})(?=[,.!?]|\s+(?:and|from|with|here|y|et|und|e)\b|$)"
 )
+QUOTED = re.compile(r"\b(?i:said|says|say|goes|like|told \w+)\W*$")  # before a greeting: it is somebody else's
 THANKED = re.compile(rf"\b(?i:thanks|thank you|over to you|welcome)(?: so much| very much)?,?\s+(?:(?:{TITLES})\.?\s+)*({WORD})(?=[,.!?]|$)")
 
 
@@ -243,7 +244,7 @@ def people(job: Job, spans: list[Span]) -> list[Who]:
             w.speaker = voice
             w.signs.append(("talks", next(e.start for e in job.of("speech") if e.data["speaker"] == voice)))
     for line in job.of("speech"):
-        if match := INTRODUCED.search(line.data["text"]):
+        if (match := INTRODUCED.search(line.data["text"])) and not QUOTED.search(line.data["text"][: match.start()]):
             introduced(found, match, line, spans)
         if match := THANKED.search(line.data["text"]):
             after = next((e.data["speaker"] for e in job.of("speech") if e.start > line.start and e.data["speaker"] != line.data["speaker"]), None)
