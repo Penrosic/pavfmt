@@ -67,7 +67,7 @@ def said(job: Job) -> list[Word]:
                 reader = loading[0].result()
                 list(pool.map(lambda part: reader.recognize(talk.clip(*part), sample_rate=RATE), talk.parts))  # `recognise` gets these answers at once
                 del reader
-            found = speech.recognise(talk.sound, talk.parts, talk.chance, loading, unread)
+            found = speech.recognise(talk.sound, talk.parts, talk.chance, loading, unread, job.warnings)
     finally:
         kept.close()
     later: dict[str, list] = {}

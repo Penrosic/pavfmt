@@ -363,6 +363,22 @@ def test_without_the_recogniser_it_is_still_told_when_somebody_speaks(monkeypatc
     assert job.warnings == ["A voice is heard at 0:01.3 to 0:03.2. What it says was not read."]
 
 
+def test_one_missing_language_model_costs_no_word_of_the_others(monkeypatch):
+    sound = np.concatenate([np.full(20 * RATE, v, np.float32) for v in (1, 2, 3, 2)])
+    chance, parts = np.ones(round(80 * RATE / speech.STEP)), [(0, 20), (20, 40), (40, 60), (60, 80)]
+    english = [f" {w}" for w in "and this is the end of it".split()]
+    texts = {1: (english, -0.01), 2: ([" nonsense", " for", " Russian"], -0.5), 3: ([" Well,", " thank", " you."], -0.05)}
+    reading(monkeypatch, texts, {2: ("ru", 0.9), 3: ("en", 0.9)})
+    monkeypatch.setattr(languages, "other_words", no_model)
+    found, unknown = speech.recognise(sound, parts, chance, [], None, lost := [])
+    assert [w.text for w in found] == [*"and this is the end of it Well, thank you.".split()] and unknown == {"Russian": [(20, 40), (60, 80)]}
+    assert lost == ["Words in another language were not read: the model could not be fetched."]
+    monkeypatch.setattr(languages, "Language", no_model)
+    found, unknown = speech.recognise(sound, parts, chance, [], None, lost := [])
+    assert [w.text for w in found] == [*"and this is the end of it Well, thank you.".split()] and list(unknown.values()) == [[(20, 40), (60, 80)]]
+    assert "could not be told" in list(unknown)[0] and lost == ["Which language is spoken was not told: the model could not be fetched."]
+
+
 def test_words_stay_when_only_the_models_for_voices_and_singing_are_missing(monkeypatch, tmp_path):
     monkeypatch.setattr(speech, "voice_chance", lambda sound, first: np.ones(125))
     monkeypatch.setattr(speech, "recognise", lambda *_: (words(("All", 0.5, 0.8, 1), ("here.", 0.9, 1.4, 1)), {}))

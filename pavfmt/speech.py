@@ -60,7 +60,7 @@ def run(job: Job) -> None:
         talk = Talk(sound, chance, PIECE if kept.known else LONGEST)
         curve = aside.submit(prosody.Curve, sound, [span for part in talk.parts for span in talk.spans(*part)])
         try:
-            words, unknown = recognise(talk.sound, talk.parts, talk.chance, loading)
+            words, unknown = recognise(talk.sound, talk.parts, talk.chance, loading, None, job.warnings)
         except models.Missing:
             heard = [(a * STEP / RATE, b * STEP / RATE) for a, b in runs(hearing.bridged(chance > 0.5, 10)) if b - a > 2]
             job.warnings.append(f"A voice is heard at {clock(heard, job.media.offset)}. What it says was not read.")
@@ -232,14 +232,16 @@ class Recalled:
         return SimpleNamespace(**self.known[key])
 
 
-def recognise(sound: np.ndarray, parts: list[tuple[float, float]], chance: np.ndarray, loading: list[Future] = [], unread: list | None = None) -> tuple[list[Word], dict[str, list[tuple[float, float]]]]:
+def recognise(sound: np.ndarray, parts: list[tuple[float, float]], chance: np.ndarray, loading: list[Future] = [], unread: list | None = None, lost: list[str] | None = None) -> tuple[list[Word], dict[str, list[tuple[float, float]]]]:
     """Every word with its times, and the stretches in a language nothing here can read. Takes the recogniser out of `loading`, so that nobody else keeps it in memory.
 
-    With `unread`, as for a quick look, what needs another recogniser is only noted there, and no stretch is read a second time."""
+    With `unread`, as for a quick look, what needs another recogniser is only noted there, and no stretch is read a second time.
+    What a model that is missing would have told is said in `lost`. The words of the main recogniser stay."""
     words, other, unknown = [], [], {}
     if not parts:
         return words, unknown
     language = before = None
+    lost = [] if lost is None else lost
     model = loading.pop().result() if loading else main_recogniser()
 
     def read(a: float, b: float, least: float = 0) -> None:
@@ -251,13 +253,13 @@ def recognise(sound: np.ndarray, parts: list[tuple[float, float]], chance: np.nd
             if only := languages.plainly(heard):
                 words.extend(timed(heard, a, b, only))
                 return
-            language = language or languages.Language()
+            language = language or models.unless_missing(lost, "Which language is spoken was not told", languages.Language) or (lambda _: ("", 0.0))
             name, sure = (name, sure) if name else language(clip)
             if sure < least:
                 return
             fluent = bool(heard.logprobs) and np.mean(heard.logprobs) > -0.1
             mixed = name == "hi" and sure >= 0.4  # Hindi and English together read as fluent nonsense in the main recogniser
-            if not mixed and (name in languages.KNOWN or sure < 0.4 or fluent):
+            if not mixed and (name in languages.KNOWN or name and sure < 0.4 or fluent):
                 words.extend(timed(heard, a, b, name if name in languages.KNOWN else "en"))
                 return
             before = name
@@ -277,7 +279,10 @@ def recognise(sound: np.ndarray, parts: list[tuple[float, float]], chance: np.nd
     if unread is not None:
         unread += other
     elif other:
-        words += [Word(text, start, end, prob, err, name) for text, start, end, prob, err, name in languages.other_words(sound, chance, other)]
+        read_there = models.unless_missing(lost, "Words in another language were not read", lambda: languages.other_words(sound, chance, other))
+        for a, b, name in other if read_there is None else ():
+            unknown.setdefault(languages.named(name), []).append((a, b))
+        words += [Word(text, start, end, prob, err, name) for text, start, end, prob, err, name in read_there or ()]
         words.sort(key=lambda w: w.start)
     return words, unknown
 

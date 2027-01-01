@@ -29,11 +29,11 @@ KNOWN = set("ar de el en es fr it ja ko nl pl pt vi zh".split())
 KNOWN_TO_OTHER = set("cs da fa fi hi hu id mk ms ro ru sv th tl tr".split())
 SCRIPTS = {name: re.compile(f"[{signs}]") for name, signs in (("ja", "\u3040-\u30ff"), ("ko", "\uac00-\ud7af"), ("el", "\u0370-\u03ff"), ("zh", "\u3400-\u9fff"))}
 COMMON = set("the a an and of to in is it that you for with this are was be we i at have not but they from as so my your our what".split())
-NAMES = {"hi": "Hindi", "ta": "Tamil", "te": "Telugu", "bn": "Bengali", "mr": "Marathi", "ur": "Urdu", "pa": "Punjabi", "gu": "Gujarati", "kn": "Kannada", "ml": "Malayalam", "uk": "Ukrainian", "he": "Hebrew"}
+NAMES = {"hi": "Hindi", "ta": "Tamil", "te": "Telugu", "bn": "Bengali", "mr": "Marathi", "ur": "Urdu", "pa": "Punjabi", "gu": "Gujarati", "kn": "Kannada", "ml": "Malayalam", "uk": "Ukrainian", "he": "Hebrew", "ru": "Russian", "tr": "Turkish", "th": "Thai", "id": "Indonesian", "cs": "Czech", "da": "Danish", "sv": "Swedish", "fi": "Finnish", "hu": "Hungarian", "ro": "Romanian"}
 
 
 def named(code: str) -> str:
-    return NAMES.get(code, f"a language with the code {code}")
+    return NAMES.get(code, f"a language with the code {code}" if code else "a language that could not be told")
 
 
 class Language:
@@ -118,11 +118,11 @@ def other_words(sound: np.ndarray, chance: np.ndarray, parts: list[tuple[float, 
     read = [model.recognize(sound[int(a * RATE) : int(b * RATE)], sample_rate=RATE) for a, b, _ in parts]
     del model
     gc.collect()
-    guide = recogniser(HINDI, "nemo-conformer-ctc", ["model.int8.onnx"], keep=True) if any(name == "hi" for *_, name in parts) else None
+    guide = models.unless_missing([], "", lambda: recogniser(HINDI, "nemo-conformer-ctc", ["model.int8.onnx"], keep=True)) if any(name == "hi" for *_, name in parts) else None  # without it their times are rough, and say so
     found = []
     for (a, b, name), heard in zip(parts, read):
         words, places = scored(heard), []
-        if name == "hi":
+        if guide and name == "hi":
             second = guide.recognize(sound[int(a * RATE) : int(b * RATE)], sample_rate=RATE)
             words, places = settled(words, scored(second)), guided(second)
         if not words:
