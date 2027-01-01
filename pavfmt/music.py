@@ -150,7 +150,7 @@ def beat_logits(mono: np.ndarray) -> np.ndarray:
 
 def chance(raw: np.ndarray) -> np.ndarray:
     """A raw answer of the model as a chance, 0 to 1."""
-    return 1 / (1 + np.exp(-raw))
+    return 1 / (1 + np.exp(-np.clip(raw, -50, 50)))
 
 
 def follow_beats(sure: np.ndarray, fastest: float = 215) -> tuple[np.ndarray, np.ndarray]:

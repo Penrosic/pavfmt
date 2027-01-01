@@ -452,3 +452,8 @@ def test_a_jingle_after_silence_keeps_its_length(click):
     power[:click * 5] = power[300:] = 1e-2
     start, end = music.trim((0.0, 5.0), power)
     assert start < 3.1 and end > 4.9
+
+
+def test_what_the_model_rules_out_is_no_warning():
+    with np.errstate(all="raise"):
+        assert music.chance(np.array([-99, 0, 99], np.float32)).round(3).tolist() == [0, 0.5, 1]
