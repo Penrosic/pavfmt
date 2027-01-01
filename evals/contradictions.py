@@ -55,7 +55,7 @@ class Told:
         self.by_id = {e["id"]: e for e in timeline["events"]}
         self.shots, self.tick, self.length = shots_of(timeline), 1000 / self.source["fps"], self.source["duration"]
         self.brief = brief
-        self.not_found = brief.partition("## Looked for")[2]
+        self.not_found = brief.partition("## None found")[2]
         judge = Brief(timeline, [], 3, 0, self.length)
         self.seen = {e["id"]: e["track"] != "picture" or e["kind"] in ("shot", "cut") or judge.notice(e) >= SEEN and not judge.faint(e) for e in self.events}
 

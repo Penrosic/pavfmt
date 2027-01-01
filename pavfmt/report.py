@@ -32,7 +32,7 @@ LANES = {
     "music": ("music", "section", "stop"),
 }
 ELSEWHERE = {"shot", "cut", "name", "word", "pause", "breath", "beat", "loudness", "ending"}  # kinds the page tells in other ways
-TOLD = ("Who is who", "Across shots", "Unlike the rest", "Patterns", "Looked for, not found", "Limits")  # the parts of the brief that are not told moment by moment
+TOLD = ("Who is who", "Across shots", "Unlike the rest", "Patterns", "None found", "Not known", "Limits")  # the parts of the brief that are not told moment by moment
 MOST = 400  # frames. Half an hour has about 340
 STEPS = 90_000  # of the loudness, at most
 

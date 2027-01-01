@@ -1112,6 +1112,23 @@ def test_a_sound_is_found_by_any_of_its_likeliest_names_the_told_ones_first():
     assert [line[-4:] for line in find.lines(timeline([*SHOTS, *many]), [], "bell").splitlines()] == ["0.05", "0.06", "0.07", "0.08", "0.09"]
 
 
+def test_what_is_known_to_be_missing_stands_where_it_is_missing():
+    gaps = [event("gap", t, t, id=f"g{t}", what="may be a cut") for t in (1480, 2640)] + [event("gap", 1200, 1900, "text", id="g3", what="12 lines too small to read", box=[10, 20, 100, 30])]
+    gaps += [event("gap", 2000, 2500, "voice", id="g4", what="a second voice, its words not made out"), event("gap", 0, 3000, id="g5", what="joins between shots: none found, short ones are missed")]
+    text = brief.render(timeline([*SHOTS, *gaps], absent=["camera movement", "No text could be read in 13 frames."]), [])
+    told = "1.20-1.90 12 lines too small to read, top left (look 1.55 --box 10,20,100,30) · 1.48, 2.64 may be a cut (look 1.33-1.63 2.49-2.79 --every) · 2.00-2.50 a second voice, its words not made out (listen 1.75-2.75)"
+    assert f"  not known: {told}\n" in text and "`pavfmt look PACK 1.33-1.63" in text
+    assert "## None found\ncamera movement\n- No text could be read in 13 frames.\n" in text
+    assert "## Not known\n- joins between shots: none found, short ones are missed\n" in text
+    assert "not known" not in brief.render(timeline(SHOTS), []).lower()
+    assert "may be a cut" in brief.around(timeline([*SHOTS, *gaps]), 1480, 1480)
+
+
+def test_an_unsure_line_says_what_else_it_may_be():
+    pan = event("camera", 1200, 2000, move="pan_left", amount=90, **{"or": "somebody walks past"}) | {"conf": 0.5}
+    assert "camera pans left? (or somebody walks past)" in brief.render(timeline([*SHOTS, pan]), [])
+
+
 def test_what_is_only_roughly_known_says_how_roughly():
     dips = [event("duck", 500, 900, "sound", id="d1", depth=14.2), event("fade_in", 0, 400, "sound"), event("fade_out", 2000, 3000, "sound") | {"err": 500}]
     risers = [event("effect", t, t + 300, "sound", id=f"e{t}", shape="riser", earlier=early) for t, early in ((1000, 1240), (1500, 80))]
@@ -1130,7 +1147,7 @@ def test_where_the_sound_is_loudest_is_told_only_when_one_moment_stands_out():
 def test_the_brief_says_which_of_its_lines_are_safe_and_which_can_be_misread():
     text = brief.render(timeline([*SHOTS, event("effect", 1500, 1600, "sound", shape="pop")]), [])
     assert "measured and holds" not in text
-    assert "Safe: hard cuts, to the frame" in text and "Can be misread" in text and "believe the picture" in text
+    assert "Sure: " in text and "Not sure, even without a `?`: that no cut, join or small print is missing" in text and "believe the picture" in text
 
 
 def test_what_is_unsure_is_counted_as_unsure_and_is_never_the_only_one():

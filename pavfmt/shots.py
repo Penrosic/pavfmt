@@ -40,9 +40,11 @@ def run(job: Job) -> None:
             begins.add(b)  # what comes up out of the black by itself, as a title does
     edges = sorted(set(cuts) | begins - {0})
     job.events += found + film.shots(edges, joins, {t for t, (_, data) in cuts.items() if "jump_cut" in data})
-    for kind, words in (("cut", "straight cut"), ("transition", "dissolve, wipe, push, whip, zoom or fade between shots"), ("flash", "flash")):
-        if not any(e.kind == kind for e in found):
-            job.absent.append(f"No {words}: every frame was compared with its neighbours, but a light leak, the flash of a camera or a turn in depth can be missed.")
+    told = {e.kind for e in found}
+    job.absent += ["flashes"] if "flash" not in told else []
+    for kind, words in (("cut", "straight cuts: none found, but a jump in the same framing can be missed"), ("transition", "dissolves, wipes, whips and fades between shots: none found, but one in four such videos has some")):
+        if kind not in told:
+            job.events.append(Event("picture", "gap", 0, job.media.duration_ms, by="shots", data={"what": words}))
 
 
 class Film:

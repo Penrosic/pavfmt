@@ -18,7 +18,7 @@ def found(path, frames, fps=30):
     job = SimpleNamespace(scan=Scan(media), media=media, events=[], absent=[])
     shots.run(job)
     at = lambda ms: round(ms / media.frame_ms)
-    return [(e.kind, at(e.start), at(e.end), e.data) for e in job.events], job.absent
+    return [(e.kind, at(e.start), at(e.end), e.data) for e in job.events if e.kind != "gap"], [*job.absent, *(e.data["what"] for e in job.events if e.kind == "gap")]
 
 
 def test_cuts_flash_and_two_frame_insert_are_exact(tmp_path):
@@ -247,7 +247,7 @@ def test_slides_that_stand_for_seconds_are_shots_though_each_is_one_frame(tmp_pa
         media = save(tmp_path / f"{n}.mp4", slides, rate)
         job = SimpleNamespace(scan=Scan(media), media=media, events=[], absent=[])
         shots.run(job)
-        events.append([(e.kind, round(e.start / media.frame_ms)) for e in job.events if e.kind != "shot"])
+        events.append([(e.kind, round(e.start / media.frame_ms)) for e in job.events if e.kind not in ("shot", "gap")])
         assert not any("insert" in e.data for e in job.events)
     assert events == [[("cut", k) for k in range(1, 5)]] * 2
 
