@@ -21,6 +21,14 @@ def read(text: str, length: float = math.inf) -> tuple[float, float] | None:
     return None if wordy and found[0] >= length else found
 
 
+def wrong(text: str, length: float) -> str:
+    """Why what is written as a time names none in a video of `length` ms. Nothing when it names one, or is no time at all."""
+    found = _ends(text)
+    if found and found[1] < found[0]:
+        return f"{text} ends before it starts."
+    return f"The video is only {length / 1000:.2f} s long: there is nothing at {text}." if found and found[0] > length + 10 else ""
+
+
 def when(text: str) -> tuple[float, float]:
     """The same where nothing but a time will do."""
     if found := read(text):

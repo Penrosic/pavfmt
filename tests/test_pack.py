@@ -1048,8 +1048,29 @@ def test_times_and_phrases_may_be_asked_together(tmp_path):
     pack = Pack(tmp_path, timeline(SHOTS + words))
     assert notes.asked(pack, ["1.2,2", "0.5-1", "blue", "door"]) == ["1.2", "2", "0.5-1", "blue door"]
     assert notes.asked(pack, ["door", "lock", "3"]) == ["door", "lock", "3"]
-    assert "the video is only 3.00 s long" in notes.at(pack, "99")
-    assert "not said, shown or heard" in notes.at(pack, "banana") and notes.at(pack, "99.0").startswith("3.00 · S02")
+    assert notes.at(pack, "99") == notes.at(pack, "99.0").replace("99.0", "99") == "The video is only 3.00 s long: there is nothing at 99."
+    assert "not said, shown or heard" in notes.at(pack, "banana") and notes.at(pack, "2-1") == "2-1 ends before it starts."
+
+
+def test_shots_are_asked_for_by_name_and_a_wrong_word_stops_nothing(tmp_path, capsys):
+    pack = Pack(tmp_path, timeline([*SHOTS, event("text", 1500, 2000, "text", text="won 2-1", role="title", box=[0, 0, 9, 9])]))
+    assert notes.asked(pack, ["S02", "shot 1", "S01-S02", "S09"]) == ["1.000-3.000", "0.000-1.000", "0.000-3.000", "S09"]
+    assert notes.at(pack, *notes.asked(pack, ["S02"])).startswith("1.00-3.00 · S02") and "won 2-1" in notes.at(pack, "2-1")
+    assert notes.moments(pack, ["cut"], spans=False) == ["1.00"]  # a cut has no length
+    assert notes.moments(pack, ["zebra", "0.5", "1:30"], spans=False) == ["0.500"]
+    told = capsys.readouterr().err
+    assert "“zebra” is not said" in told and "only 3.00 s long: there is nothing at 1:30" in told
+    with pytest.raises(SystemExit, match="only 3.00 s long"):
+        notes.moments(pack, ["60-70"], spans=True)
+
+
+def test_a_note_keeps_what_the_video_is_and_checks_its_picture(tmp_path):
+    pack = Pack(tmp_path, timeline(SHOTS))
+    pack.save()
+    told = notes.note(pack, ["A day at a harbour", "S01 a boat", "the crane turns", "S02 | sheets/09.webp | a dog"])
+    assert told.startswith("2 saved: the video, S01.") and "not saved: the crane turns\n  it names no shot" in told and "sheets/09.webp does not show" in told
+    notes.note(pack, ["S01 a ferry"])
+    assert [f["text"] for f in pack.findings] == ["A day at a harbour", "a ferry"]
 
 
 @pytest.mark.parametrize("arrives", [True, False])
@@ -1340,10 +1361,10 @@ def test_help_says_when_there_is_no_such_page_and_how_the_command_itself_is_writ
     assert capsys.readouterr().out.startswith("There is no page nosuch.")
     main(["at", "--help"])
     told = capsys.readouterr().out
-    assert told.startswith("pavfmt at PACK 6.75") and "pavfmt find" in told
-    main(["look", "--help"])
+    assert told.startswith("pavfmt at PACK 6.75") and "# Closer: at, look, listen" in told
+    main(["export", "--help"])
     told = capsys.readouterr().out
-    assert told.startswith("pavfmt look PACK 6.75") and "--diff" in told and "pavfmt find" not in told
+    assert told.startswith("pavfmt export PACK") and "pavfmt captions" in told
 
 
 def test_a_pack_given_with_again_or_another_sound_track_is_measured_and_not_only_shown(pack, monkeypatch, tmp_path, video, capsys):

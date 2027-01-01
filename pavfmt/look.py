@@ -134,7 +134,7 @@ def stretch(pack: Pack, spans: list[tuple[float, float]], box, every: bool, fps:
         row, all_ = (chosen(media, start, end, whole, rate, some) for whole, rate in ((every, fps), (True, None)))
         rows.append(row)
         skipped += len(all_) - len(row)
-    kind = "every" if every else f"{fps:g}fps" if fps else "some"
+    kind = f"{fps:g}fps" if fps else "every" if every else "some"
     name = f"look/{clock(spans[0][0])}-{clock(spans[-1][1])}_{kind}{tail}" + (f"_{len(spans)}parts-{digest(spans)}" if len(spans) > 1 else "")
     return drawn(pack, rows, box, name) + (f"\n{skipped} frames between them are not shown. Add --every for all." if skipped and not fps else "")
 

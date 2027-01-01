@@ -9,10 +9,10 @@ from itertools import groupby
 from pathlib import Path
 
 from .brief import LIMIT, all_items, around, clock, left, measured, settle, shots_of
-from .find import hits, lines
+from .find import FOUND, find, hits, lines
 from .library import shelf, unseen
 from .pack import Pack
-from .times import read, told, when
+from .times import read, told, when, wrong
 
 
 def inside(pack: Pack, start: float, end: float) -> tuple[float, float]:
@@ -21,11 +21,19 @@ def inside(pack: Pack, start: float, end: float) -> tuple[float, float]:
     return min(start, length - 1), min(end, length if end > start else length - 1)
 
 
+def shot(pack: Pack, name: str) -> str:
+    """The stretch of a shot or of several, asked for as S03, shot 3 or S02-S05. Anything else stays as it is."""
+    found, known = re.fullmatch(rf"{SHOT}(?:\s*[-–]\s*(?:S|shot\s*)?(\d+))?", name.strip(), re.I), {s["id"]: s for s in shots_of(pack.timeline)}
+    first, last = (known.get(f"S{int(n):02d}") for n in (found[1], found[2] or found[1])) if found else (None, None)
+    return f"{first['start'] / 1000:.3f}-{last['end'] / 1000:.3f}" if first and last and first["start"] < last["end"] else name
+
+
 def asked(pack: Pack, what: list[str]) -> list[str]:
-    """Times and phrases as they were meant: words in a row are one phrase, or several when nobody says them together."""
+    """Times, shots and phrases as they were meant: words in a row are one phrase, or several when nobody says them together."""
     found: list[str] = []
     length = pack.timeline["source"]["duration"]
-    for timed, run in groupby(what, key=lambda w: all(read(t, length) for t in w.split(",") if t)):
+    what = [",".join(shot(pack, t) for t in w.split(",")) for w in what]
+    for timed, run in groupby(what, key=lambda w: all(read(t, length) or wrong(t, length) and not lines(pack.timeline, pack.findings, t, near=False) for t in w.split(",") if t)):
         run = list(run)
         if timed:
             found += [t for w in run for t in w.split(",") if t]
@@ -38,8 +46,12 @@ def asked(pack: Pack, what: list[str]) -> list[str]:
 def at(pack: Pack, given: str, heard: bool = False) -> str:
     """What was measured at a time, or only what is `heard` then, or where a phrase is said or shown."""
     length, part = pack.timeline["source"]["duration"], pack.timeline["source"].get("part")
-    if not (time := read(given, length)):
-        advice = f"And the video is only {clock(length)} s long." if read(given) else "Try one word of it: names are often misheard."
+    if re.fullmatch(r"V\d+|person \d+", given, re.I):
+        return find([str(pack.folder), "--by", given])
+    if not (time := read(given, length)) or wrong(given, length):
+        if problem := wrong(given, length):
+            return lines(pack.timeline, pack.findings, given, near=False) or problem
+        advice = "Try one word of it: names are often misheard."
         advice += f" Only {clock(part[0])}-{clock(part[1])} of the video was measured." if part else ""
         return lines(pack.timeline, pack.findings, given) or f"“{given}” is not said, shown or heard as measured. {advice}"
     if part and not (time[0] < part[1] and time[1] >= part[0]):
@@ -53,20 +65,27 @@ def at(pack: Pack, given: str, heard: bool = False) -> str:
 def moments(pack: Pack, what: list[str], spans: bool, around: float = 0) -> list[str]:
     """What `look` and `listen` are asked for, phrases turned into the time they are said or shown: a stretch, or a moment in each shot it runs through."""
     found: list[str] = []
+    lost: list[str] = []
+    length = pack.timeline["source"]["duration"]
     for given in asked(pack, what):
-        if time := read(given, pack.timeline["source"]["duration"]):
+        problem = wrong(given, length)
+        if (time := read(given, length)) and not problem:
             found.append("-".join(f"{ms / 1000:.3f}" for ms in dict.fromkeys(time)))
             continue
-        like, rows = hits(pack.timeline, pack.findings, given)
+        like, rows = hits(pack.timeline, pack.findings, given, 0.99 if problem else FOUND)
         if like:
-            raise SystemExit(f"{at(pack, given)}\nGive a time as 6.75 or 1:15, a range as 6.4-7.1, or words as they are said.")
+            lost.append(problem or f"{at(pack, given)}\nGive a time as 6.75 or 1:15, a range as 6.4-7.1, a shot as S03, or words as they are said.")
+            continue
         times: list[tuple[float, float]] = []
         for start, end, _ in sorted(rows, key=lambda row: row[1] - row[0]):  # what is said and shown at once counts where it is said
             if end - start < 60_000 and all(end <= a or start >= b for a, b in times):
                 times.append((start, end))
         for start, end in sorted(times)[:12]:
-            inside = [(max(start, s["start"]), min(end, s["end"])) for s in shots_of(pack.timeline) if s["start"] < end - 1 and s["end"] > start + 1]
+            inside = [(max(start, s["start"]), min(end, s["end"])) for s in shots_of(pack.timeline) if s["start"] < max(end - 1, start + 1) and s["end"] > start + 1]
             found += [f"{clock(max(0, start - around))}-{clock(end + around)}"] if spans else [clock((a + b) / 2) for a, b in inside[:6]]
+    if lost and not found:
+        raise SystemExit("\n".join(lost))
+    print(*lost, sep="\n", end="\n" * bool(lost), file=sys.stderr)  # the rest is shown all the same
     return found
 
 
@@ -101,7 +120,10 @@ def note(pack: Pack, what: list[str]) -> str:
     known |= {f"P{n + 1}": {"start": a, "end": b} for n, (a, b) in enumerate(pack.timeline.get("parts") or [])}
     for line in given(what):
         try:
-            rows.append(finding(pack, line, known))
+            row = finding(pack, line, known)
+            if row["target"] == "video" and any(r["target"] == "video" for r in rows):
+                raise ValueError("it names no shot and no time, and what the whole video is stands in another line. Begin it with S04 or 6.1-7.4")
+            rows.append(row)
         except ValueError as problem:
             wrong.append(f"not saved: {line[:80]}\n  {problem}")
     if rows:
@@ -180,7 +202,7 @@ def finding(pack: Pack, line: str, known: dict[str, dict]) -> dict:
             shots = shots_of(pack.timeline)
             raise ValueError(f"{lost[0]} is no {'shot' if lost[0][0] == 'S' else 'item'} of this video" + (f": it has {shots[0]['id']} to {shots[-1]['id']}" if lost[0][0] == "S" else ""))
         start, end = known[ends[0]]["start"], known[ends[-1]]["end"]
-    if source and end - start < last - first - 1 and not covers(pack, source, start, end):
+    if source and not covers(pack, source, start, end):
         raise ValueError(f"{source} does not show {clock(start)}-{clock(end)}. Name the picture you saw it in, or none")
     return {"target": target, "start": start, "end": end, "from": source, "text": " ".join(text.split())}
 

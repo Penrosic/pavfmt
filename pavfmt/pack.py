@@ -250,16 +250,16 @@ class Pack:
 
     @property
     def findings(self) -> list[dict]:
-        """What readers saw. A line that was cut off when a command was stopped is passed over."""
-        path, rows = self.folder / "findings.jsonl", []
+        """What readers saw, of each thing what was written last. A line that was cut off when a command was stopped is passed over."""
+        path, rows = self.folder / "findings.jsonl", {}
         for line in path.read_text("utf-8").splitlines() if path.is_file() else ():
             try:
                 row = json.loads(line)
             except ValueError:
                 continue
             if isinstance(row, dict) and row.keys() >= {"target", "start", "end", "text"}:
-                rows.append(row)
-        return rows
+                rows[row["target"]] = row
+        return list(rows.values())
 
     @contextmanager
     def lock(self):
