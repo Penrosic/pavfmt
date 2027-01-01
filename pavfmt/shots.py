@@ -14,7 +14,8 @@ from .scan import BLOCK, Scan, chain, likeness, lit, tiles, warp
 
 LAGS = (1600, 1000, 530, 270, 130)  # ms between frames compared for slow changes. Longest first, to see each change whole
 INSERT = 5  # frames
-RESTS = 500  # ms: a frame that stands this long is a picture of its own, as a slide in a talk
+RESTS = 500  # ms: a frame that stands this long, and much longer than the others, is a picture of its own, as a slide in a talk
+SLIDES = 2000  # ms: nobody shows a moving view one picture at a time this slowly
 PAGE = 0.25  # share of the picture that must be plain for it to be a page with things on it
 CHUNK = 500  # frames worked on at once, so memory does not grow with the video
 
@@ -64,10 +65,17 @@ class Film:
         self.alien = np.minimum(self.jump, 1 - scan.trust)  # what no camera move explains
         shown = 1 - self.bars.reshape(self.n, 2, 2).sum(2) / scan.luma.shape[1:]
         self.x, self.y = scan.step[:, 0] / (self.w * shown[:, 1]), scan.step[:, 1] / (self.h * shown[:, 0])
-        self.rests = np.diff(scan.ms, append=scan.ms[-1:] + self.frame_ms) >= RESTS
+        stands = np.diff(scan.ms, append=scan.ms[-1:] + self.frame_ms)
+        usual = np.median(stands)
+        self.rests = stands >= (RESTS if usual >= SLIDES or usual >= RESTS and self.strangers() else max(RESTS, 3 * usual))
         self.slide = self.rests & np.append(False, self.rests[:-1])  # it follows another that stands: what comes before and after has no say in it
         self.arrivals: list[tuple] = []  # what fades in or out on an empty page, which is no join between pictures
         self.leap = np.maximum.reduce([np.abs(self.x), np.abs(self.y), np.abs(scan.step[:, 2])])
+
+    def strangers(self) -> bool:
+        """The pictures have nothing in common with the one before, as a row of photos. A view that goes by keeps what is far away."""
+        some = np.unique(np.linspace(1, self.n - 1, 40).astype(int)) if self.n > 1 else []
+        return len(some) > 0 and float(np.median([kept(self.scan.luma[k - 1], self.scan.luma[k]) for k in some])) < 0.1
 
     @staticmethod
     def in_parts(work, rows: np.ndarray) -> np.ndarray:
@@ -151,8 +159,7 @@ class Film:
         out = {t for t in found if "punch_in" not in found[t][1] and not self.slide[t] and self.goes_on(t - 1, t)}
         for a, b in runs(np.diff(times) * self.frame_ms < 350):
             group = times[a : b + 1]
-            pairs = [(self.scan.luma[t - 1], self.scan.luma[t]) for t in group]
-            stays = np.array([found_again(one, two) - found_again(one, two[::-1]) for one, two in pairs])
+            stays = np.array([kept(self.scan.luma[t - 1], self.scan.luma[t]) for t in group])
             if len(group) > 2 and np.median(stays) > 0.2:
                 stays[1:-1] = 1  # in the middle of the series
                 out |= {t for t, much in zip(group, stays) if much > 0.1}
@@ -399,7 +406,7 @@ class Film:
         """Several cuts with no picture at rest between them are one upheaval: a cut only if another scene comes out of it."""
         churn, change = np.zeros(self.n, bool), self.scan.diff
         for t in sorted(found):
-            if t + 1 in found and not self.rests[t] and max(self.alien[t : t + 2]) < 0.8 and self.unlike(np.array([t - 1]), np.array([t + 1]))[0] < 0.4:
+            if t in found and t + 1 in found and not self.rests[t] and max(self.alien[t : t + 2]) < 0.8 and self.unlike(np.array([t - 1]), np.array([t + 1]))[0] < 0.4:
                 del found[t], found[t + 1]  # one odd frame in a shot: a flare or a glitch
         churn[list(found)] = True
         for t in list(found):
@@ -563,8 +570,8 @@ class Film:
         luma, chroma = self.scan.luma[frames], self.scan.chroma[frames]
         high, wide = chroma.shape[1:3]
         small = luma[:, : 2 * high, : 2 * wide].reshape(-1, high, 2, wide, 2).mean((2, 4))[..., None]
-        top, bottom, left, right = (v // 2 for v in lit(luma)) if lit(luma)[1] else (0, high, 0, wide)
-        yuv = np.concatenate([small, chroma], -1)[:, top:bottom, left:right].astype(np.uint8)
+        top, bottom, left, right = lit(luma) if lit(luma)[1] else (0, 2 * high, 0, 2 * wide)
+        yuv = np.concatenate([small, chroma], -1)[:, top // 2 : (bottom + 1) // 2, left // 2 : (right + 1) // 2].astype(np.uint8)
         rgb = cv2.cvtColor(yuv.reshape(-1, 1, 3), cv2.COLOR_YUV2RGB)[:, 0]
         _, bins, counts = np.unique(rgb // 16 @ (256, 16, 1), return_inverse=True, return_counts=True)
         shades = np.stack([np.bincount(bins, rgb[:, k]) for k in range(3)], 1) / counts[:, None]
@@ -614,6 +621,11 @@ def found_again(one: np.ndarray, two: np.ndarray) -> float:
                 near = two[max(0, y - reach) : y + BLOCK + reach, max(0, x - reach) : x + BLOCK + reach]
                 there.append(cv2.matchTemplate(near, block, cv2.TM_CCOEFF_NORMED).max() > 0.8)
     return float(np.mean(there)) if there else 0.0
+
+
+def kept(one: np.ndarray, two: np.ndarray) -> float:
+    """Share of thumb `one` that is still in `two`, without what is found by luck: an upside-down picture shows how much that is."""
+    return found_again(one, two) - found_again(one, two[::-1])
 
 
 def cropped(wide: np.ndarray, tight: np.ndarray) -> float:

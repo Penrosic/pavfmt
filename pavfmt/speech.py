@@ -7,6 +7,7 @@ import re
 from collections.abc import Callable, Iterator
 from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import dataclass, field
+from math import ceil, floor
 
 import numpy as np
 
@@ -324,7 +325,9 @@ def singing(starts: np.ndarray, scores: np.ndarray, words: list[Word]) -> Iterat
     sung = vocal(scores)
     seconds = np.arange(0, starts[-1] + 3)
     likely = np.array([sung[(starts <= t) & (t < starts + 3)].mean() for t in seconds])
-    free = np.array([not any(w.start < t + 2 and w.end > t - 1 for w in words) for t in seconds])
+    free = np.ones(len(seconds), bool)
+    for w in words:  # with a second on each side
+        free[max(0, floor(w.start) - 1) : ceil(w.end) + 1] = False
     for a, b in runs((likely > 0.2) & free):
         if b - a >= 3:
             yield float(a), float(b), 0.6

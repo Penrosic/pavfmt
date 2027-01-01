@@ -58,7 +58,7 @@ def trim(span: tuple[float, float], power: np.ndarray) -> tuple[float, float]:
     top = np.percentile(rows[low:high], 95, axis=0)
     after = rows[high : high + 60]
     for a, b in hearing.runs((rows[low:high] < top - 60).all(1)):
-        if b - a > 15 and high - low - b < 60:  # a chime after 0.8 s of silence is not the music any more
+        if b - a > 15 and high - low - b < min(a, 60):  # a chime after 0.8 s of silence is not the music any more, unless it is most of what there is
             span, high, after = (span[0], (low + a) / 20), low + a, rows[:0]
             break
 

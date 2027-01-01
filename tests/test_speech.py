@@ -1,3 +1,4 @@
+import time
 from types import SimpleNamespace
 
 import numpy as np
@@ -338,3 +339,17 @@ def test_a_shout_that_may_be_anybody_is_marked_and_clear_or_long_talk_is_not():
     assert voices.doubtful(names, odds(-5, -4), length) == {}
     assert voices.doubtful(names, odds(-1, -4), np.array([4.0, 5.0, 2.0])) == {}
     assert voices.doubtful(np.array([0, 1]), np.array([[9.0, -1], [-1, 9]]), np.array([0.8, 1.0])) == {0: 1}  # not each other's
+
+
+def test_the_words_of_two_hours_are_kept_out_of_the_singing_at_once(monkeypatch):
+    rng = np.random.default_rng(0)
+    starts = np.arange(0, 7200, 3.0)
+    monkeypatch.setattr(speech, "vocal", lambda scores: np.full(len(starts), 0.9))
+    said = words(*[("la", a, a + d, 1) for a, d in zip(np.sort(rng.uniform(0, 7000, 4000)), rng.uniform(0.1, 1.5, 4000))], *[("le", 7100.0, 7101.0, 1)])
+    begun = time.process_time()
+    found = list(speech.singing(starts, None, said))
+    assert time.process_time() - begun < 2
+    covered = np.zeros(7200, bool)
+    for w in said:
+        covered |= (w.start < np.arange(7200) + 2) & (w.end > np.arange(7200) - 1)
+    assert [f[:2] for f in found] == [(a, b) for a, b in hearing.runs(~covered) if b - a >= 3] and len(found) > 20

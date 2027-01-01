@@ -302,7 +302,7 @@ def test_pictures_held_for_two_frames_are_told_and_film_in_a_faster_file_is_not(
 def test_no_part_of_a_shot_is_left_out_beside_its_fades():
     def spans(shot, *joins):
         events = [motion._event("shot", *shot, 1, 0), *(motion._event("transition", *join, 1, 0) for join in joins)]
-        job = SimpleNamespace(media=SimpleNamespace(frame_ms=40, duration_ms=9000), of=lambda *kinds: [e for e in events if e.kind in kinds])
+        job = SimpleNamespace(media=SimpleNamespace(duration_ms=9000), scan=SimpleNamespace(ms=np.arange(0, 9000, 40)), of=lambda *kinds: [e for e in events if e.kind in kinds])
         return [(a, b) for _, a, b in motion._spans(job)]
 
     assert spans((0, 5000), (42, 1000), (4600, 5000)) == [(1000, 4600)]
@@ -474,3 +474,67 @@ def test_only_an_even_pan_has_a_constant_speed_and_no_move_ends_before_it_begins
         moves = moved(tmp_path / f"{name}.mp4", frames).of("camera")
         pans = [e for e in moves if e.data["move"] == "pan_right"]
         assert pans and all(e.end > e.start for e in moves) and any(e.data["ease"] == "linear" for e in pans) == (name == "even")
+
+
+def test_a_stretch_without_any_frame_has_no_motion():
+    shot = SimpleNamespace(start=0.0, end=60_000.0)
+    job = SimpleNamespace(media=SimpleNamespace(frame_ms=40.0), scan=SimpleNamespace(ms=np.arange(250) * 40.0), of=lambda kind: [shot] if kind == "shot" else [])
+    assert [(a, b) for _, a, b in motion._spans(job)] == [(0, 30_000)]
+
+
+@pytest.mark.parametrize("fps", [25, 30])
+def test_a_tremble_of_one_pixel_is_no_swaying_at_any_rate(fps):
+    path = np.tile(np.eye(3), (4 * fps, 1, 1))
+    path[:, 0, 2] = 0.5 * (-1) ** np.arange(4 * fps)
+    s = SimpleNamespace(path=path, middle=np.array([240, 320, 1.0]), ms=np.arange(4 * fps) * 1000 / fps, frame_ms=1000 / fps, ratio=1, w=480)
+    assert motion._rest(s) == {"camera": "still"}
+
+
+def test_a_strong_shake_that_ends_where_it_began_is_told(tmp_path):
+    rng = np.random.default_rng(3)
+    off = np.round(rng.uniform(-22, 22, (60, 2)))
+    off[0] = off[-1] = 0
+    job = moved(tmp_path / "a.mp4", [view(textured(70), 1.2, dx, dy) for dx, dy in off])
+    shake = [e for e in job.of("camera") if e.data["move"] == "shake"]
+    assert len(shake) == 1 and shake[0].data["amount"] > 10
+    assert motion._rest(Stretch(job, 0, 5000)).get("camera") != "still"
+
+
+def test_a_thing_in_a_shot_too_short_to_see_the_camera_stays_as_a_guess():
+    def stands(frames, at):
+        ms = np.arange(frames) * 1000 / 30
+        shot = type("Shot", (), {"luma": np.zeros((frames, 90, 160), np.uint8), "ms": ms, "frame_ms": 1000 / 30, "h": 90, "w": 160, "ratio": 1, "__len__": lambda _: frames})
+        return motion._stands(shot(), motion._event("appear", ms[at], ms[at + 2], 0.9, 16, box=[40, 40, 20, 20]))
+
+    assert stands(20, 12) is True and stands(12, 5) is None
+
+
+def test_a_sticker_that_pops_in_in_a_short_calm_shot_is_kept_as_a_guess(tmp_path):
+    ground = view(textured(81))
+    job = moved(tmp_path / "a.mp4", [card(ground, 240, 300) if k >= 6 else ground for k in range(13)])
+    (sticker,) = job.of("appear")
+    assert "loose" not in sticker.data and sticker.conf == 0.5
+
+
+@pytest.mark.parametrize("at", [4, 5, 8])
+def test_a_change_of_tone_early_in_a_shot_is_told(at):
+    class Shot:
+        level, ms, frame_ms, h, w, ratio, size = np.where(np.arange(20) < at, 90.0, 120.0), np.arange(20) * 33.3, 33.3, 9, 16, 1.0, (16, 9)
+        light, moved, __len__ = lambda *_: None, lambda *_: 0.0, lambda _: 20
+
+    (one,) = motion._light(Shot(), np.arange(20) == at)
+    assert one.start == pytest.approx(33.3 * at)
+
+
+def test_a_change_of_the_whole_picture_has_the_size_of_the_video(tmp_path):
+    path, page = tmp_path / "a.mp4", np.full((946, 438), 230, np.uint8)
+    page[100:140, 60:300] = page[300:330, 60:360] = 40
+    with av.open(str(path), "w") as box:
+        stream = box.add_stream("libx264", rate=30, options={"crf": "18"})
+        stream.width, stream.height, stream.pix_fmt = 438, 946, "yuv420p"
+        for k in range(30):
+            box.mux(stream.encode(av.VideoFrame.from_ndarray(np.dstack([page if k < 15 else 255 - page] * 3), format="rgb24")))
+        box.mux(stream.encode())
+    job = Job(path, tmp_path)
+    run(job)
+    assert [e.data["box"] for e in job.of("change")] == [[0, 0, 438, 946]]

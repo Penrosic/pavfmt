@@ -154,15 +154,17 @@ def settle(job: Job, spans: list[Span]) -> None:
         while given[who] in given:
             given[who] = given[given[who]]
     lines: list[Event] = []
+    heard, before = {id(line): line.data["speaker"] for line in job.of("speech")}, None
     for e in job.of("speech", "word", "overlap"):
         if e.data.get("speaker") in given:
             e.data = {k: v for k, v in e.data.items() if k not in MEASURED} | {"speaker": given[e.data["speaker"]]}
     for line in job.of("speech"):
-        if lines and goes_on(lines[-1], line):
+        if before and heard[id(before)] != heard[id(line)] and goes_on(lines[-1], line):
             words = own_words(job, lines[-1]) + own_words(job, line)
             lines[-1] = told_by(lines[-1], words)
         else:
             lines.append(line)
+        before = line
     renumber(job, lines)
 
 

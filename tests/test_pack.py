@@ -1073,3 +1073,15 @@ def test_over_a_picture_that_moves_only_texts_laid_on_it_and_drawn_pages_keep_th
     sift(job)
     assert job.events[6:] == [title, still, page, perhaps] and [e.conf for e in job.events[6:]] == [0.95, 0.95, 0.5, 0.5]
     assert not any("loose" in e.data for e in job.events)
+
+
+def test_no_note_from_one_stage_to_the_next_is_left_in_the_timeline():
+    from types import SimpleNamespace
+
+    from pavfmt.core import Event
+    from pavfmt.things import sift
+
+    blink = Event("picture", "change", 100, 900, 0.9, 16, "motion", {"box": [0, 0, 9, 9], "times": 4, "loose": True})
+    job = SimpleNamespace(events=[blink], of=lambda *kinds: [])
+    sift(job)
+    assert job.events == [blink] and "loose" not in blink.data

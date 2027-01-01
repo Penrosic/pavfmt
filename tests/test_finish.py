@@ -203,3 +203,12 @@ def test_light_is_not_said_to_sink_when_the_camera_drives_on():
     assert len(finish.light(sinks, 0, 120)) == 1
     sinks.step[:] = 20, 0, 0, 0
     assert finish.light(sinks, 0, 120) == []
+
+
+def test_a_scan_that_fails_does_not_take_the_sound_down(tmp_path, monkeypatch):
+    save(tmp_path / "a.mp4", [view(textured(1))] * 20)
+    monkeypatch.setattr(cli, "NEXT", {})
+    job = Job(tmp_path / "a.mp4", tmp_path)
+    monkeypatch.setattr(Job, "scan", property(lambda self: 1 / 0))
+    timeline = cli.measure(job, tmp_path / "a.mp4", tmp_path)
+    assert any("ZeroDivisionError" in line for line in timeline["warnings"]) and timeline["sync"]["unpaired_sounds"] == []

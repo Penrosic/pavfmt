@@ -8,6 +8,7 @@ from __future__ import annotations
 from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
+from itertools import pairwise
 
 import cv2
 import numpy as np
@@ -15,6 +16,7 @@ import numpy as np
 from .core import Event, Job
 from .hearing import bridged, highest_near, rank_near, runs
 from .scan import tiles
+from .things import LIVING
 
 WORKERS = 3  # for whole pictures only: on small patches threads spend more time waiting for each other than working
 CELL = 6  # px here: change is judged per cell
@@ -157,6 +159,7 @@ class Stretch:
 
     def __init__(self, job: Job, start: float, end: float):
         index, ms, self.luma, self.ratio = job.scan.window(start, end)
+        self.size = job.media.width, job.media.height
         self.h, self.w = self.luma.shape[1:]
         self.middle = np.array([(self.w - 1) / 2, (self.h - 1) / 2, 1])
         steps = job.scan.step[index] / (self.ratio, self.ratio, 1, 1)
@@ -1152,7 +1155,10 @@ def _things(s: Stretch, active: np.ndarray, sways: bool) -> tuple[list[Event], d
                 living[tube.cells] = True
     events = _ticks(_loops(s, events), (s.w * s.ratio, s.h * s.ratio))
     for e in events:
-        if not _stands(s, e):
+        stands = _stands(s, e)
+        if stands is None and living.mean() <= LIVING:  # nothing was seen to move but the thing: a guess
+            e.conf = min(e.conf, 0.5)
+        elif not stands:
             e.data["loose"] = True  # for `things.sift`, which knows what is a text
     events += _light(s, whole) + pulses
     _series(events, s.frame_ms)
@@ -1163,7 +1169,7 @@ def _light(s: Stretch, whole: np.ndarray) -> list[Event]:
     """The whole picture gets lighter, darker or another tone and stays that way, or it flickers."""
     out, level = [], s.level
     lit = whole | [False, *(s.light(k - 1, k) is not None for k in range(1, len(s)))]
-    box, step = [0, 0, round(s.w * s.ratio), round(s.h * s.ratio)], np.diff(level, prepend=level[0])
+    box, step = [0, 0, *s.size], np.diff(level, prepend=level[0])
     steps = runs(lit & (np.abs(step) > 2))
     lit_steps = [k for a, b in steps for k in range(a, b)]
     turns = np.array([(a, b) for a, b in zip(lit_steps, lit_steps[1:]) if step[a] * step[b] < 0 and s.ms[b] - s.ms[a] < LOOP_MS], int).reshape(-1, 2)
@@ -1180,7 +1186,7 @@ def _light(s: Stretch, whole: np.ndarray) -> list[Event]:
         light = s.light(a - 1, b + 2)
         if not light and b - a > 3:
             continue
-        if abs(light[0] - 1) > 0.1 if light else abs(np.median(level[b : b + 6]) - np.median(level[a - 6 : a])) > 2:
+        if abs(light[0] - 1) > 0.1 if light else abs(np.median(level[b : b + 6]) - np.median(level[max(0, a - 6) : a])) > 2:
             more = {"light": round(light[0], 2)} if light else {}
             out.append(_event("change", s.ms[a], s.ms[b - 1], 0.7, s.frame_ms / 2, box=box, style="cut" if b - a < 4 else "fade", **more))
     return out
@@ -1223,8 +1229,10 @@ def _loops(s: Stretch, events: list[Event]) -> list[Event]:
     return out
 
 
-def _stands(s: Stretch, e: Event) -> bool:
-    """Just before or just after, the picture around a thing stands still. If not, the camera, a light or somebody in the picture may have done what it seems to do."""
+def _stands(s: Stretch, e: Event) -> bool | None:
+    """Just before or just after, the picture around a thing stands still. If not, the camera, a light or somebody in the picture may have done what it seems to do.
+    None when the shot is too short to see."""
+    told = None
     near, first, last = max(2, round(250 / s.frame_ms)), int(np.searchsorted(s.ms, e.start - 1)) - 2, int(np.searchsorted(s.ms, e.end + 1)) + 1
     outside = np.ones((s.h, s.w), bool)
     for key in ("box", "box_from", "box_to"):
@@ -1238,7 +1246,8 @@ def _stands(s: Stretch, e: Event) -> bool:
         rough = outside & (slope > 2 * CLEAR)
         if gap[rough].sum(dtype=float) < 0.18 * slope[rough].sum(dtype=float) if rough.sum() > 30 else not outside.any() or (gap[outside] > CLEAR).mean() < 0.03:
             return True
-    return False
+        told = False
+    return told
 
 
 def _ticks(events: list[Event], size: tuple[float, float]) -> list[Event]:
@@ -1565,7 +1574,7 @@ def _camera(s: Stretch, job: Job) -> tuple[list[Event], bool]:
                 event.data["part"] = part
     zooms = [e for e in events if e.data["move"].startswith("zoom")]
     events = _believed([(e, *along[id(e)]) for e in events if not any(_shifts(z, e, short * s.ratio) for z in zooms)])
-    return events + ([] if wild else _trembles(s, job, shakes)), sways
+    return events + ([] if wild and events else _trembles(s, job, shakes)), sways
 
 
 def _carries(s: Stretch, a: int, b: int) -> float:
@@ -1674,11 +1683,11 @@ def _fixed(s: Stretch, a: int, b: int) -> list[int] | None:
 
 def _rest(s: Stretch) -> dict:
     """The camera when it makes no move worth telling: still, or a little to and fro as one that is held or stabilised."""
-    way, ms, window = np.array([(at @ s.middle - s.middle)[:2] for at in s.path]), s.ms - s.ms[0], round(130 / s.frame_ms)
+    way, ms, window = np.array([(at @ s.middle - s.middle)[:2] for at in s.path]), s.ms - s.ms[0], max(5, round(130 / s.frame_ms))  # a parabola runs through any three
     calm = np.column_stack([_smooth(line, window) for line in way.T])
     reach = np.ptp(np.percentile(calm, (2, 98), axis=0), axis=0)
     if reach.max() < 0.3 or (way - calm).std(0).max() > 0.15 * reach.max():
-        return {"camera": "still"}
+        return {"camera": "still"} if (way - calm).std(0).max() < 1 else {}  # a shake is no rest
     line = calm[:, reach.argmax()]
     line = line - np.polyval(np.polyfit(ms, line, 1), ms)
     turns = len(_turns(line, 0.25 * np.ptp(line))) - 2
@@ -1749,7 +1758,7 @@ def _trembles(s: Stretch, job: Job, shakes: list[tuple[int, int, float]]) -> lis
 
 def _spans(job: Job) -> list[tuple[Event | None, float, float]]:
     """All of each shot that no transition covers, in pieces short enough for memory."""
-    out, least = [], 3 * job.media.frame_ms
+    out = []
     for shot in job.of("shot") or [None]:
         at, end = (shot.start, shot.end) if shot else (0.0, job.media.duration_ms)
         pieces = []
@@ -1759,7 +1768,7 @@ def _spans(job: Job) -> list[tuple[Event | None, float, float]]:
                 at = join.end
         for a, b in (*pieces, (at, end)):
             edges = np.linspace(a, b, max(1, round((b - a) / CHUNK_MS)) + 1)
-            out += [(shot, *edge) for edge in zip(edges, edges[1:]) if edge[1] - edge[0] > least]
+            out += [(shot, *edge) for edge, frames in zip(pairwise(edges), np.diff(np.searchsorted(job.scan.ms, edges - 0.01))) if frames > 3]  # one picture may stand for minutes
     return out
 
 

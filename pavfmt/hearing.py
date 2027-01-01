@@ -193,7 +193,7 @@ def over_time(job) -> tuple[np.ndarray, np.ndarray]:
     total = len(sound) / 16000
     starts = np.arange(0, max(total - 3, 0) + 0.99, 1 if total < 120 else 3)
     clips = [sound[int(a * 16000) :][:size] for a in starts]
-    return starts, name_sounds([np.pad(c, (0, size - len(c))) for c in clips])
+    return starts, name_sounds([c if len(c) == size else np.pad(c, (0, size - len(c))) for c in clips])  # not copied: hours of sound would be there twice
 
 
 # ---- the voice on its own

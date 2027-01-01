@@ -24,7 +24,7 @@ def sift(job: Job) -> None:
     """
     lights = [e.data["light"] for e in job.of("cut") if "light" in e.data]  # told with the cut
     shots, moves, laid = job.of("shot"), job.of("camera"), {f"“{e.data['text']}”" for e in job.of("text") if e.data.get("role") != "scene"}
-    kept = []
+    loose, kept = {id(e) for e in job.events if e.data.pop("loose", False)}, []
     for e in job.events:
         if e.kind == "change" and "what" not in e.data and any(a - 100 <= e.start <= b + 100 for a, b in lights):
             continue
@@ -33,11 +33,11 @@ def sift(job: Job) -> None:
             middle = (e.start + e.end) / 2
             lives = shot.get("living", 0) > LIVING
             slow = e.end - e.start > SLOW_MS and (lives or any(c.start < middle < c.end for c in moves))  # drawn things arrive quickly: this is somebody, or the view, going by
-            loose = e.data.pop("loose", False) or slow
+            doubtful = id(e) in loose or slow
             if e.data.get("what") not in laid:
-                if loose and shot.get("made") not in ("graphics", "page"):
+                if doubtful and shot.get("made") not in ("graphics", "page"):
                     continue
-                if loose or lives:
+                if doubtful or lives:
                     e.conf = min(e.conf, 0.5)
         kept.append(e)
     job.events[:] = kept

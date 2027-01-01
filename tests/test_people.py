@@ -1,3 +1,4 @@
+import time
 from types import SimpleNamespace
 
 import numpy as np
@@ -80,3 +81,12 @@ def test_passers_by_are_told_when_more_than_one_look_shows_them():
     crowd = [piece([0], [1, 0]), piece([1], [0, 1], 20, 90), piece([1], [1, 1], 400)]
     assert _passing(crowd, times, picture) == {"most": 2, "largest": 1500.0, "where": "left"}
     assert _passing(crowd[:1], times, picture) == {} == _passing([piece([0, 1], [1, 0], score=0.75)], times, picture)
+
+
+def test_pieces_of_a_long_walk_are_joined_quickly_and_to_the_right_people():
+    rng, who = np.random.default_rng(0), np.eye(3, 128)
+    faces = [piece([k], who[p] + rng.normal(0, 0.03, 128), 100 + 200 * p) for k in range(60) for p in range(3)]
+    begun = time.process_time()
+    found = _joined(faces)
+    assert time.process_time() - begun < 2
+    assert [f.looks for f in found] == [list(range(60))] * 3 and [int(np.argmax(np.sum(f.marks, 0))) for f in found] == [0, 1, 2]

@@ -101,21 +101,31 @@ def _near(a: np.ndarray, b: np.ndarray) -> bool:
 
 def _joined(faces: list[Face]) -> list[Face]:
     """Somebody who walked on between two looks is still one face: pieces that are alike and never there together are put together."""
-    faces = list(faces)
-    while True:
-        pairs = [(_alike(a.marks, b.marks), i, j) for i, a in enumerate(faces) for j, b in enumerate(faces[:i]) if a.marks and b.marks and not {*a.looks} & {*b.looks}]
-        alike, i, j = max(pairs, default=(0, 0, 0))
-        if alike <= SAME:
-            return faces
-        one, two = faces[j], faces.pop(i)
+    told, gone = [f for f in faces if f.marks], set()
+    if not told:
+        return faces
+    marks = np.array([np.sum([m / np.linalg.norm(m) for m in f.marks], axis=0) for f in told])
+    there = np.zeros((len(told), max(max(f.looks, default=0) for f in told) + 1), bool)  # in which looks
+    for row, face in zip(there, told):
+        row[face.looks] = True
+
+    def likeness(k: int) -> np.ndarray:
+        alike = marks @ marks[k] / np.linalg.norm(marks, axis=1) / np.linalg.norm(marks[k])
+        alike[(there & there[k]).any(1)] = alike[k] = 0
+        return alike
+
+    alike = np.stack([likeness(k) for k in range(len(told))])
+    while alike.max() > SAME:
+        j, i = sorted(divmod(int(alike.argmax()), len(told)))
+        one, two = told[j], told[i]
         order = np.argsort(one.looks + two.looks)
         rows, looks = one.rows + two.rows, one.looks + two.looks
         one.rows, one.looks, one.marks = [rows[k] for k in order], [looks[k] for k in order], one.marks + two.marks
-
-
-def _alike(one: list[np.ndarray], two: list[np.ndarray]) -> float:
-    a, b = (np.sum([m / np.linalg.norm(m) for m in marks], axis=0) for marks in (one, two))
-    return float(a @ b / np.linalg.norm(a) / np.linalg.norm(b))
+        marks[j], there[j], there[i] = marks[j] + marks[i], there[j] | there[i], True  # what was joined is everywhere, so nothing more is joined to it
+        alike[i] = alike[:, i] = 0
+        alike[j] = alike[:, j] = likeness(j)
+        gone.add(id(two))
+    return [f for f in faces if id(f) not in gone]
 
 
 def _passing(faces: list[Face], times: list[float], picture: np.ndarray) -> dict:

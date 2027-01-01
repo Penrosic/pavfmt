@@ -444,3 +444,11 @@ def test_a_slow_drift_is_no_border_and_not_steady():
     assert sections(job, power * np.geomspace(1, 0.02, len(power))[:, None], centres) == [("fades", 0.0)]
     job, power, centres = plays([(16, "bass pad drums")])
     assert sections(job, power * np.geomspace(1, 0.4, len(power))[:, None], centres) == [("steady", 0.0)]
+
+
+@pytest.mark.parametrize("click", [0, 2])
+def test_a_jingle_after_silence_keeps_its_length(click):
+    power = np.full((500, 40), 1e-12)
+    power[:click * 5] = power[300:] = 1e-2
+    start, end = music.trim((0.0, 5.0), power)
+    assert start < 3.1 and end > 4.9

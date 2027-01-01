@@ -204,3 +204,10 @@ def test_a_voice_that_may_be_another_one_is_that_one():
 
 def test_a_voice_with_a_face_of_its_own_stays():
     assert shouted(shot(0, 2950, 1), shot(2950, 3950, 2), shot(3950, 5000, 3)) == ([("V1", "Who let the dog in here?"), ("V2", "It was"), ("V3", "the postman.")], {"V1", "V2", "V3"}, False)
+
+
+def test_only_lines_that_two_voices_were_heard_in_are_joined():
+    made = job(said(0, 900, "First we cut the"), said(1000, 1900, "bread in half and"), said(2000, 2900, "then we wait", "V2"), said(3000, 3900, "for a bit", "V3"), said(4000, 4900, "or go", "V2"), said(5000, 5900, "for a walk", "V2"))
+    next(e for e in made.of("speech") if e.data["speaker"] == "V3").data["maybe"] = "V2"
+    names.run(made)
+    assert [e.data["text"] for e in made.of("speech")] == ["First we cut the", "bread in half and", "then we wait for a bit or go", "for a walk"]

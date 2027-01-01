@@ -13,8 +13,8 @@ from pavfmt.media import Media
 from pavfmt.scan import Scan
 
 
-def found(path, frames):
-    media = save(path, frames)
+def found(path, frames, fps=30):
+    media = save(path, frames, fps)
     job = SimpleNamespace(scan=Scan(media), media=media, events=[], absent=[])
     shots.run(job)
     at = lambda ms: round(ms / media.frame_ms)
@@ -271,3 +271,28 @@ def test_a_cut_through_a_light_leak_says_so_and_an_ordinary_one_does_not(tmp_pat
     one, two = [e for e in found(tmp_path / "a.mp4", frames)[0] if e[0] == "cut"]
     assert one[1] == 46 and one[3]["light"] == pytest.approx([1333, 1667], abs=40) and one[3]["colour"] == "white"
     assert two[1] == 90 and "light" not in two[3]
+
+
+def test_a_shot_with_one_thin_line_has_colours():
+    for row in (20, 21):
+        luma = np.zeros((5, 54, 96), np.uint8)
+        luma[:, row, 10:60] = 200
+        film = SimpleNamespace(scan=SimpleNamespace(luma=luma, chroma=np.full((5, 27, 48, 2), 128, np.uint8)))
+        assert shots.Film.colours(film, np.arange(5))
+
+
+@pytest.mark.parametrize("fps", [1, 2])
+def test_a_moving_view_at_few_pictures_a_second_is_one_shot_and_a_row_of_photos_is_not(tmp_path, fps):
+    def ride(k):  # far things hardly move, near ones are others every time
+        road = view(textured(200 + k))
+        road[:260] = view(textured(199), dx=3 * k)[:260]
+        return road
+
+    cuts = lambda name, pictures: [e[1] for e in found(tmp_path / name, pictures, fps)[0] if e[0] == "cut"]
+    assert cuts("a.mp4", [ride(k) for k in range(12)]) == []
+    assert cuts("b.mp4", [view(textured(220 + k)) for k in range(8)]) == list(range(1, 8))
+
+
+def test_three_cuts_in_a_row_of_which_the_last_picture_stands():
+    film = SimpleNamespace(n=8, scan=SimpleNamespace(diff=np.ones(8)), rests=np.arange(8) == 5, alien=np.full(8, 0.7), jump=np.full(8, 0.7), unlike=lambda a, b: np.zeros(1), same=lambda a, b: False)
+    assert shots.Film.settled(film, {t: (0.8, {}) for t in (3, 4, 5)}) == {5: (0.8, {})}

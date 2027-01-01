@@ -1,3 +1,6 @@
+import tracemalloc
+from types import SimpleNamespace
+
 import cv2
 import numpy as np
 
@@ -34,3 +37,14 @@ def test_the_true_peak_is_the_same_in_pieces_and_as_a_whole(monkeypatch):
     sound[2996:3004] = (5, -9, 9, 9, -9, -9, 9, -5)  # highest between two samples where two pieces meet
     whole = np.abs(hearing.resample(sound, 4, 1))
     assert hearing.true_peak(sound) == whole.max() > 9 and abs(int(whole.argmax()) - 12000) < 20
+
+
+def test_a_long_sound_is_not_copied_to_be_named(monkeypatch):
+    monkeypatch.setattr(hearing, "name_sounds", lambda clips: np.array([len(c) for c in clips]))
+    job = SimpleNamespace(mono16=np.zeros(600 * 16000, np.float32))
+    tracemalloc.start()
+    starts, sizes = hearing.over_time(job)
+    most = tracemalloc.get_traced_memory()[1]
+    tracemalloc.stop()
+    assert set(sizes) == {48000} and len(sizes) == len(starts) == 200 and most < 2e6
+    assert hearing.over_time(SimpleNamespace(mono16=np.zeros(16000)))[1].tolist() == [48000]
