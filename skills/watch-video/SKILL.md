@@ -1,6 +1,6 @@
 ---
 name: watch-video
-description: Watch and listen to a video with pavfmt, which measures every shot, cut, move, word shown or said, beat and sound. Use whenever a task is about a video file, reel, ad, screen recording, talk, lecture, film clip, gif or mp3: to describe, summarise, transcribe, translate, break down, check before posting, compare, search, log or rebuild it, to answer what is said, shown or heard and when, to get subtitles, chapters, an audio description or its cuts for Premiere, and to find pauses, ums and places to cut before you shorten or tidy it.
+description: Watch and listen to a video with pavfmt, which measures every shot, cut, move, word shown or said, beat and sound. Use whenever a task is about a video file, reel, ad, screen recording, talk, lecture, film clip, gif or mp3: to describe, summarise, transcribe, translate, break down, check before posting, compare, search, log or rebuild it, to answer what is said, shown or heard and when, to get subtitles, chapters, an audio description or its cuts for Premiere, to make it vertical or square, and to find pauses, ums and places to cut before you shorten or tidy it.
 compatibility: Needs uv.
 ---
 
@@ -31,6 +31,7 @@ Run the line as it stands. It first prints how to do that job well.
 | **Make**: subtitles, the cuts for an editing program | `pavfmt help captions; pavfmt export VIDEO` |
 | pictures for a guide, a ticket, slides | `pavfmt help pictures; pavfmt look VIDEO 8.2 "words" --save FOLDER` |
 | audio description, captions that name the sounds | `pavfmt describe VIDEO` |
+| it vertical, square or wide, "will it work on TikTok?" | `pavfmt help reframe; pavfmt reframe VIDEO --to 9:16` |
 | ums and pauses out, a shorter version | `pavfmt tidy VIDEO` |
 | it rebuilt, its easing as CSS, a spec | `pavfmt rebuild VIDEO` |
 

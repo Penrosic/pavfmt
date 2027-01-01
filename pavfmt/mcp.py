@@ -233,6 +233,17 @@ TOOLS = {
         "Write one page that a person opens in a browser: the video with everything that was measured, to click through and search. Tell the user the path.",
         {"video": VIDEO},
     ),
+    "reframe": Tool(
+        "Make it vertical or square",
+        "A version in another shape, such as vertical for TikTok, Reels and Shorts or square for a feed: where each shot is cropped so that people and words stay in the picture, where no crop works, "
+        "and what to do there. Without out it is a plan with a picture of every crop, which also answers whether the video works vertically. With out it makes the video.",
+        {
+            "video": VIDEO,
+            "--to": text("The shape: 9:16 (if left out), 4:5, 1:1 or 16:9."),
+            "--set": several('Another way for a shot: "S03=fit" (smaller, over a blurred copy), "S01-S04=whole", "S02=halves" (two people, one above the other), "S05=640" (a crop with its middle there, in pixels), "S06=auto". Remembered.'),
+            "--out": text("Make the video as this new .mp4 file, such as Desktop/reel-vertical.mp4.", folder),
+        },
+    ),
     "style": Tool(
         "What videos have in common",
         "What several videos of a channel, maker or series have in common: habits, numbers and ranges, best from five or more. Or where one more video leaves that style. Use it instead of comparing briefs yourself. Each has to be measured with watch first.",

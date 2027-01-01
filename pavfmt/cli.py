@@ -58,6 +58,9 @@ pavfmt compare ORIGINAL COPY              what to change in a copy, causes first
 pavfmt check VIDEO                        faults of a finished video: hangs, stray frames, holes in the sound
 pavfmt export PACK                        subtitles, and the cuts as files for Premiere Pro, DaVinci Resolve and Final Cut Pro
 pavfmt report PACK                        one page for a person: the video with all that was measured, in one file
+pavfmt reframe PACK [--to 9:16]           a vertical version that keeps people and words in the picture: where each shot is cropped; also 1:1, 4:5, 16:9
+            [--out FILE.mp4]              and make it
+            [--set S03=fit S05=640]       another way for a shot
 pavfmt style PACK PACK ...                what several videos have in common: habits, numbers, ranges
             [--check PACK]                where one more video leaves that style, and by how much
 pavfmt mcp setup                          how to give all this to an AI app without a shell
@@ -469,6 +472,24 @@ def finished(args: list[str]) -> str:
     return Check(*packs).run()
 
 
+def reshaped(args: list[str]) -> str:
+    """The command that gives a video another shape."""
+    p = argparse.ArgumentParser(prog="pavfmt", usage=HELP, add_help=False)
+    p.add_argument("command")
+    p.add_argument("pack")
+    p.add_argument("--to", default="9:16")
+    p.add_argument("--set", nargs="+", default=[], action="extend")
+    p.add_argument("--out", type=Path)
+    a = p.parse_args(args)
+    pack = ready(a.pack)
+    refuse_parts(pack)
+    from .reframe import reframe
+
+    at_work.add("the new video" if a.out else "looking for faces and movement")
+    with signs_of_life():
+        return reframe(pack, a.to, a.set, a.out)
+
+
 def main(args: list[str] | None = None) -> None:
     for stream in (sys.stdout, sys.stderr):
         stream.reconfigure(encoding="utf-8", errors="replace")
@@ -485,7 +506,7 @@ def main(args: list[str] | None = None) -> None:
         return print(tool())
     from .find import find
 
-    does = {"find": lambda args: find(args[1:]), "words": given} | dict.fromkeys(("at", "listen", "look", "note"), closer) | dict.fromkeys(("export", "style"), whole) | dict.fromkeys(("compare", "check", "report"), finished)
+    does = {"find": lambda args: find(args[1:]), "words": given, "reframe": reshaped} | dict.fromkeys(("at", "listen", "look", "note"), closer) | dict.fromkeys(("export", "style"), whole) | dict.fromkeys(("compare", "check", "report"), finished)
     if args[0] not in does and args[1:] and (job := GUIDE / f"{args[0]}.md").is_file():  # a job that begins with the brief
         print(job.read_text("utf-8"))
         args = args[1:]
