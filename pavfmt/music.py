@@ -339,13 +339,57 @@ def track_beats(mono: np.ndarray, spans: list[tuple[float, float]]) -> list[dict
                 old[:] = alone
                 found = find_parts(whole, low, high)
         parts += [p | {"span": (low, high)} for p in found]
+    for p in parts:
+        late = late_by(mono, [b[0] for b in p["beats"]])
+        p["beats"] = [(max(0.0, t + (late or 0.0)), *row) for t, *row in p["beats"]]
+        p["err"] = 20 if late is None else 8 if p["steady"] else 15
+    for before, after in itertools.pairwise(parts):
+        settle(mono, before, after)
     bar = 0
     for p in parts:
-        late, shift = late_by(mono, [b[0] for b in p["beats"]]), bar + 1 - p["beats"][0][2]
-        p["beats"] = [(max(0.0, t + (late or 0.0)), d, n + shift, c) for t, d, n, c in p["beats"]]
-        p["err"] = 20 if late is None else 8 if p["steady"] else 15
+        shift = bar + 1 - p["beats"][0][2]
+        p["beats"] = [(t, d, n + shift, c) for t, d, n, c in p["beats"]]
         bar = p["beats"][-1][2]
     return parts
+
+
+def settle(mono: np.ndarray, before: dict, after: dict) -> None:
+    """Move the change from one tempo to the next to where the sound makes it. The model listens ahead and counts the new tempo seconds too early.
+
+    Both grids run on past the change. It lies where the drums strike on the old one before and on the new one after, where the sound as a whole
+    changes, and rather on the first beat of a bar.
+    """
+    at, gap = after["beats"][0][0], 60 / max(before["tempo"], after["tempo"])
+    low, high = max(at - 5, before["beats"][3][0]), min(at + 5, after["beats"][-4][0])
+    if at - before["beats"][-1][0] > 90 / before["tempo"] or not low < at < high:  # something else lies between them
+        return
+    start = max(low - 1.5, 0)
+    level = hearing.db(hearing.mel(mono[int(start * RATE) : int((high + 1.5) * RATE)])[0])  # a row every 5 ms
+    level = np.maximum(level, np.percentile(level, 99) - 50)
+    strikes = hearing.highest_near(np.pad(np.clip(level[4:] - level[:-4], 0, 25).mean(1), 2), 9)
+    strikes = (strikes - np.median(strikes)) / max(np.ptp(np.percentile(strikes, [50, 95])), 1e-6)
+    row = lambda t: np.clip(np.round((np.array(t) - start) * 200).astype(int), 0, len(level) - 1)
+    old, new = count_on(before, low, high), count_on(after, low, high)
+    here = [b for b in new if low <= b[0] <= high]
+    parted = [[np.percentile(part, (20, 50, 90), 0) for part in (level[max(k - 300, 0) : k], level[k : k + 300])] for k in row([b[0] - 0.03 for b in here])]
+    change = np.array([np.abs(a - b).mean() for a, b in parted])
+    hits = [strikes[row([b[0] for b in beats])] for beats in (old, here)]
+    stays = [hits[0][[low <= b[0] < t - gap / 2 for b in old]].sum() for t, *_ in here]
+    worth = np.array(stays) + np.cumsum(hits[1][::-1])[::-1] + [b[1] for b in here] + 4 * change / max(change.max(), 1e-6)
+    at = here[int(worth.argmax())][0]
+    before["beats"] = [b for b in old if b[0] < at - gap / 2]
+    after["beats"] = [b for b in new if b[0] >= at]
+
+
+def count_on(part: dict, low: float, high: float) -> list[tuple]:
+    """The beats of a part, and how they would go on before and after it, from `low` to `high`."""
+    beats, size = part["beats"], part["size"]
+    times, sure = [b[0] for b in beats], float(np.mean([b[3] for b in beats]))
+    first, last = float(np.median(np.diff(times[:9]))), float(np.median(np.diff(times[-9:])))
+    place = next((b[2] * size - i for i, b in enumerate(beats) if b[1]), size)  # counted in beats, a bar starts where it divides by its size
+    added = [(-k, times[0] - k * first) for k in range(1, int((times[0] - low) / first) + 1)][::-1]
+    later = [(len(beats) - 1 + k, times[-1] + k * last) for k in range(1, int((high - times[-1]) / last) + 1)]
+    return [*((t, (i + place) % size == 0, (i + place) // size, sure) for i, t in added), *beats, *((t, (i + place) % size == 0, (i + place) // size, sure) for i, t in later)]
 
 
 def find_parts(logits: np.ndarray, low: float, high: float, fastest: float = 215) -> list[dict]:

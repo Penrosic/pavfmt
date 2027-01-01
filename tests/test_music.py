@@ -99,6 +99,19 @@ def test_music_cut_off_the_beat_is_two_runs_of_one_tempo():
     assert told([first, then])[0] == [122, 122] and abs(then["beats"][0][0] - 10.7) < 0.02
 
 
+def test_a_change_of_tempo_lies_where_the_drums_make_it(monkeypatch):
+    old, new, t = np.arange(0, 9.5, 0.6), np.arange(9.6, 19.8, 0.45), np.arange(int(0.1 * RATE)) / RATE
+    sound = np.zeros(20 * RATE)
+    for at in (*old, *new):
+        pitch = 60 if at < 9.5 else 180  # and another song begins
+        sound[int(at * RATE) : int(at * RATE) + len(t)] += np.sin(2 * np.pi * pitch * t) * np.exp(-t * 30)
+    heard = np.maximum(answers(old[old < 7.5], 20), answers(np.arange(9.6 - 4 * 0.45, 20, 0.45), 20))  # the model listens ahead
+    monkeypatch.setattr(music, "beat_logits", lambda mono: heard)
+    before, after = music.track_beats(sound.astype(np.float32), [(0.0, 20.0)])
+    assert abs(after["beats"][0][0] - 9.6) < 0.03 and after["beats"][0][1] and abs(before["beats"][-1][0] - 9.0) < 0.03
+    assert np.allclose(np.diff([b[0] for b in before["beats"]]), 0.6, atol=0.01)
+
+
 def test_a_drifting_band_is_one_run():
     beats, at = [], 0.0
     while at < 28:
