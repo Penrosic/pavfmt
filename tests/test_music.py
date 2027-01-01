@@ -439,6 +439,22 @@ def test_a_part_that_is_no_louder_is_no_drop():
     assert "drop" not in [label for label, _ in sections(*song)]
 
 
+def test_a_song_that_opens_without_its_bass_for_less_than_a_bar():
+    job, power, centres = plays([(12, "bass pad drums")])
+    power[:140, centres < 130] = 1e-9
+    assert sections(job, power, centres) == [("intro", 0.0), ("steady", 0.7)]
+    first = job.of("section")[0].data
+    assert not first["bass"] and first["level"] <= 0
+    job, power, centres = plays([(12, "bass pad drums")])
+    power[:140, centres < 130] = 1e-9
+    assert sections(job, power, centres, ("effect", 690, 900)) == [("steady", 0.0)]  # the boom of an effect is not the bass
+
+
+@pytest.mark.filterwarnings("error")
+def test_bars_that_lie_wholly_under_effects_raise_no_warning():
+    assert [label for label, _ in sections(*plays([(4, "pad"), (8, "bass pad drums")]), ("effect", 7900, 12100), ("effect", 15900, 18100))][0] == "intro"
+
+
 def test_a_slow_drift_is_no_border_and_not_steady():
     job, power, centres = plays([(16, "bass pad drums")])
     assert sections(job, power * np.geomspace(1, 0.02, len(power))[:, None], centres) == [("fades", 0.0)]

@@ -709,14 +709,18 @@ def patterns(job: Job, power: np.ndarray, centres: np.ndarray, low: float, high:
     if repeats(apart) < 0.45:
         return []
     total, deep = (hearing.db(middle((10 ** (whole[:, :, of] / 10)).sum(2, keepdims=True))[:, 0]) for of in (centres > 0, centres < 130))
-    starts = [0]
+    starts, clear = [0], np.flatnonzero(np.isfinite(total + deep))
     for i in section_starts(apart)[1:]:  # slow drift can add up to a border where nothing happens
-        louder, lower = (abs(np.nanmedian(x[i : i + 2]) - np.nanmedian(x[max(i - 2, 0) : i])) for x in (total, deep))
-        if np.nan_to_num(apart[max(i - 2, 0) : i, i : i + 2]).mean() > 0.25 or louder > 2.5 or lower > 5:
+        before, after = clear[clear < i][-2:], clear[clear >= i][:2]  # bars under an effect tell nothing
+        if not len(before) or not len(after):
+            continue
+        louder, lower = (abs(np.median(x[after]) - np.median(x[before])) for x in (total, deep))
+        if np.nan_to_num(apart[np.ix_(before, after)]).mean() > 0.25 or louder > 2.5 or lower > 5:
             starts.append(i)
     rows = name_sections(whole, centres, starts)
-    with np.errstate(all="ignore"):
-        halves = hearing.db(np.nanmean((10 ** (whole / 10)).sum(2).reshape(-1, 4), 1))  # of each bar
+    halves = (10 ** (whole / 10)).sum(2).reshape(-1, 4)  # of each bar
+    heard = np.isfinite(halves).sum(1)
+    halves = np.where(heard, hearing.db(np.nansum(halves, 1) / np.maximum(heard, 1)), np.nan)
     for r, end in zip(rows, [*(r["first"] for r in rows[1:]), len(whole)]):
         level = halves[2 * r["first"] : 2 * end]
         n = np.flatnonzero(np.isfinite(level))
@@ -730,6 +734,13 @@ def patterns(job: Job, power: np.ndarray, centres: np.ndarray, low: float, high:
         if size > 12 and here < 0.5 * size and not any(near):
             r["start"] = at
     rows[0]["start"] = low
+    deep = hearing.db(power[int(low * 200) : int(high * 200)][:, centres < 130].sum(1))
+    at = int(np.argmax(deep > np.percentile(deep, 75) - 12))
+    came = low + at / 200
+    if rows[0]["bass"] and 100 < at < 200 * gap and deep[: at - 10].max() < np.percentile(deep, 75) - 25 and not any(abs(e.start - 1000 * came) < 100 for e in effects):
+        before, after = (hearing.db(power[int(200 * a) : int(200 * b)].sum(1).mean()) for a, b in ((low, came), (came, came + gap)))  # it opens without its bass for less than a bar
+        rows[0]["start"] = came
+        rows.insert(0, {"start": low, "level": min(rows[0]["level"] + float(before - after), 0.0), "bass": False, "label": "intro"})
     return rows
 
 
