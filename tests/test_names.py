@@ -62,8 +62,8 @@ def test_plates_of_one_style_speak_for_each_other():
     assert told(made) == {"Ada Berg": (True, 1, None), "Tom Lund": (True, 2, None)}
 
 
-def test_one_plate_alone_is_only_a_maybe():
-    assert told(job(shot(0, 2000, 1), text(0, 2000, "Ada Berg"))) == {"Ada Berg": (False, 1, None)}
+def test_one_plate_alone_names_nobody():
+    assert told(job(shot(0, 2000, 1), text(0, 2000, "Ada Berg"))) == {}
 
 
 def test_large_lines_over_several_faces_may_be_headings():
@@ -71,9 +71,9 @@ def test_large_lines_over_several_faces_may_be_headings():
     assert told(made) == {}
 
 
-def test_a_show_that_puts_its_title_beside_its_host_again_names_nobody_for_sure():
+def test_a_show_that_puts_its_title_beside_its_host_again_names_nobody():
     made = job(shot(0, 3000, 1), shot(3000, 6000), shot(6000, 9000, 1), text(0, 2900, "Hard Truth"), text(6000, 8900, "Hard Truth"))
-    assert told(made) == {"Hard Truth": (False, 1, None)}
+    assert told(made) == {}
 
 
 @pytest.mark.parametrize(
@@ -145,7 +145,7 @@ def test_thanks_with_a_title_count():
 def test_nobody_thanks_himself():
     plate = shot(0, 3000, 1), text(0, 3000, "Ada Berg")
     made = job(*plate, said(100, 2900, "Thanks, Ada."), shot(3000, 6000), said(3100, 5000, "It was a pleasure.", "V2"))
-    assert told(made) == {"Ada Berg": (False, 1, None)}
+    assert told(made) == {}
     made = job(shot(0, 3000), said(100, 2900, "Thank you, Ada.", "V2"), shot(3000, 6000, 1), text(3000, 6000, "Ada Berg"), said(3100, 5900, "It was a pleasure."))
     assert told(made) == {"Ada Berg": (True, 1, "V1")} and "called" in signs(made, "Ada Berg")
 
@@ -183,5 +183,5 @@ def test_a_line_shared_by_two_faces_is_cut_between_them():
 def test_a_line_without_words_of_its_own_loses_no_names():
     assert names.cut([], []) == []
     lines = [said(1000 * i, 1000 * i + 900, "It rains again.") for i in range(3)]
-    made = job(shot(0, 2000, 1), shot(2000, 3000), text(0, 2000, "Ada Berg"), *lines[:2], lines[2][0])  # its only word went to the line before
+    made = job(shot(0, 2000, 1), shot(2000, 3000), text(0, 2000, "Ada Berg"), text(0, 2000, "Head chef", y=624), *lines[:2], lines[2][0])  # its only word went to the line before
     assert list(told(made)) == ["Ada Berg"]

@@ -1187,7 +1187,7 @@ class Brief:
         return [f"{name}: {self.row(ids)}{unclear * name.startswith('Probably')}." for name, ids in kinds.items() if ids]
 
     def unseen(self, said: list[dict]) -> str:
-        """In which shots a voice is heard while nobody's face is on screen."""
+        """In which shots a voice is heard while no face was found. Faces are looked for in a few frames, and turned or drawn ones are missed."""
         starts, ends = [e["start"] for e in said], [e["end"] for e in said]
         during = lambda s: said[bisect_right(ends, s["start"]) : bisect_left(starts, s["end"])]
         inside = lambda s: sum(min(e["end"], s["end"]) - max(e["start"], s["start"]) for e in during(s))
@@ -1195,7 +1195,7 @@ class Brief:
         unseen = [s["id"] for s in heard if not s["data"].get("faces")]
         if not self.faces or not unseen:  # that no face was found at all is said elsewhere
             return ""
-        return ", never with a face on screen" if len(unseen) == len(heard) else f", no face on screen meanwhile in {self.row(unseen)}"
+        return ", no face found meanwhile" if len(unseen) == len(heard) else f", no face found meanwhile in {self.row(unseen)}"
 
     def row(self, ids: list[str]) -> str:
         """Shots by name, neighbours as one stretch: S01-S04, S06. Only counted when the list would be long."""

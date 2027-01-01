@@ -137,7 +137,7 @@ def test_the_brief_says_it_once_for_all_shots_and_names_the_exceptions():
         "- Probably drawn or rendered on a computer: S04.",
         "- Black and white: S01-S02.",
         "- Plain bars around the picture, which fills only 0,332,1080,1250: S01-S02.",
-        "- Voices: V1 talks 60% of the time in 1 sentence, no face on screen meanwhile in S03, S05.",
+        "- Voices: V1 talks 60% of the time in 1 sentence, no face found meanwhile in S03, S05.",
         "- Ends: the last picture stands still for 1.0 s, the last sentence breaks off.",
     ):
         assert line in lines, lines

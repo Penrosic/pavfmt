@@ -254,7 +254,7 @@ def people(job: Job, spans: list[Span]) -> list[Who]:
                         w.speaker, w.signs = "", [s for s in w.signs if s[0] != "talks"]  # nobody thanks himself
                     elif w.speaker == after:
                         w.signs.append(("called", line.start))
-    return found
+    return [w for w in found if sure(w) or w.signs[0][0] == "maybe says"]  # a lone line beside a face is as often a misread sign
 
 
 def introduced(found: list[Who], match: re.Match, line: Event, spans: list[Span]) -> None:
