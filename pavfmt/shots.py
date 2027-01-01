@@ -186,6 +186,7 @@ class Film:
         found, t, longest = [], 1, max(2, round(400 / self.frame_ms))
         tint = self.glow
         lights = np.column_stack([self.mean, tint])  # a layer of red changes the colour more than the brightness
+        leaps, second = np.abs(np.diff(lights, axis=0, prepend=lights[:1])), max(2, round(1000 / self.frame_ms))
         while t < self.n - 1:
             rises = lights[t] - lights[t - 1]
             k = int(np.abs(rises).argmax())
@@ -200,8 +201,12 @@ class Film:
                 continue
             b = a + int(back[0])
             peak = a + int(off[: back[0]].argmax())
+            if leaps[a, k] < 6 * np.percentile([0, *leaps[max(1, a - second) : a, k], *leaps[b + 1 : b + second, k]], 75):
+                continue  # lamps that pass: the light goes up and down all the time
+            lit, left = (self.tone[peak] - self.tone[a - 1]) * np.sign(rise), (250 - self.tone[a - 1]) if rise > 0 else self.tone[a - 1]
+            whole = k == 0 and (lit > np.minimum(8, 0.4 * left)).mean() > 0.85  # a light over everything, not another picture
             blank = self.spread[peak] < 12 and not 15 < self.mean[peak] < 225
-            if (blank or self.unlike(np.full(b - a, a - 1), np.arange(a, b)).min() < 0.5) and self.same(a - 1, b):
+            if (blank or whole or self.unlike(np.full(b - a, a - 1), np.arange(a, b)).min() < 0.5) and self.same(a - 1, b):
                 strong, was = (np.abs(tint[i] - 128).max() for i in (peak, a - 1))
                 plain = "white" if self.mean[peak] > self.mean[a - 1] else "black"
                 found.append((a, b, 0.95, {"colour": hue(self.mean[peak], *tint[peak]) if strong > max(30, was + 15) else plain, "frame": a}))

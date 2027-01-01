@@ -155,6 +155,16 @@ def test_a_film_that_rises_out_of_black_begins_with_its_first_shot(tmp_path):
     assert [e[:3] for e in events if e[0] == "shot"] == [("shot", 0, 50)]
 
 
+def test_lamps_that_go_by_are_no_flashes_but_a_light_over_everything_is(tmp_path):
+    street, rng = textured(31), np.random.default_rng(2)
+    light = np.repeat(rng.uniform(0.7, 1.25, 45), 2)  # it goes up and down all the time
+    ride = [np.uint8(np.clip(view(street, 1.3, dx=2 * k).astype(np.float32) * light[k], 0, 255)) for k in range(90)]
+    assert not [e for e in found(tmp_path / "a.mp4", ride)[0] if e[0] == "flash"]
+    lit = [view(street, 1.3, dx=2 * k) for k in range(60)]
+    lit[30:32] = [np.uint8(np.clip(f.astype(np.float32) * 1.9 + 90, 0, 255)) for f in lit[30:32]]
+    assert [e[1:3] for e in found(tmp_path / "b.mp4", lit)[0] if e[0] == "flash"] == [(30, 32)]
+
+
 def test_a_flash_of_red_is_a_flash_though_it_is_no_brighter(tmp_path):
     picture = np.dstack([view(textured(80))] * 3)
     red = cv2.addWeighted(picture, 0.45, np.full_like(picture, (210, 20, 30)), 0.55, 0)
