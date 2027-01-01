@@ -19,6 +19,7 @@ STEP = 5  # ms between rows of the spectrum effects are found in
 LEFT = 0.03  # share of the voice's power that may stay behind when it is taken out
 CLEAR = 1.4  # dB a fade may be off its ramp and still leave no doubt
 SURE = 0.7  # effects are reported from here on: on mixes with known effects this kept 94 % of the real ones and 92 % of what it kept was real
+SYLLABLE = 400  # ms: inside a word, 35 of 36 sounds that were only the voice were shorter, and 9 of 11 real ones longer
 GROUPS = ((0, 160), (160, 700), (700, 3000), (3000, 20000))  # Hz: a sound may fill only one of these
 OCTAVES = 160 * 2 ** (np.arange(11) / 2)  # Hz: from where to twice as high
 # Names that say nothing about an effect. The tagger lists all of music in one block, bells and gongs included.
@@ -28,6 +29,9 @@ RINGING = ["Bell", "Church bell", "Jingle bell", "Bicycle bell", "Tuning fork", 
 # Names that settle a shape the measurements leave open.
 TELLS = {"Whoosh": "whoosh", "Thump": "impact", "Boom": "impact", "Explosion": "impact", "Slam": "impact", "Bang": "impact", "Plop": "pop", "Tick": "click"}
 TELLS |= dict.fromkeys(RINGING[:6] + ["Ding", "Ping", "Beep", "Doorbell", "Ding-dong"], "tone")
+
+# What a shape must also be heard as to be told, and from which score on: what only looks like a whoosh may be typing, and like a pop a knock.
+PROOF = {"whoosh": ("Whoosh", 0.05), "pop": ("Plop", 0.3)}
 
 # Names that say nothing by themselves, or that any hiss is given.
 VAGUE = ["Animal", "Domestic animals", "Livestock", "Wild animals", "Engine", "Liquid", "Water", "Tools", "Environmental noise", "Human sounds", "Bird vocalization", "Chirp", "Insect", "Fowl"]
@@ -692,7 +696,7 @@ def trust(s: dict) -> float:
     """
     if s["talk"] > 0.3:
         own = s["like"] > (0.6 if s["loud"] < 0 else 0.8)  # just the voice's bands: somebody else speaks as well, or the room answers
-        score = 0 if own else 8 + 0.4 * s["over"] + 0.6 * s["level"] - 12 * s["like"]
+        score = 0 if own or s["end"] - s["start"] < SYLLABLE else 8 + 0.4 * s["over"] + 0.6 * s["level"] - 12 * s["like"]
     else:
         score = s["over"] - 1 + 4 * (s["steep"] > 9) - 4 * s["music"] + 0.3 * min(0, s["loud"] + 12)
     return float(np.clip(1 / (1 + np.exp((9.5 - score) / 1.8)), 0.02, 0.97))
@@ -844,9 +848,11 @@ def name_effects(found: list[dict], mono16: np.ndarray, words: list[Event]) -> N
         one, other = np.log1p(1000 * now[i]), np.log1p(1000 * score)
         if one @ other > 0.89 * np.linalg.norm(one) * np.linalg.norm(other):
             clearest[i]["sure"] = min(clearest[i]["sure"], 0.5)
-    voice = [names.index(n) for n in ("Speech", "Singing", "Rapping", "Laughter")]
+    voice, shout = ([names.index(n) for n in kinds if n in names] for kinds in (("Speech", "Singing", "Rapping", "Laughter"), ("Shout", "Yell", "Screaming", "Groan")))
     for f, score, old in zip(clearest, now, before):
         if score[voice].max() > 0.4 and not any(w.start < f["end"] + 700 and w.end > f["start"] - 700 for w in words):
+            f["sure"] *= 0.5
+        if f["talk"] > 0.3 and score[shout].max(initial=0) > 0.3:  # a word that is drawn out
             f["sure"] *= 0.5
         gain = np.where(dull, 0, score - np.maximum(old - 0.02, 0))
         best = [i for i in gain.argsort()[::-1][:2] if gain[i] > 0.12]
@@ -855,6 +861,9 @@ def name_effects(found: list[dict], mono16: np.ndarray, words: list[Event]) -> N
         told = next((TELLS[names[i]] for i in best if names[i] in TELLS and gain[i] > 0.2), None)
         if told and (f["shape"] == "other" or {f["shape"], told} in ({"pop", "click"}, {"pop", "tone"}, {"impact", "tone"}) and gain[best[0]] > 0.4):
             f["shape"] = told
+        name, least = PROOF.get(f["shape"], ("Whoosh", 0))
+        if score[names.index(name)] < least or f["shape"] in ("whoosh", "impact") and not told and any(gain[i] > 0.2 for i in best):
+            f["shape"] = "other"
 
 
 def steady_pitch(part: np.ndarray) -> int | None:

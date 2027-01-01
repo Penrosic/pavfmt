@@ -313,8 +313,10 @@ def test_a_quiet_sound_under_a_voice_in_a_soft_part_is_heard_and_what_is_left_of
     left = np.zeros(len(t))
     left[part] = 0.6 * voice[part]
     assert over_music(monkeypatch, x, words, voice - left) == []
-    x[part] += 0.08 * np.random.default_rng(4).standard_normal(RATE // 5) * np.exp(-np.arange(RATE // 5) / 2000)
-    assert [round(f["start"], -1) for f in over_music(monkeypatch, x, words, voice)] == [10000]
+    for seconds, heard in ((0.2, []), (0.7, [10000])):  # what is no longer than a syllable nobody can tell from one
+        noise, y = 0.06 * np.random.default_rng(4).standard_normal(int(seconds * RATE)), x.copy()
+        y[10 * RATE : 10 * RATE + len(noise)] += noise
+        assert [round(f["start"], -2) for f in over_music(monkeypatch, y, words, voice)] == heard
 
 
 def test_tones_that_change_every_moment_are_a_glitch_though_no_gap_parts_them():
@@ -472,8 +474,8 @@ def test_a_sound_inside_a_word_may_be_that_word_and_beside_it_it_is_a_sound(monk
     hiss = slice(int(7.4 * RATE), int(7.6 * RATE))
     x = song() + voice
     x[hiss] += 0.25 * hearing.filtered(np.random.default_rng(21).standard_normal(RATE // 5), hearing.butterworth(4000, None, 2)) * np.hanning(RATE // 5)
-    (one,) = [f for f in over_music(monkeypatch, x, ((6000, 9000),) if said else (), voice) if abs(f["peak"] - 7500) < 100]
-    assert one["doubt"] == said
+    found = [f for f in over_music(monkeypatch, x, ((6000, 9000),) if said else (), voice) if abs(f["peak"] - 7500) < 100]
+    assert len(found) == (not said)
 
 
 @pytest.mark.parametrize("again", (False, True))
@@ -553,6 +555,21 @@ def test_a_soft_sound_the_music_makes_all_along_is_no_effect(monkeypatch):
         return one["sure"] >= sound.SURE
 
     assert not heard(0) and heard(0.8) and heard(0, hit=True) and heard(0, sure=0.95)
+
+
+@pytest.mark.parametrize("shape, heard, told", (
+    ("whoosh", {"Whoosh": 0.09}, "whoosh"), ("whoosh", {"Typing": 0.1}, "other"), ("pop", {"Plop": 0.6}, "pop"), ("pop", {"Gunshot": 0.05}, "other"),
+    ("impact", {}, "impact"), ("impact", {"Typing": 0.24}, "other"), ("impact", {"Boom": 0.3}, "impact"), ("click", {"Typing": 0.1}, "click"),
+))  # fmt: skip
+def test_a_shape_is_named_only_when_the_sound_names_bear_it_out(monkeypatch, shape, heard, told):
+    names = ["Music", "Cymbal", "Scary music", "Speech", "Singing", "Rapping", "Laughter", "Whoosh", "Typing", "Plop", "Gunshot", "Boom"]
+    monkeypatch.setattr(sound.hearing, "names", lambda: names)
+    monkeypatch.setattr(sound.hearing, "name_sounds", lambda clips: np.array([[heard.get(n, 0) * (c.max() > 0) for n in names] for c in clips]))
+    track = np.zeros(10 * 16000, np.float32)
+    track[5 * 16000 :][:4000] = 1
+    one = {"start": 5000, "end": 5250, "sure": 0.97, "music": False, "talk": 0, "hit": False, "shape": shape}
+    sound.name_effects([one], track, [])
+    assert one["shape"] == told
 
 
 def test_a_long_sound_is_worked_through_in_stretches_that_meet(monkeypatch):
