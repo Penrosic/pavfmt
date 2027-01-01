@@ -14,6 +14,7 @@ from statistics import median
 import numpy as np
 
 from .core import Event
+from .finish import SAME, blocks
 
 REACH = 300.0  # ms, the furthest a sound may sit from the picture event it belongs to
 SPILL = 1500  # ms, the furthest a new voice may sit from its cut and still be a J-cut or an L-cut
@@ -207,7 +208,14 @@ def habits(links: list[dict], events: list[Event]) -> list[dict]:
     return sorted(rows, key=lambda r: -r["times"])
 
 
-def join(events: list[Event], length: float, frame_ms: float) -> tuple[list[dict], dict]:
+def still(scan, at: float) -> bool:
+    """Whether nothing in the picture changes around a moment, measured or not."""
+    a, b = np.searchsorted(scan.ms, (at - REACH, at + REACH))
+    return b - a > 1 and float(np.ptp(blocks(scan.luma[a:b]), 0).max()) < SAME
+
+
+def join(events: list[Event], length: float, frame_ms: float, scan=None) -> tuple[list[dict], dict]:
+    """The links and how sound and picture go together. Without `scan` no sound is said to be without a picture."""
     links = pair_effects(events, length)
     voices = cuts_and_voice(events)
     sync = {
@@ -216,6 +224,6 @@ def join(events: list[Event], length: float, frame_ms: float) -> tuple[list[dict
         "captions": caption_sync(events),
         "voice_at_cuts": voices,
         "habits": habits(links, events),
-        "unpaired_sounds": [e.id for e in events if e.kind == "effect" and e.id not in {l["sound"] for l in links}],
+        "unpaired_sounds": [e.id for e in events if e.kind == "effect" and e.id not in {l["sound"] for l in links} and scan is not None and still(scan, e.start)],
     }
     return links + pair_voices(voices), sync

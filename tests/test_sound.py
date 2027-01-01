@@ -56,6 +56,13 @@ def test_the_loudest_moment_is_told_and_by_how_much():
     assert "loudest" not in sound.loudness(both(x[int(6.2 * RATE) : int(8.3 * RATE)]))  # nothing is a second away from its middle
 
 
+def test_the_quiet_tail_of_a_fade_is_no_silence():
+    fade = ("fade_out", 8000.0, 9800.0)
+    assert sound.rests([(3000, 3400), (9770, 10000)], [fade], 10000) == [(3000, 3400)]
+    assert sound.rests([(9000, 10000)], [("fade_out", 7000.0, 8980.0)], 10000) == [(9000, 10000)]  # the music is over and the video goes on
+    assert sound.rests([(9770, 10000)], [], 10000) == [(9770, 10000)]
+
+
 def test_silence_and_fades():
     rng = np.random.default_rng(0)
     x = 0.2 * rng.standard_normal(10 * RATE)
@@ -335,6 +342,19 @@ def test_a_drummer_who_keeps_no_time_makes_no_effects():
         x[int(at * RATE) : int(at * RATE) + RATE // 4] += 0.1 * rng.standard_normal(RATE // 4) * np.exp(-np.arange(RATE // 4) / 4000)
     heard = sound.without_voice(both(x), np.zeros(len(x), np.float32))
     assert [f for f in sound.find_effects(without_beats(), both(x), heard) if f["sure"] >= sound.SURE] == []
+
+
+@pytest.mark.parametrize("silent", (True, False))
+def test_hiss_while_the_voice_is_away_may_be_an_s_and_over_the_voice_it_is_a_sound(monkeypatch, silent):
+    t = np.arange(16 * RATE) / RATE
+    voice = 0.1 * sum(np.sin(2 * np.pi * 140 * k * t) / k for k in range(1, 7)) * ((t > 6) & (t < 9))
+    hiss = slice(int(7.4 * RATE), int(7.6 * RATE))
+    if silent:
+        voice[hiss] = 0
+    x = song() + voice
+    x[hiss] += 0.25 * hearing.filtered(np.random.default_rng(21).standard_normal(RATE // 5), hearing.butterworth(4000, None, 2)) * np.hanning(RATE // 5)
+    (one,) = [f for f in over_music(monkeypatch, x, ((6000, 9000),), voice) if abs(f["peak"] - 7500) < 100]
+    assert one["spoken"] == silent
 
 
 def test_a_second_voice_over_the_first_is_no_effect(monkeypatch):

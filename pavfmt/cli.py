@@ -190,7 +190,7 @@ def measure(job: Job, video: Path, folder: Path) -> dict:
     events = number(job.events)
     if "shots" in done:
         tint(events, job.scan, (job.media.width, job.media.height))
-    links, sync = join(events, job.media.duration_ms, job.media.frame_ms)
+    links, sync = join(events, job.media.duration_ms, job.media.frame_ms, job.scan)
     timeline = {
         "version": SCHEMA,
         "source": describe_source(job, folder, sorted(done, key=list(brief.STAGES).index)),

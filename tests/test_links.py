@@ -1,5 +1,12 @@
+from types import SimpleNamespace
+
+import numpy as np
+
 from pavfmt.core import Event
 from pavfmt.links import beat_sync, join
+
+
+STILL = SimpleNamespace(ms=np.arange(0, 18000, 40.0), luma=np.full((450, 36, 64), 90, np.uint8))
 
 
 def cut(ms, id):
@@ -18,9 +25,19 @@ def test_hit_before_landing_keeps_its_sign_and_beats_a_nearer_unnatural_partner(
 
 
 def test_whoosh_is_measured_at_its_peak_and_a_lone_sound_stays_alone():
-    links, sync = join([cut(3000, "c1"), effect(2700, "whoosh", "s1", peak=3010), effect(8000, "impact", "s2")], 9000, 33.3)
+    links, sync = join([cut(3000, "c1"), effect(2700, "whoosh", "s1", peak=3010), effect(8000, "impact", "s2")], 9000, 33.3, STILL)
     assert links[0]["offset"] == 10 and links[0]["point"] == "peak"
     assert sync["unpaired_sounds"] == ["s2"]
+
+
+def test_a_sound_is_without_a_picture_only_while_the_picture_stands_still():
+    times = np.arange(0, 9000, 40.0)
+    luma = np.full((len(times), 36, 64), 90, np.uint8)
+    luma[(times > 1900) & (times < 2300), 8:16, 8:16] = 160  # a small thing nobody measured pops up
+    luma[times > 6000, :, :] += np.minimum((times[times > 6000] - 6000) / 40, 60).astype(np.uint8)[:, None, None]  # the light comes up slowly
+    sounds = [effect(at, "pop", f"s{at}") for at in (2000, 4000, 6500)]
+    assert join(sounds, 9000, 40, SimpleNamespace(ms=times, luma=luma))[1]["unpaired_sounds"] == ["s4000"]
+    assert join(sounds, 9000, 40)[1]["unpaired_sounds"] == []  # nobody looked
 
 
 def test_on_beat_needs_more_than_luck():
@@ -70,5 +87,5 @@ def test_each_cut_takes_the_nearest_change_of_voice():
 
 def test_a_sound_is_never_tied_to_print_in_the_filmed_scene():
     sign = Event("text", "text", 1000, 3000, data={"text": "CRAZY", "role": "scene"}, id="t1")
-    links, sync = join([sign, effect(1020, "pop", "s1")], 5000, 33.3)
+    links, sync = join([sign, effect(1020, "pop", "s1")], 5000, 33.3, STILL)
     assert links == [] and sync["unpaired_sounds"] == ["s1"]

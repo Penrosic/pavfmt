@@ -79,6 +79,12 @@ def silences(level: np.ndarray) -> list[tuple[float, float]]:
     return [(a * 10, b * 10) for a, b in runs(level < -60) if b - a >= 20]
 
 
+def rests(quiet: list[tuple[float, float]], faded: list[tuple[str, float, float]], length: float) -> list[tuple[float, float]]:
+    """The silences without the last or first moment of a fade, which is under -60 dBFS as well."""
+    edge = lambda a, b: b - a < 500 and any(a < end + 100 and start - 100 < b for _, start, end in faded) and (a < 50 or b > length - 50)
+    return [(a, b) for a, b in quiet if not edge(a, b)]
+
+
 def fades(level: np.ndarray, job: Job, power: np.ndarray) -> list[tuple[str, float, float]]:
     """A steady climb out of silence at the start, a steady fall into it at the end or where music stops, 0.4 to 6 s long.
 
@@ -623,10 +629,18 @@ def measure(mono, left, right, voice, power, bed, over, centres, a: int, b: int,
     row["bands"] = extra.mean(0)
     row["like"] = alike(row["bands"], voice[a:b].mean(0))
     row["shape"] = shape(row)
+    row["spoken"] = row["talk"] > 0.3 and steep < 12 and end - start <= 350 and voiceless(voice, centres, int(start / STEP), int(end / STEP))
     if row["shape"] == "riser":
         first, before = foot(power, bed, use, int(start / STEP), a + p)
         row["start"], row["earlier"] = first * STEP, round(before * STEP)  # not in `err`: its end, by which it is placed, is exact
     return row
+
+
+def voiceless(voice: np.ndarray, centres: np.ndarray, a: int, b: int) -> bool:
+    """Whether the voice falls silent just while a sound lasts: then it may be an s or sh of that voice, or music heard through a hole in it."""
+    low = max(0, a - 60)
+    tone = db(mean_near(voice[low : b + 60][:, (centres > 100) & (centres < 900)].sum(1), 5) + 1e-12)
+    return bool(np.percentile(tone, 90) - np.median(tone[a - low : max(b, a + 3) - low]) > 36)
 
 
 def foot(power: np.ndarray, bed: np.ndarray, use: np.ndarray, start: int, peak: int) -> tuple[int, float]:
@@ -770,9 +784,10 @@ def run(job: Job) -> None:
         job.events.append(Event("sound", kind, float(start), min(float(end), length), conf, err, by, data))
 
     add("loudness", 0, length, 1.0, 0, "EBU R 128", **job.once(ahead))
-    for a, b in silences(level):
-        add("silence", a, b, 1.0, 10, "level")
+    quiet = silences(level)
     if level.max(initial=-120) < -60:
+        for a, b in quiet:
+            add("silence", a, b, 1.0, 10, "level")
         job.absent.append("sound: the track is there but silent")
         return
     spoken, parts = hearing.voice_alone(sound, job.of("word")), stretches(len(sound) // 48)
@@ -789,8 +804,11 @@ def run(job: Job) -> None:
         add("duck", a, b, 0.8, 300, "level of the music, bar against bar", depth=round(depth, 1))
         down[int(a / STEP) : int(b / STEP)] = 10 ** (-depth / 10)
     np.divide(power, down, out=lifted)
-    for kind, a, b in fades(level, job, lifted):
+    faded = fades(level, job, lifted)
+    for kind, a, b in faded:
         add(kind, a, b, 0.8, 500, "level")
+    for a, b in rests(quiet, faded, length):
+        add("silence", a, b, 1.0, 10, "level")
     found = []
     for part in parts:
         cut = slice(part.low * 48, part.high * 48 if part is not parts[-1] else None)
@@ -805,7 +823,7 @@ def run(job: Job) -> None:
     used_again(kept)
     for f in kept:
         data = {"shape": f["shape"], "onset": round(f["start"], 1), "peak": round(f["peak"], 1), "level": round(f["level"], 1), "pan": f["pan"]}
-        add("effect", f["start"], f["end"], f["sure"], 5 if f["hit"] else 25, "sound over its bed", **data, **{k: f[k] for k in ("earlier", "same", "labels", "names") if f.get(k)})
+        add("effect", f["start"], f["end"], min(f["sure"], 0.5) if f["spoken"] else f["sure"], 5 if f["hit"] else 25, "sound over its bed", **data, **{k: f[k] for k in ("earlier", "same", "labels", "names") if f.get(k)})
     if not kept:
         job.absent.append("sound effects")
     music.add_sections(job, lifted, voice, heard.centres)

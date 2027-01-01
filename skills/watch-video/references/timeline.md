@@ -51,4 +51,4 @@ A link joins a sound to a picture. The sound is an `effect`, or a `speech` that 
 
 `sync` sums the links up: `beats` (cuts on the beat, and `luck`, the chance of that many by accident), `also_on_beat` (zooms, flashes and
 arrivals away from cuts, only when they keep to the beat), `captions` (median offset of the spoken word
-from its caption), `voice_at_cuts`, `habits` (pairings that repeat with a steady offset) and `unpaired_sounds`.
+from its caption), `voice_at_cuts`, `habits` (pairings that repeat with a steady offset) and `unpaired_sounds` (effects while the picture stands still).
