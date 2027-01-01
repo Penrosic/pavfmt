@@ -12,6 +12,6 @@ It prints a brief of that part. Its pack is the folder beside the video that end
 - **"from before 1800.00"**: it was there when the part begins. "to after 1920.00": it goes on. When it really began or ended was not measured.
 - **Only of this part**: counts, tempo, loudness, V1 and person 1, who is who. Never tell them as facts about the whole video.
 - `look` and `listen` reach every moment of the video, `at` only the part. `compare`, `style` and `report` need the whole.
-- The user does not know the minute: then all of it has to be measured, see `pavfmt help find`.
+- The user does not know the minute: `pavfmt VIDEO --quick` tells every sentence with its time. Find the moment there, then measure that part.
 
 Say that you looked at these minutes only, and write times for people: 30:12, not 1812.4.

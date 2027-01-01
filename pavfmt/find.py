@@ -410,7 +410,8 @@ def find(args: list[str]) -> str:
     if a.by and not any(wanted):
         raise SystemExit(f"Nobody here is called {a.by}. Who talks: {', '.join(voices(books)) or 'nobody'}.")
     found = search(books, wanted, phrases) if phrases else everything(books, wanted)
-    return report(books, found, phrases, a.max, bare, place)
+    glimpsed = ["Not all is in there yet: sounds, people and many texts of a video that had only a quick look are missing. `pavfmt VIDEO` measures them."] * any(pack.quick for pack in packs)
+    return "\n".join([report(books, found, phrases, a.max, bare, place), *glimpsed])
 
 
 def where(what: list[str]) -> tuple[Path, list[str]]:

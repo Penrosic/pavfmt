@@ -3,18 +3,22 @@
 from __future__ import annotations
 
 import gc
+import json
 import re
 from collections.abc import Callable, Iterator
 from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import dataclass, field
+from hashlib import sha256
 from math import ceil, floor
 from pathlib import Path
+from types import SimpleNamespace
 
 import numpy as np
 
 from . import hearing, languages, models, prosody, voices
 from .core import Event, Job
 from .hearing import runs
+from .pack import Kept
 
 RATE, STEP = 16000, 512  # the voice detector gives one answer per 512 samples, 32 ms
 WORDS = ("istupakov/cohere-transcribe-2.0-nano-onnx", "973ca64d832712b3f731cf6c3aa6e36235400fe4")
@@ -23,6 +27,7 @@ SHORT_FORMS = {"mr.", "mrs.", "ms.", "dr.", "st.", "vs.", "e.g.", "i.e.", "no.",
 UNSPACED = {"zh", "ja"}  # written without spaces: every token is a word
 COMMAS = (",", ";", ":", "،", "؛", "、", "，", "；", "：")
 PAUSE, LONGEST_PAUSE = 0.25, 4.0  # s, a longer gap is not a pause in talk but its end
+LONGEST, PIECE = 30, 10  # s of talk read in one go. A quick look reads several short pieces at a time: twice as fast, and no more words are wrong
 
 
 @dataclass
@@ -47,24 +52,16 @@ def run(job: Job) -> None:
     if len(sound) < RATE:
         job.absent.append(f"Voice: {len(sound) / RATE:.1f} s of sound is too short to tell.")
         return
+    kept = answers(job)
     with ThreadPoolExecutor(2) as aside:
         loading: list[Future] = []
-        chance = voice_chance(sound, lambda: loading.append(aside.submit(main_recogniser)))
-        talk = Talk(sound, chance)
+        chance = voice_chance(sound, lambda: loading.append(aside.submit(Recalled, kept) if kept.known else aside.submit(main_recogniser)))
+        talk = Talk(sound, chance, PIECE if kept.known else LONGEST)
         curve = aside.submit(prosody.Curve, sound, [span for part in talk.parts for span in talk.spans(*part)])
         words, unknown = recognise(talk.sound, talk.parts, talk.chance, loading)
         curve = curve.result()
-    for w in words:
-        start = talk.when(w.start)
-        w.start, w.end = start, start + w.end - w.start
-    unknown = {name: [span for part in parts for span in talk.spans(*part)] for name, parts in unknown.items()}
-    words = backed(words, chance)
-    hold(words, chance, sound)
-    prosody.read_numbers(words)
-    for name, spans in unknown.items():
-        job.warnings.append(f"Someone speaks {name} at {clock(spans, job.media.offset)}. Its words are missing: no word recogniser for it here.")
-    if stray := unworded(words, chance, [s for v in unknown.values() for s in v]):
-        job.absent.append(f"Words: a voice-like sound with no clear words at {clock(stray, job.media.offset)}.")
+    kept.close()
+    words = settle(job, talk, chance, words, unknown)
     for a, b, sure in singing(*job.once(hearing.over_time), words):
         job.events.append(event("singing", a, min(b, len(sound) / RATE), sure, 1000, {}))
     if not words:
@@ -95,6 +92,24 @@ def run(job: Job) -> None:
         job.events.append(event("overlap", a, b, 0.8, 50, ({"speaker": names[who]} if who in names else {}) | ({"begins": True} if begins else {})))
     for a, b, sure in prosody.breaths(sound, words):
         job.events.append(event("breath", a, b, sure, 40, {}))
+
+
+def settle(job: Job, talk: Talk, chance: np.ndarray, words: list[Word], unknown: dict[str, list[tuple[float, float]]], later: dict = {}) -> list[Word]:
+    """The words on the clock of the whole sound, without those it does not carry. Says where somebody speaks in a language that could not be read, here or only `later`."""
+    for w in words:
+        start = talk.when(w.start)
+        w.start, w.end = start, start + w.end - w.start
+    unknown, later = ({name: [span for part in parts for span in talk.spans(*part)] for name, parts in found.items()} for found in (unknown, later))
+    words = backed(words, chance)
+    hold(words, chance, job.mono16)
+    prosody.read_numbers(words)
+    for name, spans in unknown.items():
+        job.warnings.append(f"Someone speaks {name} at {clock(spans, job.media.offset)}. Its words are missing: no word recogniser for it here.")
+    for name, spans in later.items():
+        job.warnings.append(f"Someone speaks {name} at {clock(spans, job.media.offset)}. A quick look cannot read it, the full run can.")
+    if stray := unworded(words, chance, [s for v in (*unknown.values(), *later.values()) for s in v]):
+        job.absent.append(f"Words: a voice-like sound with no clear words at {clock(stray, job.media.offset)}.")
+    return words
 
 
 def entrances(over: list[tuple[float, float, int | None]], words: list[Word]) -> Iterator[tuple[float, float, int | None, bool]]:
@@ -143,7 +158,7 @@ def voice_chance(sound: np.ndarray, first: Callable[[], object] = lambda: None) 
 class Talk:
     """The sound with long stretches without a voice cut down to a second, so that words cost by how much is said."""
 
-    def __init__(self, sound: np.ndarray, chance: np.ndarray):
+    def __init__(self, sound: np.ndarray, chance: np.ndarray, longest: float = LONGEST):
         keep = np.ones(len(chance), bool)
         for a, b in runs(chance < 0.3):
             if b - a > 3 * RATE / STEP:
@@ -151,7 +166,10 @@ class Talk:
         self.steps, self.chance = np.flatnonzero(keep), chance[keep]
         self.sound = sound if keep.all() else np.concatenate([sound[a * STEP : b * STEP] for a, b in runs(keep)] or [sound[:0]])
         heard = lambda a, b: (self.chance[int(a * RATE / STEP) : int(b * RATE / STEP) + 1] > 0.5).sum() > 2  # 0.1 s, less is no word
-        self.parts = [(a, b) for a, b in chunks(self.chance, len(self.sound) / RATE) if heard(a, b)]
+        self.parts = [(a, b) for a, b in chunks(self.chance, len(self.sound) / RATE, 8 * longest / LONGEST, longest) if heard(a, b)]
+
+    def clip(self, start: float, end: float) -> np.ndarray:
+        return self.sound[int(start * RATE) : int(end * RATE)]
 
     def when(self, at: float) -> float:
         """Second of the whole sound for a second of the shortened one."""
@@ -164,8 +182,8 @@ class Talk:
         return [(float(s[0]) * STEP / RATE, float(s[-1] + 1) * STEP / RATE) for s in np.split(steps, np.flatnonzero(np.diff(steps) > 1) + 1)]
 
 
-def chunks(chance: np.ndarray, length: float, least: float = 8, most: float = 30) -> list[tuple[float, float]]:
-    """Up to 35 s goes in whole. Longer sound is cut in the widest quiet stretch of the next 8 to 30 s."""
+def chunks(chance: np.ndarray, length: float, least: float = 8, most: float = LONGEST) -> list[tuple[float, float]]:
+    """Up to 5 s more than `most` goes in whole. Longer sound is cut in the widest quiet stretch of the next `least` to `most` s."""
     second = RATE / STEP
     quiet = np.array([(a / second, b / second) for a, b in runs(chance < 0.3)]).reshape(-1, 2)
     cuts = [0.0]
@@ -183,8 +201,32 @@ def main_recogniser():
     return languages.recogniser(WORDS, "cohere-transcribe-2", ["encoder-model.int8.onnx", "decoder-model.int8.onnx", "alignment.json"], keep=True)
 
 
-def recognise(sound: np.ndarray, parts: list[tuple[float, float]], chance: np.ndarray, loading: list[Future] = []) -> tuple[list[Word], dict[str, list[tuple[float, float]]]]:
-    """Every word with its times, and the stretches in a language nothing here can read. Takes the recogniser out of `loading`, so that nobody else keeps it in memory."""
+def answers(job: Job) -> Kept:
+    """What the recogniser has answered to a quick look."""
+    return Kept(job.out / ".work" / "heard.jsonl")
+
+
+class Recalled:
+    """The main recogniser, not asked again about sound it has read before. Loaded only for what is new."""
+
+    def __init__(self, kept: Kept, model=None):
+        self.kept, self.known, self.model = kept, dict(kept.known), model
+
+    def recognize(self, clip: np.ndarray, sample_rate: int) -> SimpleNamespace:
+        key = sha256(np.ascontiguousarray(clip)).hexdigest()
+        if key not in self.known:
+            self.model = self.model or main_recogniser()
+            heard = self.model.recognize(clip, sample_rate=sample_rate)
+            told = json.dumps({name: getattr(heard, name) for name in ("text", "tokens", "timestamps", "end_timestamps", "logprobs")}, default=float)
+            self.known[key] = json.loads(told)
+            self.kept.add(key, told)
+        return SimpleNamespace(**self.known[key])
+
+
+def recognise(sound: np.ndarray, parts: list[tuple[float, float]], chance: np.ndarray, loading: list[Future] = [], unread: list | None = None) -> tuple[list[Word], dict[str, list[tuple[float, float]]]]:
+    """Every word with its times, and the stretches in a language nothing here can read. Takes the recogniser out of `loading`, so that nobody else keeps it in memory.
+
+    With `unread`, as for a quick look, what needs another recogniser is only noted there, and no stretch is read a second time."""
     words, other, unknown = [], [], {}
     if not parts:
         return words, unknown
@@ -213,17 +255,19 @@ def recognise(sound: np.ndarray, parts: list[tuple[float, float]], chance: np.nd
         if name in languages.KNOWN_TO_OTHER:
             other.append((a, b, name))
         else:
-            unknown.setdefault(languages.NAMES.get(name, f"a language with the code {name}"), []).append((a, b))
+            unknown.setdefault(languages.named(name), []).append((a, b))
 
     for a, b in parts:
         read(a, b)
-    for a, b in unworded(words, chance, [part[:2] for part in other] + [part for v in unknown.values() for part in v]):
+    for a, b in unworded(words, chance, [part[:2] for part in other] + [part for v in unknown.values() for part in v]) if unread is None else ():
         if b - a >= 1:  # a sentence in another language than those around it is passed over without a word
             read(a, b, 0.7)
     words.sort(key=lambda w: w.start)
     del model, language
     gc.collect()
-    if other:
+    if unread is not None:
+        unread += other
+    elif other:
         words += [Word(text, start, end, prob, err, name) for text, start, end, prob, err, name in languages.other_words(sound, chance, other)]
         words.sort(key=lambda w: w.start)
     return words, unknown

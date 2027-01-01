@@ -435,7 +435,7 @@ def choose(timeline: dict, times: np.ndarray, looks: np.ndarray, sharp: np.ndarr
 def draw(timeline: dict, job: Job, folder: Path, samples: np.ndarray, rate: int) -> list[dict]:
     """Write sheets, stills and sound pictures. Returns the index of what each file shows."""
     media, (begin, over) = job.media, job.media.part
-    ratio, short, heard = media.width / media.height, over - begin <= SHORT, media.has_audio
+    ratio, short, heard, quick = media.width / media.height, over - begin <= SHORT, media.has_audio, timeline["source"].get("quick")
     shots, parts = shots_of(timeline), timeline.get("parts") or []
     starts = np.array([s["start"] for s in shots])
     names = [s["data"].get("n", i + 1) for i, s in enumerate(shots)]
@@ -468,11 +468,11 @@ def draw(timeline: dict, job: Job, folder: Path, samples: np.ndarray, rate: int)
         picked = choose(timeline, media.times, looks, job.scan.sharp, start, end, most * per)
         head = "sheets/" if part is None else f"parts/{part + 1:02d}-"
         pages += [(f"{head}{n + 1:02d}.webp", stop, part, page) for n, (page, stop) in enumerate(split_pages(picked, per, media, end))]
-        if part is None and len(shots) <= 60:
+        if part is None and len(shots) <= 60 and not quick:
             for k, s in enumerate(shots):
                 own = [i for i in picked if shot_at(media.times[i]) == k] or [frame_at(media, s["start"])]
                 stills.setdefault(min(own, key=lambda i: abs(media.times[i] - (s["start"] + s["end"]) / 2)), []).append(k)
-    edges = np.linspace(begin, over, ceil((over - begin) / 33_000) + 1).tolist() if short and heard else []
+    edges = np.linspace(begin, over, ceil((over - begin) / 33_000) + 1).tolist() if short and heard and not quick else []
     strips = {frame_at(media, ms): ms for a, b in pairwise(edges) for ms in strip_times(ratio, a, b)}
 
     needed: dict[int, list[int]] = defaultdict(list)

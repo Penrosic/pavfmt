@@ -332,12 +332,12 @@ def test_a_sung_vowel_is_a_voice_and_hiss_is_none():
     assert chance[:60].max() < 0.1 and np.median(chance[65:]) > 0.7
 
 
-def test_a_clip_without_a_voice_never_loads_the_recogniser(monkeypatch):
+def test_a_clip_without_a_voice_never_loads_the_recogniser(monkeypatch, tmp_path):
     monkeypatch.setattr(speech, "voice_chance", lambda sound, first: np.zeros(len(sound) // speech.STEP))
     monkeypatch.setattr(speech, "main_recogniser", lambda: pytest.fail("loaded for nothing"))
     monkeypatch.setattr(prosody, "Curve", lambda *_: None)
     scores = np.zeros((1, 527))
-    job = SimpleNamespace(media=SimpleNamespace(has_audio=True), mono16=np.zeros(3 * RATE, np.float32), absent=[], events=[], warnings=[], once=lambda _: (np.zeros(1), scores))
+    job = SimpleNamespace(out=tmp_path, media=SimpleNamespace(has_audio=True), mono16=np.zeros(3 * RATE, np.float32), absent=[], events=[], warnings=[], once=lambda _: (np.zeros(1), scores))
     speech.run(job)
     assert job.absent == ["Voice: no words made out, neither spoken nor sung."]
 

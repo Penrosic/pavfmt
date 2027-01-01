@@ -127,13 +127,13 @@ class Pack:
         raise SystemExit(f"The pack {self.folder} is not whole, or a newer version made it. Make it again: pavfmt VIDEO --again")
 
     @classmethod
-    def kept(cls, folder: Path, video: Path, track: int | None = None) -> Pack | None:
-        """The pack in this folder, if it is whole and still true of the video."""
+    def kept(cls, folder: Path, video: Path, track: int | None = None, quick: bool = False) -> Pack | None:
+        """The pack in this folder, if it is whole and still true of the video. One of a quick look only if that is enough."""
         try:
             pack = cls(folder)
         except SystemExit:
             return None
-        return pack if pack.fits(video, track) else None
+        return pack if pack.fits(video, track) and (quick or not pack.quick) else None
 
     @classmethod
     def open(cls, given: str) -> Pack:
@@ -155,6 +155,11 @@ class Pack:
             cli.make(Path(given), None, False)
             return cls(folder_for(Path(given)))
         raise SystemExit(f"No pack at {given}, and no video to make one of.")
+
+    @property
+    def quick(self) -> bool:
+        """Made by a quick look: much was not measured yet."""
+        return bool(self.timeline["source"].get("quick"))
 
     def fits(self, video: Path, track: int | None = None) -> bool:
         source = self.timeline["source"]

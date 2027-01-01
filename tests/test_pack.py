@@ -550,7 +550,7 @@ def test_a_pack_that_is_not_whole_is_named_and_made_again(tmp_path, video, monke
     for command in (["at", "1"], ["look", "1"], ["listen", "0-1"], ["note"], ["export"], ["check"]):
         with pytest.raises(SystemExit, match="is not whole, or a newer version made it. Make it again"):
             main([command[0], str(folder), *command[1:]])
-    monkeypatch.setattr(cli, "measure", lambda job, video, folder: timeline(SHOTS) | {"source": cli.describe_source(job, folder, [])})
+    monkeypatch.setattr(cli, "measure", lambda job, video, folder, quick: timeline(SHOTS) | {"source": cli.describe_source(job, folder, [])})
     main([str(video), "--out", str(tmp_path)])
     assert capsys.readouterr().out.startswith("# two shots.mp4") and len(Pack(folder).timeline["events"]) == 3
 
@@ -606,7 +606,7 @@ def test_the_sound_track_asked_for_is_measured_and_opened_again(tmp_path, monkey
             block.sample_rate = 8000
             box.mux([*track.encode(block), *track.encode(None)])
         box.mux(v.encode(None))
-    monkeypatch.setattr(cli, "measure", lambda job, video, folder: timeline([], 1000) | {"source": cli.describe_source(job, folder, [])})
+    monkeypatch.setattr(cli, "measure", lambda job, video, folder, quick: timeline([], 1000) | {"source": cli.describe_source(job, folder, [])})
     for asked, track in (([], 1), (["--sound", "2"], 2), ([], 2), (["--sound", "1"], 1)):
         main([str(tmp_path / "a.mkv"), *asked])
         media = Pack(folder_for(tmp_path / "a.mkv")).media

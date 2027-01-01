@@ -32,6 +32,10 @@ COMMON = set("the a an and of to in is it that you for with this are was be we i
 NAMES = {"hi": "Hindi", "ta": "Tamil", "te": "Telugu", "bn": "Bengali", "mr": "Marathi", "ur": "Urdu", "pa": "Punjabi", "gu": "Gujarati", "kn": "Kannada", "ml": "Malayalam", "uk": "Ukrainian", "he": "Hebrew"}
 
 
+def named(code: str) -> str:
+    return NAMES.get(code, f"a language with the code {code}")
+
+
 class Language:
     """The spoken language of a clip and how sure that is, from its first 30 s."""
 

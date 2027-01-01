@@ -81,7 +81,7 @@ def line(pack: Pack, words: int) -> str:
         found.append(noted)
     names = [called(e["data"]["name"]) for e in b.of("name") if e["data"].get("sure")]
     found += [f"people: {listed(list(dict.fromkeys(names))[:4])}"] if names else []
-    titles = sorted((e for e in b.of("text") if e["data"].get("role") == "title" and not doubt(e) and sum(map(str.isalpha, e["data"]["text"])) > 3), key=lambda e: -e["data"].get("height", 0))
+    titles = sorted((e for e in b.of("text") if e["data"].get("role", "title") == "title" and not doubt(e) and sum(map(str.isalpha, e["data"]["text"])) > 3), key=lambda e: -e["data"].get("height", 0))
     titles = list(dict.fromkeys(e["data"]["text"] for e in titles))[: 1 if noted else 2]
     found += [f"shows {' and '.join(first(t, words) for t in titles)}"] if titles else []
     speech = b.whole_sentences()
@@ -133,9 +133,9 @@ def length(video: Path) -> float:
         return 0
 
 
-def measure(video: Path, out: Path | None, again: bool) -> str:
+def measure(video: Path, out: Path | None, again: bool, quick: bool = False) -> str:
     """Make one pack in a process of its own, so that a file that breaks it takes no other with it. What went wrong, if anything."""
-    command = [sys.executable, "-m", __package__, str(video), *(["--out", str(out)] if out else []), *(["--again"] if again else [])]
+    command = [sys.executable, "-m", __package__, str(video), *(["--out", str(out)] if out else []), *(["--again"] if again else []), *(["--quick"] if quick else [])]
     last = ""
     with subprocess.Popen(command, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True, encoding="utf-8", errors="replace") as run:
         for told in run.stderr:
@@ -145,23 +145,23 @@ def measure(video: Path, out: Path | None, again: bool) -> str:
     return last or "it stopped without a word" if run.returncode else ""
 
 
-def make(folder: Path, out: Path | None = None, again: bool = False) -> str:
+def make(folder: Path, out: Path | None = None, again: bool = False, quick: bool = False) -> str:
     """The packs of all videos in a folder. Those that are there are kept, so it may be stopped and started at any time."""
     packs, videos = walk(folder)
     if not packs and not videos:
         raise SystemExit(f"There is no video in {path(folder)}.")
     place = {v: out and out / v.parent.relative_to(folder) for v in videos}
-    todo = [v for v in videos if again or not Pack.kept(folder_for(v, place[v]), v)]
+    todo = [v for v in videos if again or not Pack.kept(folder_for(v, place[v]), v, quick=quick)]
     lengths = {v: length(v) for v in todo}
     if todo:
-        say(f"{many(len(videos), 'video')}, {len(videos) - len(todo)} done before. {lasts(sum(lengths.values()))} of video to measure, which takes one to two times as long. Stop and start again at will.")
+        say(f"{many(len(videos), 'video')}, {len(videos) - len(todo)} done before. {lasts(sum(lengths.values()))} of video to measure, which takes {'a part of that' if quick else 'one to two times as long'}. Stop and start again at will.")
     wrong, spent, over = [], 0.0, 0.0
     for n, video in enumerate(todo, 1):
         name = video.relative_to(folder).as_posix()
         left = f", about {lasts(spent * sum(lengths[v] for v in todo[n - 1 :]) / over)} left" if over else ""
         say(f"[{n} of {len(todo)}] {name}, {lasts(lengths[video])}{left}")
         begun = time.time()
-        if problem := measure(video, place[video], again):
+        if problem := measure(video, place[video], again, quick):
             wrong.append(f"{name} has no pack: {problem}")
             say(f"  {wrong[-1]}")
         else:

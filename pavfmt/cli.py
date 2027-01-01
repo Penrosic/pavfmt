@@ -24,7 +24,8 @@ if TYPE_CHECKING:  # so that `at` and `note` answer at once
 
 NEXT = {"shots": ("motion", "text", "people"), "speech": ("music",), "music": ("sound",)}  # analysers that build on another
 AHEAD = {"text": "shots", "music": "speech", "sound": "speech"}  # analysers with a part `ahead` that needs no other, begun beside these
-NEEDS = {"shots": ("scan", "pictures"), "speech": ("mono16", "sound")}  # what they all read first
+QUICK = {"shots": ("glimpse",)}, {"glimpse": "shots"}  # the same two for a quick look, which has "heard" for "speech"
+NEEDS = {"heard": ("mono16", "sound"), "shots": ("scan", "pictures"), "speech": ("mono16", "sound")}  # what they all read first
 
 GUIDE = Path(__file__).parent / "guide"  # a page for each job, which an AI reads before it does it
 SAME = {"at": "find", "export": "captions"}  # commands that share the page of another
@@ -32,6 +33,7 @@ HELP = f"""pavfmt VIDEO [--out DIR] [--again]        make the pack and print its
             [--part 30:00-32:00]          only this part of a long video, in a pack of its own, with the times of the whole video
             [--words FILE]                with the user's own words from the start, as `pavfmt words`
             [--sound N]                   from the N-th sound track, where the video has several
+            [--quick]                     a first look: cuts, what is said, pictures. Without it later: the rest
 pavfmt at PACK 6.75                       every event at a moment, or in a range such as 6-9
 pavfmt at PACK "some words"               every time they are said or shown
 pavfmt look PACK 6.75                     a full-size frame, three and more on a sheet; 6.4-7.1 for a stretch;
@@ -77,11 +79,12 @@ pavfmt mcp setup                          how to give all this to an AI app with
 
 pavfmt help NAME                          how to do a whole job well, for an AI: NAME is one of
             {", ".join(sorted(page.stem for page in GUIDE.glob("*.md")))}
-pavfmt describe VIDEO                     that page and then the brief; breakdown, log and rebuild the same way
+pavfmt describe VIDEO                     that page and then the brief; breakdown, log and rebuild the same way, quick with --quick
 
 PACK is the .pavfmt folder or the video: a new video is measured first. Times are seconds."""
 
 
+FIRST = 120_000  # ms: a longer video gets the brief of a quick look on the way, which costs the full run next to nothing
 QUIET = 30.0  # s without a word before the first sign of life
 at_work: set[str] = set()  # the stages that are running
 
@@ -111,33 +114,35 @@ def signs_of_life() -> Iterator[None]:
         over.set()
 
 
-def run_all(job: Job, names: tuple[str, ...], saved: Path, mark: str, done: list[str]) -> None:
+def run_all(job: Job, names: tuple[str, ...], saved: Path, mark: str, done: list[str], after: dict | None = None) -> None:
     """Run all analysers, and those for which memory was short once more, one at a time, when the others have given theirs back."""
     import copy
 
     before = copy.deepcopy(job.events), list(job.absent), list(job.warnings)
     starved.clear()
-    run(job, names, saved, mark, done)
+    after = NEXT if after is None else after
+    run(job, names, saved, mark, done, after)
     if starved:
         say("  memory was short: the rest once more, one at a time")
         for name in starved:
-            for later in NEXT.get(name, ()):  # they worked without what it finds
-                for lost in (later, *NEXT.get(later, ())):
+            for later in after.get(name, ()):  # they worked without what it finds
+                for lost in (later, *after.get(later, ())):
                     (saved / f"{lost}.json").unlink(missing_ok=True)
         job.events, job.absent, job.warnings = before
         done.clear()
         job.alone = True
-        run(job, names, saved, mark, done)
+        run(job, names, saved, mark, done, after)
 
 
-def run(job: Job, names: tuple[str, ...], saved: Path, mark: str, done: list[str]) -> None:
-    """Run analysers side by side, each followed by those that build on it, and add all they find to `job`.
+def run(job: Job, names: tuple[str, ...], saved: Path, mark: str, done: list[str], after: dict | None = None) -> None:
+    """Run analysers side by side, each followed by those that build on it (`after`), and add all they find to `job`.
 
     Each works on its own copy of the events so far, which it may add to but not take from.
     """
     import copy
     from concurrent.futures import ThreadPoolExecutor
 
+    after = NEXT if after is None else after
     sides = []
     for _ in names:
         side = copy.copy(job)
@@ -145,13 +150,13 @@ def run(job: Job, names: tuple[str, ...], saved: Path, mark: str, done: list[str
         sides.append(side)
 
     def follow(side: Job, name: str) -> None:
-        at_work.add(brief.STAGES[name])
+        at_work.add(brief.WORK[name])
         try:
             went_well = run_one(side, name, saved, mark, done)
         finally:
-            at_work.discard(brief.STAGES[name])
-        if went_well and name in NEXT:
-            run(side, NEXT[name], saved, mark, done)
+            at_work.discard(brief.WORK[name])
+        if went_well and name in after:
+            run(side, after[name], saved, mark, done, after)
 
     with ThreadPoolExecutor(1 if job.alone else len(names)) as pool:
         list(pool.map(follow, sides, names))
@@ -177,7 +182,7 @@ def run_one(job: Job, name: str, saved: Path, mark: str, done: list[str]) -> boo
     if file.is_file() and (kept := json.loads(file.read_text("utf-8")))["mark"] == mark:
         job.events, job.absent, job.warnings = [Event(**e) for e in kept["events"]], kept["absent"], kept["warnings"]
         done.append(name)
-        say(f"  {brief.STAGES[name]}: kept from the last run")
+        say(f"  {brief.WORK[name]}: kept from the last run")
         return True
     needed, what = NEEDS.get(name, (None, None))
     try:
@@ -191,15 +196,15 @@ def run_one(job: Job, name: str, saved: Path, mark: str, done: list[str]) -> boo
         import_module(f".{name}", __package__).run(job)
     except Exception as problem:
         job.events, job.absent = before, []
-        job.warnings = [f"Measuring {brief.STAGES[name]} failed: {type(problem).__name__}: {problem}"[:300]]
-        say(f"  {brief.STAGES[name]}: failed, {problem}"[:200])
+        job.warnings = [f"Measuring {brief.WORK[name]} failed: {type(problem).__name__}: {problem}"[:300]]
+        say(f"  {brief.WORK[name]}: failed, {problem}"[:200])
         if isinstance(problem, MemoryError) or "bad alloc" in str(problem):
             starved.append(name)
         return True
     found = {"mark": mark, "events": [keep(e) for e in job.events], "absent": job.absent, "warnings": job.warnings}
     write(file, json.dumps(found, default=plain))
     done.append(name)
-    say(f"  {brief.STAGES[name]}: {time.time() - begun:.1f} s")
+    say(f"  {brief.WORK[name]}: {time.time() - begun:.1f} s")
     return True
 
 
@@ -212,8 +217,8 @@ def plain(value):
     return value.tolist()
 
 
-def measure(job: Job, video: Path, folder: Path) -> dict:
-    """Run every analyser and join the results into one timeline."""
+def measure(job: Job, video: Path, folder: Path, quick: bool = False) -> dict:
+    """Run every analyser, or the few of a quick look, and join the results into one timeline."""
     from concurrent.futures import ThreadPoolExecutor
 
     import cv2
@@ -227,15 +232,20 @@ def measure(job: Job, video: Path, folder: Path) -> dict:
     say(f"{video.name}: {job.media.duration_ms / 1000:.1f} s, {f'{len(job.media.times)} frames' if job.media.has_picture else 'sound only'}")
     mark, saved, done = f"{SCHEMA} {tool()} {fingerprint(video)} {job.media.track}", folder / ".work", []
     names = tuple(name for name, there in (("shots", job.media.has_picture), ("speech", job.media.has_audio)) if there)
+    after, ahead = NEXT, AHEAD
+    if quick:
+        names, (after, ahead) = tuple("heard" if name == "speech" else name for name in names), QUICK
     job.media.threads = 4
-    with ThreadPoolExecutor(len(AHEAD)) as early:
-        for name, beside in AHEAD.items():
+    with ThreadPoolExecutor(len(ahead)) as early:
+        for name, beside in ahead.items():
             if beside in names and not (saved / f"{name}.json").is_file():
                 early.submit(lambda name=name: job.once(import_module(f".{name}", __package__).ahead))  # what fails here fails again in its stage, which says so
-        run_all(job, names, saved, mark, done)
+        run_all(job, names, saved, mark, done, after)
     from . import captions, finish as shots_made, names as called, script, text  # not before the pictures are being read: text loads a lot
 
-    for what, step in (
+    if quick:
+        import_module(".glimpse", __package__).captions(job)
+    for what, step in () if quick else (
         ("Telling moving texts from other things", text.explain),
         ("Telling captions by what is being said", text.voiced),
         ("Taking misheard words from the captions", captions.run),
@@ -257,12 +267,12 @@ def measure(job: Job, video: Path, folder: Path) -> dict:
     if "shots" in done:
         tint(events, job.scan, (job.media.width, job.media.height))
     start, end = job.media.part
-    links, sync = join(events, end - start, job.media.frame_ms, job.scan if "shots" in done else None)
+    links, sync = ([], {}) if quick else join(events, end - start, job.media.frame_ms, job.scan if "shots" in done else None)
     if only_part:
         job.media.settle(events)
     timeline = {
         "version": SCHEMA,
-        "source": describe_source(job, folder, sorted(done, key=list(brief.STAGES).index)),
+        "source": describe_source(job, folder, sorted(done, key=list(brief.WORK).index)) | ({"quick": True} if quick else {}),
         "events": [e.to_json() for e in events],
         "links": links,
         "sync": sync,
@@ -337,7 +347,7 @@ def show(pack: Pack, part: tuple[float, float] | None = None, words: list[str] |
         return (pack.folder / "brief.md").read_text("utf-8")
 
 
-def make(video: Path, out: Path | None, again: bool, track: int | None = None, part: tuple[float, float] | None = None, words: list[str] | None = None) -> str:
+def make(video: Path, out: Path | None, again: bool, track: int | None = None, part: tuple[float, float] | None = None, words: list[str] | None = None, quick: bool = False) -> str:
     if (video / "timeline.json").is_file():
         return show(Pack(video), part, words)
     import shutil
@@ -346,7 +356,7 @@ def make(video: Path, out: Path | None, again: bool, track: int | None = None, p
         link = " pavfmt reads files, not links: fetch the video first." if re.match(r"https?:", str(video)) else ""
         raise SystemExit(f"There is no file {video}.{link}")
     whole, folder = folder_for(video, out), folder_for(video, out, part)
-    if not again and (kept := Pack.kept(whole, video, track) or Pack.kept(folder, video, track)):
+    if not again and (kept := Pack.kept(whole, video, track, quick) or Pack.kept(folder, video, track, quick)):
         return show(kept, part, words)
     if again:
         shutil.rmtree(folder / ".work", ignore_errors=True)
@@ -362,8 +372,14 @@ def make(video: Path, out: Path | None, again: bool, track: int | None = None, p
 
         script.save(folder, words)
     with signs_of_life():
-        text = Pack(folder, measure(job, video, folder)).save()
-    shutil.rmtree(folder / ".work", ignore_errors=True)
+        if not quick and not part and job.media.duration_ms > FIRST and not Pack.kept(folder, video, track, quick=True):
+            first = Pack(folder, measure(job, video, folder, quick=True)).save()
+            say("\n".join(line for line in first.splitlines() if line.startswith("Counted: ")))
+            say(f"A first brief with all that is said, and sheets, are in {folder}: read brief.md there while the rest is measured.")
+            job.events, job.absent, job.warnings = [], [], list(job.media.warnings)
+        text = Pack(folder, measure(job, video, folder, quick)).save()
+    if not quick:  # else the full run goes on from there
+        shutil.rmtree(folder / ".work", ignore_errors=True)
     say(f"pack: {folder}")
     return text
 
@@ -395,7 +411,8 @@ def closer(args: list[str]) -> str:
         return notes.note(Pack.open(a.pack), what)
     pack = Pack.open(a.pack)
     if a.command == "at":
-        return "\n\n".join(notes.at(pack, w) for w in notes.asked(pack, what))
+        more = ["This was a quick look: movement, people, beats, sound effects and many texts are not measured yet. `pavfmt VIDEO` measures them."] * pack.quick
+        return "\n\n".join([*(notes.at(pack, w) for w in notes.asked(pack, what)), *more])
     from . import look
 
     if a.command == "listen":
@@ -433,6 +450,18 @@ def refuse_parts(*packs: Pack) -> None:
             raise SystemExit(f"{pack.folder} holds only {' to '.join(map(told, part))} of its video. This command needs all of it: pavfmt VIDEO")
 
 
+def complete(given: str) -> str:
+    """This pack, or after a quick look the whole one, measured now."""
+    pack = Pack.open(given)
+    if not pack.quick:
+        return given
+    say(f"{pack.folder.name} comes from a quick look. Measuring the rest first.")
+    source, beside = pack.timeline["source"], pack.folder.parent
+    video, part = (pack.folder / source["path"]).resolve(), tuple(source["part"]) if "part" in source else None
+    make(video, beside, False, source.get("track"), part)
+    return str(folder_for(video, beside, part))
+
+
 def whole(args: list[str]) -> str:
     """The commands that take packs as they are."""
     p = argparse.ArgumentParser(prog="pavfmt", usage=HELP, add_help=False)
@@ -444,10 +473,10 @@ def whole(args: list[str]) -> str:
         from .style import style
 
         refuse_parts(*(Pack.open(given) for given in [*a.packs, *([a.check] if a.check else [])]))
-        return style(a.packs, a.check)
+        return style(list(map(complete, a.packs)), a.check and complete(a.check))
     from .export import export
 
-    return "\n\n".join(map(export, a.packs))
+    return "\n\n".join(export(complete(pack)) for pack in a.packs)
 
 
 def spoken(args: list[str]) -> str:
@@ -494,7 +523,7 @@ def ready(given: str) -> Pack:
     video, folder = Path(given), folder_for(Path(given))
     if video.is_file() and not Pack.kept(folder, video):
         make(video, None, False)
-    return Pack.open(given)
+    return Pack.open(complete(given))
 
 
 def finished(args: list[str]) -> str:
@@ -561,7 +590,7 @@ def main(args: list[str] | None = None) -> None:
     does |= dict.fromkeys(("tidy", "captions", "chapters", "talk"), spoken)
     if args[0] not in does and args[1:] and (job := GUIDE / f"{args[0]}.md").is_file():  # a job that begins with the brief
         print(job.read_text("utf-8"))
-        args = args[1:]
+        args = args[1:] + ["--quick"] * (args[0] == "quick")
     try:
         print(does.get(args[0], analyse)(args))
     except (PermissionError, FileExistsError, NotADirectoryError) as problem:  # the last two: a file stands where the folder should go
@@ -576,9 +605,10 @@ def analyse(args: list[str]) -> str:
     p.add_argument("--sound", type=int, metavar="N")
     p.add_argument("--part")
     p.add_argument("--words", action="append")
+    p.add_argument("--quick", action="store_true")
     a = p.parse_args(args)
     if a.video.is_dir() and not (a.video / "timeline.json").is_file():
         from . import library
 
-        return library.make(a.video, a.out, a.again)
-    return make(a.video, a.out, a.again, a.sound, when(a.part) if a.part else None, a.words)
+        return library.make(a.video, a.out, a.again, a.quick)
+    return make(a.video, a.out, a.again, a.sound, when(a.part) if a.part else None, a.words, a.quick)

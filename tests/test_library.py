@@ -15,7 +15,7 @@ def films(tmp_path, monkeypatch):
         (tmp_path / name).write_bytes(name.encode())
     asked = []
 
-    def measure(video, out, again):
+    def measure(video, out, again, quick):
         asked.append(video.name)
         if "broken" in video.name:
             return "broken.mkv cannot be read as a video"

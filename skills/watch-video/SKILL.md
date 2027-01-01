@@ -17,6 +17,7 @@ Run the line as it stands. It first prints how to do that job well.
 | any question, what happens, what is said | `pavfmt VIDEO`, then section 1 |
 | a moment: where something is said, shown or heard, which of many videos has it | `pavfmt help find; pavfmt find VIDEO_OR_FOLDER "words" "other words"` |
 | what is in a folder full of videos | `pavfmt help find; pavfmt FOLDER` |
+| a long video, when what is said and what it is about is enough | `pavfmt quick VIDEO`, then section 1 |
 | only some minutes of a long video | `pavfmt help part; pavfmt VIDEO --part 30:00-32:00` |
 | names or spelling wrong in the transcript; the user has a script or subtitles: what was left out, who says what | `pavfmt help words; pavfmt words VIDEO "Kettleby" script.txt` |
 | faults, "can I post it?", what to blur, does it stutter, is it ready for TikTok, is it accessible | `pavfmt help check; pavfmt check VIDEO` |
@@ -38,7 +39,7 @@ Run the line as it stands. It first prints how to do that job well.
 | ums, pauses and mistakes out, a shorter version | `pavfmt help tidy; pavfmt tidy VIDEO` |
 | it rebuilt, its easing as CSS, a spec | `pavfmt rebuild VIDEO` |
 
-Every command first measures a new video, which takes one to two times its length, and keeps all in the folder `VIDEO.pavfmt`, called PACK. Give it ten minutes for up to five of video. Longer: run it in the background and answer once it has ended. Cut off, it goes on where it was. For a link, ask for the file, or fetch it if the user may have it.
+Every command first measures a new video, which takes one to two times its length, and keeps all in the folder `VIDEO.pavfmt`, called PACK. Give it ten minutes for up to five of video. Longer: run it in the background and answer once it has ended. Over two minutes, PACK soon holds a first brief, and it says so: read that while you wait. Cut off, it goes on where it was. For a link, ask for the file, or fetch it if the user may have it.
 
 ## 1. Brief and sheets, then answer
 

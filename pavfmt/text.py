@@ -11,6 +11,7 @@ import json
 import re
 from bisect import bisect_left, bisect_right
 from collections import Counter, deque
+from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field, replace
 from difflib import SequenceMatcher
@@ -206,10 +207,11 @@ def ahead(job: Job) -> Reader:
     return reader
 
 
-def run(job: Job) -> None:
+def run(job: Job, read: Callable[[Job, Reader], list[Event]] | None = None) -> None:
+    """All the texts of the video, or what `read` finds of them."""
     by, reader = min(job.media.width, job.media.height) / LINES, job.once(ahead)
     try:
-        events = texts(smaller(job, by) if by > 1 else job, reader)
+        events = (read or texts)(smaller(job, by) if by > 1 else job, reader)
     finally:
         if reader.kept:
             reader.kept.close()
@@ -2493,7 +2495,6 @@ def voiced(job: Job) -> None:
     """Texts that follow each other in one place and say what is being said are captions, small and crowded as they may be.
     It needs the words that were spoken, so it runs once both are known."""
     words, short = job.of("word"), min(job.media.width, job.media.height)
-    starts = [w.start for w in words]
     lanes: list[list[Event]] = []
     open_: list[list[Event]] = []
     texts = job.of("text")
@@ -2508,16 +2509,19 @@ def voiced(job: Job) -> None:
             lanes.append(lane), open_.append(lane)
         lane.append(e)
     for lane in (lane for lane in lanes if len(lane) > 2):
-        said = set()
-        for e in lane:
-            heard = _plain("".join(w.data["text"] for w in words[bisect_left(starts, e.start - 1500) : bisect_left(starts, e.end + 700)]))
-            letters = _plain(e.data["text"])
-            same = SequenceMatcher(None, letters, heard, autojunk=False).get_matching_blocks()
-            if sum(m.size for m in same if m.size > 2) > 0.7 * len(letters) > 2:
-                said.add(letters)
+        said = {_plain(e.data["text"]) for e in lane if says(e, words)}
         if len(said) >= max(3, len(lane) / 2):
             for e in lane:
                 e.data["role"] = "caption"
+
+
+def says(e: Event, words: list[Event]) -> bool:
+    """Whether a text says what is being said while it shows."""
+    at = lambda w: w.start
+    heard = _plain("".join(w.data["text"] for w in words[bisect_left(words, e.start - 1500, key=at) : bisect_left(words, e.end + 700, key=at)]))
+    letters = _plain(e.data["text"])
+    same = SequenceMatcher(None, letters, heard, autojunk=False).get_matching_blocks()
+    return sum(m.size for m in same if m.size > 2) > 0.7 * len(letters) > 2
 
 
 def one_sign(events: list[Event], cuts: list[float]) -> list[Event]:
