@@ -387,13 +387,17 @@ class Tidy:
                 piece[-half:] = joins[n][:half]
             yield piece
 
+    @cached_property
+    def begin(self) -> float:
+        """s from the start of the file, where players begin to count, to the first frame that is shown."""
+        with av.open(str(self.pack.media.path)) as box:
+            return self.pack.media.origin / 1000 - (box.start_time or 0) / av.time_base
+
     def ffmpeg(self, sound: Path, out: Path) -> str:
         """One command that makes the same film. It counts frames from the first one shown, wherever the file's own times begin."""
         media = self.pack.media
-        with av.open(str(media.path)) as box:
-            begin = media.origin / 1000 - (box.start_time or 0) / av.time_base
         stays = "+".join(f"between(n,{a},{b - 1})" for a, b in self.kept)
-        picture = f"[0:v]fps={self.edit.own}:start_time={begin:.4f},select='{stays}',setpts=N/FRAME_RATE/TB[v]"
+        picture = f"[0:v]fps={self.edit.own}:start_time={self.begin:.4f},select='{stays}',setpts=N/FRAME_RATE/TB[v]"
         return f'ffmpeg -i {typed(media.path.resolve())} -i {typed(sound.resolve())} -filter_complex "{picture}" -map "[v]" -map 1:a -c:v libx264 -crf 18 -pix_fmt yuv420p -c:a copy {typed(out)}\n'
 
     def write_sound(self, path: Path) -> None:
@@ -483,7 +487,7 @@ def files(plan: Tidy) -> str:
     made = {
         f"{name}.srt": ("captions for what is left", srt(captions(spoken(after["events"]), line_of(plan.edit.size)))),
         "chapters.txt": ("chapters for it, without titles", chapters(after)),
-        f"{name}.csv": ("LosslessCut, with its smart cut on: else it cuts at key frames, seconds off", "".join(f"{float(a / plan.edit.own):.3f},{float(b / plan.edit.own):.3f},{n}\n" for n, (a, b) in enumerate(plan.kept, 1))),
+        f"{name}.csv": ("LosslessCut, with its smart cut on: else it cuts at key frames, seconds off", "".join(f"{float(a / plan.edit.own) + plan.begin:.3f},{float(b / plan.edit.own) + plan.begin:.3f},{n}\n" for n, (a, b) in enumerate(plan.kept, 1))),
     }
     if plan.seen:
         made |= programs(plan, folder, name)

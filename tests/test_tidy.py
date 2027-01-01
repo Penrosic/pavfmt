@@ -11,7 +11,7 @@ from test_pack import event
 from pavfmt.cli import main
 from pavfmt import film as films
 from pavfmt.media import Media
-from pavfmt.tidy import Tidy, clipped, listing
+from pavfmt.tidy import Tidy, clipped, files, listing
 
 FPS = 25
 TALK = [  # when each word is heard, in s
@@ -184,6 +184,13 @@ def test_the_files_hold_the_same_cuts_and_captions_have_new_times(talk, capsys):
     assert all(f"between(n,{a},{b - 1})" in (folder / "ffmpeg.txt").read_text("utf-8") for a, b in plan.kept)
     assert "00:00:00,320 --> 00:00:02,340\nToday I want to bake.\n" in (captions := (folder / "talk.srt").read_text("utf-8")) and "It is easy." in captions
     assert Media(talk).duration_ms == 12000
+
+
+def test_a_program_that_counts_from_the_start_of_the_file_gets_such_times(talk):
+    plan = Tidy(made(talk))
+    plan.begin = 0.05  # the sound begins before the picture
+    files(plan)
+    assert (plan.pack.folder / "tidy/talk.csv").read_text("utf-8").startswith("3.730,5.810,1\n")
 
 
 def test_nothing_is_written_over(talk, tmp_path):
