@@ -53,6 +53,8 @@ NUMBER = re.compile(r"\d(?:[\d.,:]*\d)?")
 FORM = re.compile(r"\d+([.,]\d+)?|\d{1,3}([.,]\d{3})+([.,]\d+)?|\d+(:\d\d)+([.,:]\d+)?")  # how a number or a clock is written
 LOST = 400  # ms a line can go unread, twice or more, and still be the same one
 PAUSE = 10_000  # ms between two captions of one lane
+WORD_SIGN = re.compile("(?![\u4e00\u53e3])[\u3400-\u9fff\uf900-\ufaff\uac00-\ud7a3]")  # a word by itself in Chinese, Japanese or Korean. A line and a box are too often read as one
+PASSING = 5000  # ms between two looks at one line that runs through the picture, at the most
 TICK = 1100  # ms a number that runs shows one value at most. Slower ones are texts that follow each other
 
 
@@ -213,6 +215,8 @@ def run(job: Job) -> None:
             reader.kept.close()
     for e in events if by > 1 else ():
         e.data["box"], e.data["height"] = [round(v * by, 1) for v in e.data["box"]], round(e.data["height"] * by)
+        if "scrolls" in e.data:
+            e.data["scrolls"]["per_second"] = round(e.data["scrolls"]["per_second"] * by)
     job.events += events
 
 
@@ -973,19 +977,23 @@ def link(job: Job, seen: dict[int, list[Line]], moments: list[int]) -> list[Trac
 def roll(job: Job, tracks: list[Track]) -> list[Track]:
     """Tell a line that runs through the picture, such as a news ticker, as one text, put together from the parts that were read."""
     strips: list[list[tuple[Line, float, Track]]] = []
+    live, times = [], job.media.times
     moving = [t for t in tracks if len(t.lines) < 3 or abs(t.lines[-1].middle[0] - t.lines[0].middle[0]) > 0.5 * t.lines[0].tall]  # what stands still is no such line
     for line, track in sorted(((x, t) for t in moving for x in t.lines), key=lambda p: p[0].frame):
-        for strip in strips:
+        live = [s for s in live if times[line.frame] - times[s[-1][0].frame] < PASSING]
+        for strip in live:
             old = strip[-1][0]
             level = abs(old.middle[1] - line.middle[1]) < 0.3 * line.tall and 0.75 < old.height / max(line.height, 1) < 1.33
             if level and line.frame > old.frame and (shared := _shared(old.text, line.text)):
                 a, b, size = shared
                 moved = np.subtract(line.at[b : b + size], old.at[a : a + size])
-                if np.ptp(moved) < line.tall:
+                grows = a == b == 0 and size > len(old.text) - 2 and abs(line.middle[0] - old.middle[0]) < abs(np.median(moved)) / 4  # a centred line, word by word
+                if np.ptp(moved) < line.tall and not grows:
                     strip.append((line, float(np.median(moved)), track))
                     break
         else:
-            strips.append([(line, 0.0, track)])
+            live.append([(line, 0.0, track)])
+            strips.append(live[-1])
     whole = [r for s in strips if len(s) > 2 and (r := _rolled(job, s))]
     parts = {id(part) for _, taken in whole for part in taken}
     return [t for t in tracks if id(t) not in parts] + [t for t, _ in whole]
@@ -2508,7 +2516,7 @@ def one_sign(events: list[Event], cuts: list[float]) -> list[Event]:
         before, kept = len(loose), []
         for e in sorted(loose, key=lambda e: -len(e.data["text"])):
             said, filmed = _plain(e.data["text"]), e.data["role"] == "scene"
-            if len(said) < 2 and not said.isdigit() or filmed and (e.conf < 0.85 or len(said) < 3 and e.conf < 0.98):
+            if len(said) < 2 and not said.isdigit() and not (WORD_SIGN.fullmatch(said) and e.conf >= 0.98) or filmed and (e.conf < 0.85 or len(said) < 3 and e.conf < 0.98):
                 continue
             home = next((old for old in kept if (old.data["role"] == "scene") == filmed and _again(said, e, old, cuts)), None)
             if home:

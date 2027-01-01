@@ -1368,3 +1368,36 @@ def test_readers_side_by_side_write_down_every_answer(tmp_path, monkeypatch):
     one.kept.close()
     assert len(Kept(file).known) == 200 and len(file.read_text("utf-8").split()) >= 400
     file.unlink()  # nothing holds it any more, whoever wrote
+
+
+def test_a_centred_caption_that_grows_word_by_word_does_not_roll():
+    said = [" ".join("We think that people should sing more".split()[:k]) for k in range(2, 8)]
+    lines = [line(w, (240 - 6 * len(w), 240, 240 + 6 * len(w), 262), 11 * k, height=16) for k, w in enumerate(said)]
+    parts = [Track([one], before=one.frame - 1, after=one.frame + 11) for one in lines]
+    assert text.roll(Screen("", lambda ink, i: ink), parts) == parts
+
+
+def test_captions_minutes_apart_are_no_running_line():
+    screen = Screen("", lambda ink, i: ink)
+    screen.times = np.arange(6000) * screen.frame_ms
+    said = [("and then the boat left", 400), ("under the bridge", 300), ("so the harbour closed", 200)]
+    parts = [Track([line(w, (x, 240, x + 12 * len(w), 262), 2000 * k, height=16)], before=2000 * k - 1, after=2000 * k + 40) for k, (w, x) in enumerate(said)]
+    assert text.roll(screen, parts) == parts
+
+
+def test_the_speed_of_a_running_line_is_in_pixels_of_the_video(monkeypatch):
+    media = type("M", (), {"width": 3840, "height": 2160, "picture_ms": 1000})()
+    told = Event("text", "text", 0, 900, 0.9, 8, "text", {"text": "a", "box": [0, 0, 10, 10], "height": 9, "scrolls": {"to": "left", "per_second": 120, "repeats": False}})
+    monkeypatch.setattr(text, "smaller", lambda job, by: job)
+    monkeypatch.setattr(text, "texts", lambda job, reader: [told])
+    job = type("J", (), {"media": media, "events": [], "once": lambda self, make: type("R", (), {"kept": None})()})()
+    text.run(job)
+    assert told.data["scrolls"]["per_second"] == 240 and told.data["height"] == 18
+
+
+def test_one_chinese_sign_is_a_word_and_one_letter_is_a_bit():
+    def sign(words, conf, role="scene"):
+        return Event("text", "text", 100, 2000, conf, 8, "text", {"text": words, "role": role, "height": 40, "box": [0, 0, 9, 9]})
+
+    kept = lambda *signs: [e.data["text"] for e in text.one_sign(list(signs), [])]
+    assert kept(sign("\u85ac", 0.99), sign("N", 0.99), sign("\u51fa", 0.9), sign("\u53e3", 0.99)) == ["\u85ac"]
