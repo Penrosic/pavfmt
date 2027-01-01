@@ -29,6 +29,11 @@ RINGING = ["Bell", "Church bell", "Jingle bell", "Bicycle bell", "Tuning fork", 
 TELLS = {"Whoosh": "whoosh", "Thump": "impact", "Boom": "impact", "Explosion": "impact", "Slam": "impact", "Bang": "impact", "Plop": "pop", "Tick": "click"}
 TELLS |= dict.fromkeys(RINGING[:6] + ["Ding", "Ping", "Beep", "Doorbell", "Ding-dong"], "tone")
 
+# Names that say nothing by themselves, or that any hiss is given.
+VAGUE = ["Animal", "Domestic animals", "Livestock", "Wild animals", "Engine", "Liquid", "Water", "Tools", "Environmental noise", "Human sounds", "Bird vocalization", "Chirp", "Insect", "Fowl"]
+VAGUE += ["White noise", "Pink noise", "Static", "Hiss", "Hum", "Waterfall", "Rustle", "Rustling leaves", "Spray", "Steam", "Sizzle", "Rain", "Rain on surface", "Raindrop", "Ocean", "Waves", "Stream", "Gurgling"]
+VAGUE += ["Wind", "Wind noise (microphone)", "Air conditioning", "Mechanical fan", "Singing", "Female singing", "Male singing", "Child singing", "Rapping", "Choir"]
+
 PART = 60 * RATE  # of long sound that is worked on at once
 # BS.1770 loudness weighting at 48 kHz: a shelf for the head, then a high-pass.
 WEIGHTING = np.array(
@@ -490,7 +495,9 @@ def find_effects(job: Job, whole: np.ndarray, heard: Heard, down: np.ndarray | f
     settle(found, len(power) * STEP)
     for f in found:
         if f["sure"] >= SURE and not f["music"] and f["talk"] <= 0.3:  # a market or a street is never at rest: what stands out there rises over its bustle
-            f["end"] = lasts(power, f)
+            f["end"], long = lasts(power, f)
+            f["steady"] = long and f["shape"] != "riser"
+            f["shape"] = "other" if f["steady"] else f["shape"]  # a motor, not something that passes
             usual, busy = bustle(power, f)
             if usual < 16 and busy < 10:
                 f["doubt"] = True
@@ -559,18 +566,20 @@ def unbroken(found: list[dict]) -> list[dict]:
     return out
 
 
-def lasts(power: np.ndarray, f: dict) -> float:
-    """When a steady noise of a second or more really ends: not while its bands hold well over what was there before it. Its own bed rises with it."""
+def lasts(power: np.ndarray, f: dict) -> tuple[float, bool]:
+    """When a noise of a second or more really ends, and whether it is steady: it has not ended while its bands hold well over what was there before it.
+    Its own bed rises with it."""
     a, b = int(f["start"] / STEP), int(f["end"] / STEP)
     low = max(0, a - 120)
     line = mean_near(db(power[low : b + 3000][:, f["bands"] > f["bands"].max() * 0.05].sum(1) + 1e-12), 9)
     a, b, before = a - low, b - low, line[: max(0, a - low - 10)]
     if b - a < 200 or len(before) < 50 or np.ptp(np.percentile(line[a + (b - a) // 5 : b - 10], [10, 90])) > 12:  # too short, or it rings out
-        return f["end"]
+        return f["end"], False
     under = float(np.median(before))
     here = float(np.median(line[(a + b) // 2 : b]))
     over = np.flatnonzero(line[b:] < under + 0.4 * (here - under))
-    return f["end"] + int(over[0]) * STEP if here - under > 10 and len(over) else f["end"]
+    end = f["end"] + int(over[0]) * STEP if here - under > 10 and len(over) else f["end"]
+    return end, end - f["start"] > 1500
 
 
 def bustle(power: np.ndarray, f: dict) -> tuple[float, float]:
@@ -749,6 +758,10 @@ def measure(mono, left, right, voice, power, bed, over, centres, a: int, b: int,
     row["bands"] = extra.mean(0)
     row["like"] = alike(row["bands"], voice[a:b].mean(0))
     row["shape"] = shape(row)
+    quarter = (p - s) // 4
+    row["climb"] = float(db(np.square(size[p - quarter : p]).mean()) - db(np.square(size[s : s + quarter]).mean() + 1e-12)) if quarter > 5 else 0.0
+    if row["shape"] == "riser" and row["climb"] < 4:
+        row["shape"] = "other"  # its loudest moment is its last, and that is all
     row["band"] = [int(round(x, -1)) for x in centres[row["bands"] > 0.1 * row["bands"].max()][[0, -1]]]
     row["doubt"] = start < 50 or row["talk"] > 0.3 and steep < 12 and end - start <= 350 and voiceless(voice, centres, int(start / STEP), int(end / STEP))
     if row["shape"] == "riser":
@@ -862,32 +875,80 @@ def steady_pitch(part: np.ndarray) -> int | None:
     return round(min(i for i, p in tall if p > 0.05 * tall[0][1]) / 5)
 
 
-def ambience(job: Job, level: np.ndarray, found: list[dict]) -> list[tuple[float, float, dict]]:
-    """What is heard when nobody speaks, no music plays and no effect sounds."""
-    busy = np.zeros(len(level), bool)
-    for e in job.of("music"):
-        busy[int(e.start / 10) : int(e.end / 10)] = True
-    out = []
-    for a, b in runs(~busy):
-        if b - a < 200:
+def levels_of(level: np.ndarray) -> list[tuple[int, int]]:
+    """Stretches of a background, in rows of `level`, each at least 6 dB louder or quieter than its neighbours for 1.5 s and more. Not a number where it cannot be heard."""
+    size = 50
+    halves = [part[np.isfinite(part)] for part in (level[i : i + size] for i in range(0, len(level) - size + 1, size))]
+    known = np.array([i for i, part in enumerate(halves) if len(part) >= 10], int)
+    steps = np.array([np.median(halves[i]) for i in known])
+    cuts, todo = {0, len(steps)}, [(0, len(steps))]
+    while todo:  # split where the two sides differ most for their length
+        a, b = todo.pop()
+        if b - a < 6:
             continue
-        calm = np.ones(b - a, bool)
-        for s, e in [(w.start - 50, w.end + 100) for w in job.of("word")] + [(f["start"] - 20, f["end"] + 100) for f in found]:
-            calm[max(0, int(s / 10) - a) : max(0, int(e / 10) - a)] = False
-        if calm.sum() < 50:
+        total, left = np.cumsum(steps[a:b]), np.arange(3, b - a - 2)
+        apart = total[left - 1] / left - (total[-1] - total[left - 1]) / (b - a - left)
+        gain = left * (b - a - left) / (b - a) * apart**2
+        if gain.max() > 100:
+            cut = a + int(left[gain.argmax()])
+            cuts.add(cut)
+            todo += [(a, cut), (cut, b)]
+    edges = sorted(cuts)
+    while len(edges) > 2:
+        middle = [float(np.median(steps[a:b])) for a, b in pairwise(edges)]
+        gaps = np.abs(np.diff(middle))
+        if gaps.min() >= 6:
+            break
+        edges.pop(int(gaps.argmin()) + 1)
+    rows = [0, *(int(known[e]) * size for e in edges[1:-1]), len(level)]
+    for k in range(1, len(rows) - 1):  # to the 10 ms
+        low, high = max(rows[k - 1], rows[k] - 2 * size), min(rows[k + 1], rows[k] + 2 * size)
+        near = level[low:high]
+        miss = [np.cumsum(np.nan_to_num(np.abs(near - np.median(steps[a:b])))) for a, b in (edges[k - 1 : k + 1], edges[k : k + 2])]
+        rows[k] = low + int((miss[0] - miss[1]).argmin()) + 1
+    return list(pairwise(rows))
+
+
+def ambience(job: Job, rest: np.ndarray, found: list[dict]) -> list[tuple[float, float, dict]]:
+    """The place that is heard behind talk and effects, in stretches of one level. `rest` is the level without the voice, one value each 10 ms.
+
+    Somebody who talks leaves gaps between the syllables, and there the place is heard: in the quietest tenth of every half second.
+    """
+    size = 50
+    count = len(rest) // size
+    if not count:
+        return []
+    low = np.repeat(np.percentile(rest[: count * size].reshape(count, size), 10, axis=1), size)
+    low = np.pad(low, (0, len(rest) - len(low)), "edge")
+    calm, busy = np.ones(len(low), bool), np.zeros(len(low), bool)
+    told = [(f["start"], f["end"]) for f in found if f["sure"] >= SURE]
+    for a, b in [(w.start - 50, w.end + 100) for w in job.of("word")] + [(a - 20, b + 100) for a, b in told]:
+        calm[max(0, int(a / 10)) : max(0, int(b / 10))] = False
+    for m in job.of("music"):
+        busy[int(m.start / 10) : int(m.end / 10)] = True
+    out: list[tuple[float, float, dict]] = []
+    free = rest[calm & ~busy]
+    place = float(np.median(free)) if len(free) >= 30 else -np.inf  # what is heard when nobody speaks: where that is silence, taking out the voice left the rest
+    for first, last in runs(~busy):
+        if last - first < 200:
             continue
-        floor = float(np.median(level[a:b][calm]))
-        if floor < -70:
-            continue
-        still = np.concatenate([job.mono16[(a + i) * 160 : (a + j) * 160] for i, j in runs(calm) if j - i > 10] or [np.zeros(0)])[: 10 * 16000]
-        data = {"level": round(floor, 1)}
-        if len(still) > 16000:
-            score = hearing.name_sounds([still])[0]
-            names = hearing.names()
-            score[plain_names(names)] = 0
-            pitch = steady_pitch(still)
-            data["labels"] = [f"steady tone at {pitch} Hz"] if pitch else [[names[i], round(float(score[i]), 2)] for i in score.argsort()[::-1][:2] if score[i] > 0.1]
-        out.append((a * 10.0, b * 10.0, data))
+        for a, b in ((first + a, first + b) for a, b in levels_of(low[first:last])):
+            floor, known = float(np.median(low[a:b])), calm[a:b]
+            if (np.median(rest[a:b][known]) if known.sum() >= 30 else min(place, floor)) < -70:
+                continue
+            if any(min(e / 10, b) - max(s / 10, a) > 0.7 * (b - a) for s, e in told):  # a sound that is told already
+                continue
+            data = {"level": round(floor, 1)}
+            if out and out[-1][1] == a * 10:
+                data["step"] = round(floor - out[-1][2]["level"], 1)
+            still = np.concatenate([job.mono16[(a + i) * 160 : (a + j) * 160] for i, j in runs(known) if j - i > 10] or [np.zeros(0)])[: 10 * 16000]
+            if len(still) > 16000:
+                score = hearing.name_sounds([still])[0]
+                names = hearing.names()
+                score[plain_names(names) | np.isin(names, VAGUE)] = 0
+                pitch = steady_pitch(still)
+                data["labels"] = [f"steady tone at {pitch} Hz"] if pitch else [[names[i], round(float(score[i]), 2)] for i in score.argsort()[::-1][:2] if score[i] > 0.1]
+            out.append((a * 10.0, b * 10.0, data))
     return out
 
 
@@ -942,13 +1003,14 @@ def run(job: Job) -> None:
         for f in found:
             f["sure"] = min(f["sure"], 0.5)
     name_effects(found, job.mono16, job.of("word"))
-    for a, b, data in ambience(job, level, found):
-        add("ambience", a, b, 0.7, 100, "level, sound names", **data)
+    minutes = [slice(i, i + PART) for i in range(0, len(sound), PART)]
+    for a, b, data in ambience(job, np.concatenate([levels(sound[m] - spoken[m, None]) for m in minutes]), found):
+        add("ambience", a, b, 0.7, 250, "level without the voice, sound names", **data)
     kept = [f for f in found if f["sure"] >= SURE or f["towers"]]
     used_again(kept)
     for f in kept:
         data = {"shape": f["shape"], "onset": round(f["start"], 1), "peak": round(f["peak"], 1), "level": round(f["level"], 1), "pan": f["pan"]} | ({"band": f["band"]} if f["shape"] == "other" else {})
-        add("effect", f["start"], f["end"], min(f["sure"], 0.5) if f["doubt"] else 0.5 if f["towers"] else f["sure"], 5 if f["hit"] else 25, "sound over its bed", **data, **{k: f[k] for k in ("earlier", "same", "labels", "names") if f.get(k)})
+        add("effect", f["start"], f["end"], min(f["sure"], 0.5) if f["doubt"] else 0.5 if f["towers"] else f["sure"], 5 if f["hit"] else 25, "sound over its bed", **data, **{k: f[k] for k in ("steady", "earlier", "same", "labels", "names") if f.get(k)})
     if not kept:
         job.absent.append("sound effects")
     music.add_sections(job, lifted, voice, heard.centres)

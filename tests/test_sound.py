@@ -345,6 +345,7 @@ def test_a_motor_between_two_sentences_has_not_ended_when_it_gets_quieter(monkey
     monkeypatch.setattr(sound.hearing, "voice_alone", lambda *_: np.zeros(len(x), np.float32))
     one = max((f for f in effects(x, [(2000, 5900), (9100, 13500)]) if f["sure"] >= sound.SURE), key=lambda f: f["end"] - f["start"])
     assert abs(one["start"] - 6000) < 60 and abs(one["end"] - 9000) < 60
+    assert one["shape"] == "other" and one["steady"]  # air, but for three seconds on one level
 
 
 def test_in_a_track_that_holds_only_a_voice_the_sounds_in_words_are_that_voice():
@@ -368,6 +369,54 @@ def test_one_unbroken_noise_is_one_sound():
     assert len(sound.unbroken([piece(1000, 1220, low), piece(1230, 1600, high)])) == 2
     assert len(sound.unbroken([piece(1000, 1220, low), piece(1500, 1600, low)])) == 2
     assert len(sound.unbroken([piece(1000, 1220, low, "riser"), piece(1230, 1600, low, "impact")])) == 2
+
+
+def test_a_riser_rises():
+    rng = np.random.default_rng(33)
+    def name(line):
+        x = 0.0005 * rng.standard_normal(4 * RATE + len(line))
+        x[2 * RATE : 2 * RATE + len(line)] += hearing.filtered(rng.standard_normal(len(line)), hearing.butterworth(600, 3000, 2)) * line
+        return max((f for f in effects(x) if f["sure"] >= sound.SURE), key=lambda f: f["end"] - f["start"])["shape"]
+    p = np.linspace(0, 1, 2 * RATE)
+    assert name(0.3 * p**2) == "riser"
+    assert name(0.05 * 10 ** (0.8 * np.linspace(0, 1, 7 * RATE // 2))) == "riser"  # slowly, for 3.5 s: no steady noise
+    assert name(0.1 + 0.03 * p) != "riser"  # its loudest moment is at the end, and that is all
+
+
+def test_an_engine_behind_talk_is_a_stretch_of_its_own(monkeypatch):
+    monkeypatch.setattr(hearing, "name_sounds", lambda parts: [np.zeros(len(hearing.names()))])
+    rng = np.random.default_rng(32)
+    rest = -50 + rng.normal(0, 1.5, 3030)
+    rest[1000:1700] += 15
+    for a in range(200, 2800, 60):  # what taking out the voice left behind, syllable by syllable
+        rest[a : a + 40] = np.maximum(rest[a : a + 40], -30)
+    words = [SimpleNamespace(start=10 * a, end=10 * a + 550) for a in range(200, 2800, 60)]
+    asked = SimpleNamespace(of=lambda kind: words if kind == "word" else [], mono16=np.zeros(30 * 16000, np.float32))
+    told = sound.ambience(asked, rest, [])
+    assert [(a, b) for a, b, _ in told] == [(0, 10000), (10000, 17000), (17000, 30300)] and 13 < told[1][2]["step"] < 17
+    assert len(sound.ambience(asked, rest, [{"start": 10100.0, "end": 16900.0, "sure": 0.9}])) == 2  # the engine is an effect already
+
+
+def test_what_taking_out_a_voice_leaves_behind_is_no_background():
+    rest = np.full(1000, -90.0)
+    rest[100:900] = -58  # somebody talks nearly without a breath, and then the track is silent
+    words = [SimpleNamespace(start=1000, end=5000), SimpleNamespace(start=5600, end=9000)]
+    rest[510:550] = -90
+    asked = SimpleNamespace(of=lambda kind: words if kind == "word" else [], mono16=np.zeros(10 * 16000, np.float32))
+    assert sound.ambience(asked, rest, []) == []
+
+
+def test_a_background_is_told_in_as_many_stretches_as_it_has_levels():
+    rng = np.random.default_rng(31)
+    level = -45 + rng.normal(0, 1.5, 3000)
+    assert sound.levels_of(level) == [(0, 3000)]  # a room that hums
+    level[800:1400] += 12  # an engine for 6 s
+    level[2600:] += 20
+    assert [(round(a, -2), round(b, -2)) for a, b in sound.levels_of(level)] == [(0, 800), (800, 1400), (1400, 2600), (2600, 3000)]
+    level[1000:1200] = np.nan  # somebody speaks there
+    assert len(sound.levels_of(level)) == 4
+    bustle = -30 + 4 * np.sin(np.arange(3000) / 90) + rng.normal(0, 3, 3000)
+    assert sound.levels_of(bustle) == [(0, 3000)]
 
 
 def test_typing_is_no_restless_place():

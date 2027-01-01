@@ -907,6 +907,15 @@ def test_a_name_that_is_a_guess_stays_out_of_the_brief():
     assert "Typing~0.20" in brief.around(made, 1500, 1600)
 
 
+def test_a_noise_that_goes_on_and_a_background_that_changes_are_told():
+    still, loud = event("ambience", 0, 1400, "sound", id="a1", level=-55), event("ambience", 1400, 3000, "sound", id="a2", level=-31, step=24)
+    motor = event("effect", 1600, 2900, "sound", shape="other", band=[200, 4000], steady=True)
+    text = brief.render(timeline([*SHOTS, still, loud, motor]), [])
+    assert "background: steady noise, 24 dB louder than before" in text and "steady noise of 200 to 4000 Hz" in text
+
+
+
+
 WHOLE = [0, 0, 180, 320]
 
 

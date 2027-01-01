@@ -243,7 +243,7 @@ def tell(e: dict, link: str = "", where=box, way=way) -> str:
         parts.append(f"music: {d.get('label', 'new section')}" + (f", {d['level']:+.0f} dB" if abs(d.get("level") or 0) >= 0.5 else ""))
     elif kind == "effect":
         name = d.get("shape", "other")
-        parts.append(name if name != "other" else f"sound of {d['band'][0]} to {d['band'][1]} Hz" if "band" in d else "sound")
+        parts.append(name if name != "other" else f"{'steady noise' if d.get('steady') else 'sound'} of {d['band'][0]} to {d['band'][1]} Hz" if "band" in d else "sound")
         parts += [labels(d["labels"])] if d.get("labels") else []
         parts += [f"loudest at {clock(d['peak'])}"] if d.get("peak", e["start"]) - e["start"] > 40 and "loudest" not in link else []
         parts += [f"may begin up to {d['earlier'] / 1000:.1f} s earlier"] if d.get("earlier", 0) >= 300 else []
@@ -255,6 +255,7 @@ def tell(e: dict, link: str = "", where=box, way=way) -> str:
         parts.append(link)
     elif kind == "ambience":
         parts.append("background: " + (labels(d["labels"]) if d.get("labels") else "steady noise"))
+        parts += [f"{abs(d['step']):.0f} dB {'louder' if d['step'] > 0 else 'quieter'} than before"] if d.get("step") else []
     elif kind == "duck":
         parts.append(f"music pulled down {d['depth']:.0f} ±3 dB" if "depth" in d else "music pulled down")  # 9 of 10 depths are that good
     elif kind == "silence":
