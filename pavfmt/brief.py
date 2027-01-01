@@ -186,6 +186,8 @@ def tell(e: dict, link: str = "", where=box, way=way) -> str:
     elif kind == "overlap":
         does = "begins to talk here, under the other voice, so the first words could not be read" if d.get("begins") else "talks at the same time"
         parts.append(f"{d['speaker']} {does}" if d.get("speaker") else "two voices at the same time")
+    elif kind == "singing":
+        parts.append("somebody sings, the words could not be made out")
     elif kind == "breath":
         parts.append("breath")
     elif kind == "music":
@@ -987,7 +989,7 @@ class Brief:
         found += [(e["start"], self.sentence(e)) for e in self.within(shot, "speech")]
         inside = [(e["start"], e["end"]) for begins in self.begins for e in begins["speech"]]
         found += [(e["start"], f"{span(e)} pause") for e in self.within(shot, "pause") if e["end"] - e["start"] >= 400 and not any(a <= e["start"] <= b + 60 for a, b in inside)]
-        found += [(e["start"], f"{span(e)} {tell(e)}") for e in self.within(shot, "overlap")]
+        found += [(e["start"], f"{span(e)} {tell(e)}") for e in self.within(shot, "overlap", "singing")]
         return [line for _, line in sorted(found)]
 
     def who(self, e: dict) -> str:
@@ -1147,7 +1149,8 @@ class Brief:
             mine = [e for e in self.of("speech") if str(e["data"].get("speaker")) == who]
             share = long(who) / (self.end - self.start)
             usual = f", usually {self.norms[who]:.0f} words a minute" if who in self.norms else ""
-            voices.append(f"{who} talks {share:.0%} of the time in {many(len(mine), 'sentence')}{usual}{self.unseen(mine)}")
+            side = next((f", only on the {e['data']['side']}" for e in mine if e["data"].get("side")), "")
+            voices.append(f"{who} talks {share:.0%} of the time in {many(len(mine), 'sentence')}{usual}{side}{self.unseen(mine)}")
         voices += [f"and {len(self.speakers) - 8} more"] if len(self.speakers) > 8 else []
         lines += [f"Voices: {'; '.join(voices)}."] if voices else []
         for e in self.of("loudness"):

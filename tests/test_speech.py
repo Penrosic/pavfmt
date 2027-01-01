@@ -3,7 +3,7 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
-from pavfmt import languages, prosody, speech, voices
+from pavfmt import hearing, languages, prosody, speech, voices
 from pavfmt.speech import Word
 
 RATE = 16000
@@ -270,3 +270,25 @@ def test_a_short_word_inside_a_sentence_stays_with_its_speaker():
         w.speaker = who
     voices.take_back(said)
     assert [w.speaker for w in said] == [0, 0, 0, 1, 0, 1, 0]
+
+
+def test_singing_without_words_is_a_maybe():
+    names = hearing.names()
+    scores = np.zeros((20, 527))
+    scores[4:12, names.index("Singing")] = 0.45
+    scores[15, names.index("Singing")] = 0.5  # one window alone
+    starts = np.arange(20)
+    found = list(speech.singing(starts, scores, []))
+    assert [(a, b) for a, b, _ in found] == [(5, 13)] and found[0][2] < 0.7
+    assert list(speech.singing(starts, scores, words(("la", 6, 7, 1), ("le", 10, 11, 1)))) == []
+
+
+def test_a_voice_on_one_side_alone_is_told():
+    rate = hearing.RATE
+    sound = np.random.default_rng(0).normal(size=(3 * rate, 2)) * 0.1
+    sound[: 2 * rate, 0] *= 0.05
+    said = words(("one", 0.1, 0.9, 1), ("two", 1, 1.9, 1), ("three", 2.1, 2.9, 1))
+    said[2].speaker = 1
+    assert speech.one_sided(sound, said) == {0: "right"}
+    sound[rate : 2 * rate, 0] *= 20  # it wanders: no side of its own
+    assert speech.one_sided(sound, said) == {}

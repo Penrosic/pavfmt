@@ -187,6 +187,15 @@ def name_sounds(clips: list[np.ndarray]) -> np.ndarray:
     return np.concatenate([run(None, {"waveform": np.stack(clips[i : i + 8]).astype(np.float32)})[0] for i in range(0, len(clips), 8)])
 
 
+def over_time(job) -> tuple[np.ndarray, np.ndarray]:
+    """Start in seconds and the scores of every sound name, for 3 s of sound from every second on, or every third in long videos. For `job.once`."""
+    sound, size = job.mono16, 3 * 16000
+    total = len(sound) / 16000
+    starts = np.arange(0, max(total - 3, 0) + 0.99, 1 if total < 120 else 3)
+    clips = [sound[int(a * 16000) :][:size] for a in starts]
+    return starts, name_sounds([np.pad(c, (0, size - len(c))) for c in clips])
+
+
 # ---- the voice on its own
 
 SIZE, HOP, LATE = 960, 480, 4  # the enhancer reads 20 ms windows every 10 ms and answers four windows later

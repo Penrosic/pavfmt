@@ -32,13 +32,10 @@ Ambient music;Trance music;Funk;Soul music;Lullaby;Theme music;Soundtrack music"
 # ---- where music plays
 
 
-def music_spans(mono16: np.ndarray) -> tuple[list[tuple[float, float]], np.ndarray]:
+def music_spans(job: Job) -> tuple[list[tuple[float, float]], np.ndarray]:
     """Stretches in seconds that sound like music, and the mean score of every sound name over them."""
-    size, total = 3 * 16000, len(mono16) / 16000
-    hop = 1 if total < 120 else 3
-    starts = np.arange(0, max(total - 3, 0) + 0.99, hop)
-    clips = [mono16[int(a * 16000) :][:size] for a in starts]
-    scores = hearing.name_sounds([np.pad(c, (0, size - len(c))) for c in clips])
+    total = len(job.mono16) / 16000
+    starts, scores = job.once(hearing.over_time)
     score = scores[:, hearing.names().index("Music")]
     second = np.array([np.max(score[(starts <= t) & (t < starts + 3)], initial=0) for t in np.arange(0, total, 0.5)])
     likely = second > 0.12  # a voice on top lowers the score
@@ -582,7 +579,7 @@ def ahead(job: Job) -> tuple | None:
     mono = job.audio.mean(1)
     if not len(mono) or np.abs(mono).max() < 1e-4:
         return None
-    spans, scores = music_spans(job.mono16)
+    spans, scores = music_spans(job)
     spans = [trim(s, job.audio) for s in spans]
     return spans, scores, *((*hearing.mel(mono, 2048, 480, 40), *chroma(mono), track_beats(mono, spans)) if spans else ())
 

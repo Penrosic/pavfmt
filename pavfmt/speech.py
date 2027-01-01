@@ -63,6 +63,8 @@ def run(job: Job) -> None:
         job.warnings.append(f"Someone speaks {name} at {clock(spans)}. Its words are missing: no word recogniser for it here.")
     if stray := unworded(words, chance, [s for v in unknown.values() for s in v]):
         job.absent.append(f"Words: a voice-like sound with no clear words at {clock(stray)}.")
+    for a, b, sure in singing(*job.once(hearing.over_time), words):
+        job.events.append(event("singing", a, min(b, len(sound) / RATE), sure, 1000, {}))
     if not words:
         job.absent.append("Voice: no words made out, neither spoken nor sung.")
         return
@@ -71,6 +73,7 @@ def run(job: Job) -> None:
     mark_sung(sound, lines)
     prosody.describe(words, curve)
     tones = prosody.tones(lines, curve)
+    sides = one_sided(job.audio, words)
     names = {v: f"V{i + 1}" for i, v in enumerate(dict.fromkeys(w.speaker for w in words))}
     for line, tone in zip(lines, tones):
         spaced = line[0].language not in UNSPACED
@@ -78,6 +81,7 @@ def run(job: Job) -> None:
         data |= {"wpm": round(60 * len(line) / max(line[-1].end - line[0].start, 0.1))} if spaced else {}
         data |= {"tone": tone} if tone else {}
         data |= {"sung": True} if "sung" in line[0].data else {}
+        data |= {"side": sides[line[0].speaker]} if line[0].speaker in sides else {}
         job.events.append(event("speech", line[0].start, line[-1].end, float(np.mean([w.prob for w in line])), line[0].err, data))
     for w in words:
         job.events.append(event("word", w.start, w.end, w.prob, w.err, {"text": w.text, "speaker": names[w.speaker]} | w.data))
@@ -295,11 +299,41 @@ def mark_sung(sound: np.ndarray, lines: list[list[Word]]) -> None:
     clips = [sound[max(0, int(m * RATE) - size // 2) :][:size] for m in middle]
     scores = hearing.name_sounds([np.pad(c, (0, size - len(c))) for c in clips])
     names = hearing.names()
-    singing = scores[:, [names.index(n) for n in ("Singing", "Female singing", "Male singing", "Child singing", "Rapping", "Choir")]].max(1)
-    for line, talk, music, sung in zip(lines, scores[:, names.index("Speech")], scores[:, names.index("Music")], singing):
+    for line, talk, music, sung in zip(lines, scores[:, names.index("Speech")], scores[:, names.index("Music")], vocal(scores)):
         if talk < 0.1 and music > 0.5 and sung > 0.04:
             for w in line:
                 w.data["sung"] = True
+
+
+def vocal(scores: np.ndarray) -> np.ndarray:
+    """How much each clip sounds like singing."""
+    return scores[:, [hearing.names().index(n) for n in ("Singing", "Female singing", "Male singing", "Child singing", "Rapping", "Choir")]].max(1)
+
+
+def singing(starts: np.ndarray, scores: np.ndarray, words: list[Word]) -> Iterator[tuple[float, float, float]]:
+    """Stretches of 3 s or more that sound like singing of which no word was read: no more than a maybe."""
+    sung = vocal(scores)
+    seconds = np.arange(0, starts[-1] + 3)
+    likely = np.array([sung[(starts <= t) & (t < starts + 3)].mean() for t in seconds])
+    free = np.array([not any(w.start < t + 2 and w.end > t - 1 for w in words) for t in seconds])
+    for a, b in runs((likely > 0.2) & free):
+        if b - a >= 3:
+            yield float(a), float(b), 0.6
+
+
+def one_sided(sound: np.ndarray, words: list[Word]) -> dict[int, str]:
+    """Voices that come out of one side alone, at least 12 dB over the other in nearly every tenth of a second."""
+    found, size = {}, hearing.RATE // 10
+    for who in {w.speaker for w in words}:
+        cells = [sound[int(w.start * hearing.RATE) : int(w.end * hearing.RATE)] for w in words if w.speaker == who]
+        cells = [np.square(c[i : i + size]).mean(0) + 1e-12 for c in cells for i in range(0, len(c) - size + 1, size)]
+        if len(cells) < 5:
+            continue
+        right = 10 * np.log10([r / l for l, r in cells])
+        low, high = np.percentile(right, [20, 80])
+        if low > 12 or high < -12:
+            found[who] = "right" if low > 12 else "left"
+    return found
 
 
 def unworded(words: list[Word], chance: np.ndarray, known: list[tuple[float, float]]) -> list[tuple[float, float]]:
