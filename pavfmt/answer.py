@@ -1,4 +1,7 @@
-"""Answers to an AI that reads a video by itself: the calls of its tool `video_read` in, frames and sound out, all from this computer."""
+"""Answers to an AI that reads a video by itself: what its tool `video_read` asks for in, frames and sound out, all from this computer.
+
+GPT has that tool. To any other model it is given as a function of one's own, `TOOL`, and the answer comes in the form its maker wants.
+"""
 
 from __future__ import annotations
 
@@ -21,19 +24,68 @@ PIXELS = 400_000_000  # of all frames of one answer, before they are packed
 SOUND = 600  # s of sound in one answer
 
 
-def answer(video: Path, asked: str) -> str:
-    """One call as JSON, or the whole `output` of a response: an output for each call in it."""
+TOOL = {
+    "name": "video_read",
+    "description": "Look at a stretch of the video and listen to it. Frames come with their exact times in seconds. Many small frames find a moment, a few large ones or a crop show a detail.",
+    "parameters": {
+        "type": "object",
+        "properties": {
+            "start_seconds": {"type": "number", "description": "Where the stretch begins."},
+            "end_seconds": {"type": "number", "description": "Where it ends. This moment does not belong to it."},
+            "modalities": {"type": "array", "items": {"type": "string", "enum": ["frames", "audio"]}},
+            "frames": {
+                "type": "object",
+                "properties": {
+                    "fps": {"type": "number", "description": "Frames for each second."},
+                    "size": {"type": "object", "properties": {"width": {"type": "integer"}, "height": {"type": "integer"}}},
+                    "crop": {"type": "object", "description": "Only this part, in pixels of the original.", "properties": {side: {"type": "integer"} for side in ("x", "y", "width", "height")}},
+                },
+            },
+        },
+        "required": ["start_seconds", "end_seconds", "modalities"],
+    },
+}
+
+
+def tool(maker: str) -> str:
+    """The function as each maker wants to hear of it."""
+    if maker == "claude":
+        return json.dumps({k: v for k, v in TOOL.items() if k != "parameters"} | {"input_schema": TOOL["parameters"]}, indent=1)
+    return json.dumps({"type": "function"} | (TOOL if maker == "gemini" else {"function": TOOL}), indent=1)
+
+
+def blocks(read: dict | str, maker: str) -> list[dict]:
+    """What was read as the content of a tool's result."""
+    if isinstance(read, str):
+        return [{"type": "text", "text": read}]
+    raw = lambda url: url.partition(",")[2]
+    shows = {
+        "gemini": lambda url: {"type": "image", "mime_type": "image/jpeg", "data": raw(url)},
+        "claude": lambda url: {"type": "image", "source": {"type": "base64", "media_type": "image/jpeg", "data": raw(url)}},
+        "chat": lambda url: {"type": "image_url", "image_url": {"url": url}},
+    }[maker]
+    found = [block for f in read.get("frames", []) for block in ({"type": "text", "text": f"{f['timestamp_seconds']:g} s"}, shows(f["image_url"]))]
+    if "audio" in read:
+        begins = f"The sound from {read['audio']['start_seconds']:g} s"
+        found += [{"type": "text", "text": f"{begins}:"}, {"type": "audio", "mime_type": "audio/wav", "data": raw(read["audio"]["audio_url"])}] if maker == "gemini" else [{"type": "text", "text": f"{begins} cannot be given to you. What is said and heard stands in the brief."}]
+    return found
+
+
+def answer(video: Path, asked: str, maker: str = "gpt") -> str:
+    """One call as JSON, or the whole `output` of a response of GPT: an output for each call in it. For other makers the arguments of one call, and the content of its result."""
     from .media import Media
 
     try:
         found = json.loads(asked)
-        calls = [c for c in (found if isinstance(found, list) else [found]) if c["type"] in ("video_read_call", "video_metadata_call")]
+        calls = [found | {}] if maker != "gpt" else [c for c in (found if isinstance(found, list) else [found]) if c["type"] in ("video_read_call", "video_metadata_call")]
     except (ValueError, KeyError, TypeError):
-        raise SystemExit("Give the calls of the tool as JSON: one video_read_call, or the whole output list of the response.") from None
+        raise SystemExit("Give the calls of the tool as JSON: one video_read_call, or the whole output list of the response. With --for the arguments of one call.") from None
     try:
         media = Media(video)
     except (ValueError, OSError) as problem:
         raise SystemExit(f"{video} cannot be read as a video: {problem}") from None
+    if maker != "gpt":
+        return json.dumps(blocks(read(media, calls[0]), maker))
     replies = [{"type": f"{c['type']}_output", "call_id": c["call_id"], "execution": "client"} | (known(media) if c["type"] == "video_metadata_call" else {"status": "completed", "output": read(media, c)}) for c in calls]
     return json.dumps(replies if isinstance(found, list) else replies[0])
 

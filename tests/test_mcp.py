@@ -370,7 +370,9 @@ def test_arguments_become_a_command(tmp_path):
         ("captions", {"video": a, "as": "VTT"}, ["--as=vtt"], [a]),
         ("look", {"video": a, "what": "1", "save": "Desktop/guide"}, [f"--save={Path.home() / 'Desktop/guide'}"], [a, "1"]),
         ("watch", {"video": a, "out": str(tmp_path)}, [f"--out={tmp_path}"], [a]),
-        ("reframe", {"video": a, "to": "1:1", "set": ["S01=fit", "S02=640"]}, ["--to=1:1", "--set=S01=fit,S02=640"], [a]),
+        ("reframe", {"video": a, "to": "1:1", "set": ["S01=fit", "S02=640"]}, ["--to=1:1", "--set=S01=fit", "--set=S02=640"], [a]),
+        ("tidy", {"video": a, "every": ["you know", "like, well"], "closer": True}, ["--every=you know", "--every=like, well", "--closer"], [a]),
+        ("chapters", {"video": a, "titles": ["0:00 Roots", "2:30 Why, and how"]}, [], [a, "0:00 Roots", "2:30 Why, and how"]),
     ):  # fmt: skip
         assert mcp.command(name, given) == (options, rest)
 

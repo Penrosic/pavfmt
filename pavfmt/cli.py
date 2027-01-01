@@ -92,6 +92,7 @@ pavfmt style PACK PACK ...                what several videos have in common and
             [--check PACK]                does one more video fit in, and where does it leave that style
 pavfmt mcp setup                          how to give all this to an AI app without a shell
 pavfmt mcp video_read VIDEO [CALLS.json]  for programs: answers GPT's own tool `video_read` from this computer, JSON in, JSON out
+            [--for=gemini|claude|chat]    the same for other models; without a video the tool to offer them
 
 pavfmt help NAME                          how to do a whole job well, for an AI: NAME is one of
             {", ".join(sorted(page.stem for page in GUIDE.glob("*.md")))}

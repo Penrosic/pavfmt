@@ -57,6 +57,20 @@ def test_what_cannot_be_read_is_said_to_the_ai(video, more, says):  # noqa: F811
     assert told["status"] == "completed" and says in told["output"]
 
 
+@pytest.mark.parametrize("maker, picture", [("gemini", lambda b: b["data"]), ("claude", lambda b: b["source"]["data"]), ("chat", lambda b: b["image_url"]["url"].partition(",")[2])])
+def test_other_models_get_the_same_as_a_function(video, maker, picture, capsys, tmp_path):  # noqa: F811
+    main(["mcp", "video_read", f"--for={maker}"])
+    offered = json.loads(capsys.readouterr().out)
+    schema = offered.get("input_schema") or offered.get("parameters") or offered["function"]["parameters"]
+    (tmp_path / "a.json").write_text(json.dumps({k: v for k, v in call().items() if k in schema["properties"]}), "utf-8")
+    main(["mcp", "video_read", str(video), str(tmp_path / "a.json"), f"--for={maker}"])
+    told = json.loads(capsys.readouterr().out)
+    assert [b["text"] for b in told[:8:2]] == ["0.5 s", "0.75 s", "1 s", "1.25 s"] and told[1]["type"].startswith("image")
+    assert base64.b64decode(picture(told[1]))[:2] == b"\xff\xd8" and (told[-1]["type"] == "audio") == (maker == "gemini")
+    with pytest.raises(SystemExit, match="--for=gemini"):
+        main(["mcp", "video_read", str(video), "--for=abacus"])
+
+
 def test_what_is_no_call_is_said_to_the_program(video):  # noqa: F811
     for wrong in ("", "[1]", '"watch"'):
         with pytest.raises(SystemExit, match="as JSON"):

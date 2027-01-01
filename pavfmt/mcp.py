@@ -114,7 +114,7 @@ def namesakes(path: Path, folder: Path) -> list[str]:
 
 
 def wording(given: list[str]) -> list[str]:
-    return [locate(one) if re.search(r"\.(txt|srt|vtt|md)$", one, re.I) else one for one in given]
+    return [locate(one) if re.search(r"\.(txt|srt|vtt|md|docx)$", one, re.I) else one for one in given]
 
 
 def moments(given: list[str]) -> list[str]:
@@ -225,7 +225,7 @@ TOOLS = {
     "words": Tool(
         "Put the words right",
         "The user's own words for what is said: names as they are spelled, a script, or subtitles of a meeting. Puts the transcript right at the measured times, and says what of a script was left out or said otherwise, and which voice is who.",
-        {"video": VIDEO, "words": several('Names and terms such as "Kettleby", what was heard for them such as "lumen fox -> Lumenvox", or a text file (.txt, .srt, .vtt) as the user named it.', wording)},
+        {"video": VIDEO, "words": several('Names and terms such as "Kettleby", what was heard for them such as "lumen fox -> Lumenvox", whose voice it is such as "V1 is Nora", or a file (.txt, .srt, .vtt, .docx) as the user named it.', wording)},
     ),
     "steps": Tool(
         "Slides, or steps on a screen",
@@ -241,7 +241,7 @@ TOOLS = {
     "check": Tool(
         "Find faults",
         "Faults of a finished video before it is published: private things that can be read or heard, hangs, faint captions or captions under the buttons of an app, flashing, stray frames, holes and clicks in the sound. It lists places to look at, because some are meant.",
-        {"video": VIDEO},
+        {"video": VIDEO, "--save": text("A new .mp4 in which what is private is blurred and silent, such as Desktop/reel-covered.mp4.", folder)},
     ),
     "tidy": Tool(
         "Tidy a talk",
@@ -252,25 +252,34 @@ TOOLS = {
             "--also": several('Take these out too: the time of an open question such as "18.6", a stretch such as "41-44.5", or words as they are said.'),
             "--skip": several("Leave these in: times, or kinds: silence, filler, stutter, start, take, remark."),
             "--only": several("Only these kinds."),
+            "--every": several('A habit to take out wherever it stands by itself, such as "you know".'),
+            "--keep": several('A short version: nothing but these stretches, such as "4-19.5", or words as they are said, less the slips in them.'),
             "--pause": number("Seconds of a long pause that stay, 0.5 if not given."),
+            "--closer": yes("With save: hides the jumps, every second piece of a face is a little larger."),
             "--save": text("Make it, as this new .mp4, .m4a, .mp3 or .wav file, such as Desktop/talk-tidy.mp4. The user has to agree first.", folder),
         },
     ),
     "captions": Tool(
         "Write captions",
-        "Write what is said as a caption file and say where it is: srt for most uses, vtt for web pages, ass with the spoken word lit up.",
+        "Write what is said as a caption file and say where it is: srt for most uses, vtt for web pages, ass with the spoken word lit up, txt for a transcript to read, with times and who speaks.",
         {
             "video": VIDEO,
-            "--as": text("srt if not given.", list, "srt", "vtt", "ass"),
+            "--as": text("srt if not given.", list, "srt", "vtt", "ass", "txt"),
+            "--look": text("In the picture: lit lights up the spoken word, words puts up a few large ones at a time, plain is white, box has a dark ground. lit if not given.", list, "lit", "words", "plain", "box"),
+            "--place": text("Where in the picture. bottom if not given.", list, "bottom", "middle", "top"),
             "--fix": several('Names and words that were misheard, each as heard=as it should be, such as "Joan Doe=Joanne Dow".'),
             "--save": text("A new .mp4 with the captions in the picture, such as Desktop/talk-captions.mp4, or a .srt, .vtt or .ass to write them to.", folder),
         },
     ),
     "chapters": Tool(
         "Find chapters",
-        "Where a video goes on to something new, as the lines that video platforms read. The titles are for you to write.",
-        {"video": VIDEO},
-        reads=True,
+        "First without titles: where something new may begin, with what is said there. Then with the chapters you chose: it checks them, and writes them for video platforms and players.",
+        {
+            "video": VIDEO,
+            "titles": several('The chosen chapters, each as time and title, such as "2:30 Why roots matter". The first begins at 0:00.'),
+            "--save": text("With titles: a copy of the video that has them, such as Desktop/talk-chapters.mp4.", folder),
+        },
+        optional=("titles",),
     ),
     "talk": Tool(
         "How somebody talks",
@@ -396,7 +405,7 @@ def command(name: str, given: dict) -> tuple[list[str], list[str]]:
         elif (choices := schema.get("enum")) and (found := [found[0].strip().lower()])[0] not in choices:
             raise SystemExit(f"{plain} is one of {', '.join(choices)}, not {found[0]!r}.")
         elif key.startswith("--"):
-            options.append(f"{key}={','.join(means(found))}")
+            options += [f"{key}={one}" for one in means(found)] if schema["type"] == "array" else [f"{key}={','.join(means(found))}"]
         else:
             rest += [f" {one}" if one.startswith("-") else one for one in means(found)]  # else it would be read as an option
     return options, rest
@@ -772,11 +781,15 @@ Then ask the app: What happens in the video reel.mp4 in my Downloads?"""
 def serve(args: list[str]) -> str:
     """`pavfmt mcp`, which an app runs. `pavfmt mcp setup` is for people, like `pavfmt mcp` typed in a terminal. `pavfmt mcp video_read` is for programs that talk to GPT."""
     if args[:1] == ["video_read"]:
-        from .answer import answer
+        from .answer import answer, tool as defined
 
-        if len(args) not in (2, 3):
-            raise SystemExit("Give the video, and the calls as JSON in a file or on standard input: pavfmt mcp video_read VIDEO CALLS.json")
-        return answer(Path(args[1]), Path(args[2]).read_text("utf-8") if args[2:] else sys.stdin.read())
+        makers = [a.partition("=")[2] for a in args if a.startswith("--for=")]
+        files = [a for a in args[1:] if not a.startswith("--")]
+        if len(files) > 2 or not set(makers) <= {"gemini", "claude", "chat"} or not files and not makers:
+            raise SystemExit("Give the video, and the calls as JSON in a file or on standard input: pavfmt mcp video_read VIDEO [CALLS.json] [--for=gemini|claude|chat]. Without a video, --for=... prints the tool to offer.")
+        if not files:
+            return defined(makers[0])
+        return answer(Path(files[0]), Path(files[1]).read_text("utf-8") if files[1:] else sys.stdin.read(), *makers)
     if args or sys.stdin.isatty():
         return setup()
     out, sys.stdout = sys.stdout.buffer, sys.stderr  # nothing but messages may go out
