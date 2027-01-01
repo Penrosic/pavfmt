@@ -44,8 +44,10 @@ pavfmt at reel.mp4 6.75              everything measured at that moment
 pavfmt at reel.mp4 "some words"      when they are said or shown
 pavfmt look reel.mp4 6.4-7.1 --every every frame of a stretch
 pavfmt listen reel.mp4 6-9           the sound as a picture and a .wav
-pavfmt note reel.mp4                 what is left for a reader with eyes to say
-pavfmt note reel.mp4 notes.txt       add what a reader saw to the brief
+pavfmt note reel.mp4 "A barista sets a grinder" "S01 woman in a green apron"   write down what was seen, for every later reader
+pavfmt find reel.mp4 "blue kettles"  the same words, sounds, people and notes, also misheard or misspelt
+pavfmt videos/                       the packs of all videos in a folder; may be stopped and started again
+pavfmt find videos/ "blue kettles"   the moment in all of them, best first
 pavfmt compare reel.mp4 copy.mp4     what to change in a copy, or how two edits differ
 pavfmt check reel.mp4                faults such as stray or doubled frames and holes in the sound
 pavfmt export reel.mp4               subtitles, and the cuts as files for Premiere Pro, DaVinci Resolve and Final Cut Pro

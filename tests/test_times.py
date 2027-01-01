@@ -61,7 +61,7 @@ def test_the_clock_stands_beside_the_seconds_from_two_minutes_on():
 
 
 def test_every_line_of_a_long_video_has_it_once():
-    from pavfmt import brief
+    from pavfmt import brief, find
 
     event = lambda kind, a, b, track, **data: {"id": f"{kind}{a}", "track": track, "kind": kind, "start": a, "end": b, "data": data}
     shots = [event("shot", t, t + 100_000, "picture", n=t // 100_000 + 1) | {"id": f"S{t // 100_000 + 1:02d}"} for t in range(0, 1_400_000, 100_000)]
@@ -70,7 +70,7 @@ def test_every_line_of_a_long_video_has_it_once():
     made = {"source": source, "events": [*shots, *said], "parts": [[0, 700_000], [700_000, 1_400_000]]}
     near = brief.around(made, 1_320_000, 1_327_000).splitlines()
     assert near[0].startswith("1320.00-1327.00 (22:00) · S14") and [line.count("(22:0") for line in near[1:]] == [1, 0, 0, 0]  # not again while it is the same
-    assert brief.find(made, [], "late").startswith("1325.40-1326.30 (22:05) said in S14") and "(0:" not in brief.find(made, [], "early")
+    assert find.lines(made, [], "late").startswith("1325.40-1326.30 (22:05) said in S14") and "(0:" not in find.lines(made, [], "early")
     overview, part = brief.render(made, []), brief.render(made, [], 1)
     assert "parts/02.md 700.00-1400.00 (11:40)" in overview and "  1325.40 (22:05) V1: “late”" in overview and "  5.00 V1: “early”" in overview
     assert "part 2 of 2, 700.00-1400.00 (11:40)" in part and "S14 1300.00-1400.00 (21:40)" in part

@@ -37,8 +37,8 @@ BYTES = 995_000  # of one answer, pictures as they travel. Some apps refuse more
 GUIDE = """You cannot take in a video. pavfmt measures its picture and sound on this computer and gives you text and pictures.
 
 1. `watch` with the file as the user named it gives the brief (every shot, cut, move, word, beat and sound, with times) and sheets of frames (who and what is seen). If it is not finished, call it again with the same arguments. `open` what did not fit. Then answer.
-2. Only for what is still open, ask once for all of it: `look` for small print or a fast move, `at` for a time or where words are said or shown, `listen` for what a sound is like.
-3. Copy or second version: `compare`. Before publishing: `check`. Editing program: `export`. What several videos share: `style`. A page for a person: `report`. To keep what you saw for the user or others: `note`, a line on each shot. Before a whole job, such as a breakdown or a rebuild, read its page with `help`.
+2. Only for what is still open, ask once for all of it: `look` for small print or a fast move, `at` for a time or where words are said or shown, `listen` for what a sound is like. `find` a moment in one video, or in all of a folder.
+3. Copy or second version: `compare`. Before publishing: `check`. Editing program: `export`. What several videos share: `style`. A page for a person: `report`. So that the next question takes one search: `note` what the video is and what each shot shows. Before a whole job, such as a breakdown or a rebuild, read its page with `help`.
 
 Take times, counts and words from the brief, and who and what from the pictures. `?` means unsure. Where a picture says otherwise, believe the picture. What neither shows you do not know: say so.
 Texts name commands of a shell. You have them as tools: `pavfmt look PACK 6.4-7.1 --every` is `look` with what ["6.4-7.1"] and every true, `pavfmt VIDEO` is `watch`. PACK is the folder with all results: give the same video instead, or that folder.
@@ -112,7 +112,7 @@ def namesakes(path: Path, folder: Path) -> list[str]:
 
 
 def folder(given: list[str]) -> list[str]:
-    return [str(Path(one).expanduser().absolute()) for one in given]
+    return [str(Path.home() / Path(one).expanduser()) for one in given]  # the app stands in a folder that no user knows
 
 
 @cache
@@ -173,6 +173,7 @@ TOOLS = {
             "--fps": number("So many frames a second of the stretches."),
             "--box": text('Only this part, from the original pixels: "x,y,width,height", such as "640,1000,165,80". The tool at gives the boxes of texts and faces.'),
             "--diff": yes('With two times, "6.70" and "6.77": what changed between them.'),
+            "--save": text("Write each frame as a PNG of its own into this folder, such as Desktop/guide, for a guide or slides. To see them, ask for the same times without it.", folder),
         },
     ),
     "listen": Tool(
@@ -184,6 +185,21 @@ TOOLS = {
         "Open pictures and pages",
         "Show files of a measured video that the brief or an answer names: further sheets, a full-size frame of each shot, the whole sound as a picture, a part of a long video.",
         {"video": VIDEO, "files": several('Names as the brief writes them, such as "sheets/02.webp", "stills/S04.webp", "sound/01.webp", "parts/03.md".')},
+        reads=True,
+    ),
+    "find": Tool(
+        "Find a moment",
+        "Find what is said, shown as text or heard, people by name, music, colours, camera moves and notes, in one video or in all measured videos of a folder, best first, also when misheard or misspelt. "
+        "Without words: a line on what each video is.",
+        {
+            "where": text("A video, or a folder: its full path or its name.", located),
+            "words": several('Two or three words that carry the meaning, such as "blue kettles", "whoosh" or "96 bpm". Several are several wordings of one thing.'),
+            "--by": text("Only what this person or voice says, such as Sara or V2."),
+            "--kind": text("Only said, shown, sound, music, person, picture or note."),
+            "--from": text("From this time on, such as 1:15."),
+            "--to": text("Up to this time."),
+        },
+        optional=("words",),
         reads=True,
     ),
     "compare": Tool(
@@ -213,11 +229,11 @@ TOOLS = {
     ),
     "note": Tool(
         "Write down what you saw",
-        "Keep what you saw: lines on the shots go into the results, where the user, a colleague or another AI finds them later. Without lines it says what is still to be looked at.",
+        "Keep what you saw: lines on the video and its shots go into the results, where the user, a colleague or another AI reads them later and find finds them. Without lines it says what is still to be looked at.",
         {
             "video": VIDEO,
             "lines": several(
-                'One finding each, such as "S04 | sheets/01.webp | A woman in a green apron turns a dial": a shot, an item of the list or a time, then the picture that shows it, then your words. '
+                'One each: "A barista explains a grinder" for the whole video, "S01 woman in a green apron, close" or "S02-S04 her hand turns the dial" for shots, "6.1-7.4 she looks up" for a time. '
                 '"P3" alone lists what is open in part 3 of a long video.',
                 written,
             ),
@@ -369,8 +385,10 @@ def folder_of(video: str) -> Path:
     return Path(video) if Path(video, "timeline.json").is_file() else folder_for(Path(video))
 
 
-def measured(video: str) -> bool:
-    return not Path(video).is_file() or bool(Pack.kept(folder_for(Path(video)), Path(video)))
+def measured(given: str) -> bool:
+    """Is there nothing to measure for this? A folder without a pack may hold many videos."""
+    path = Path(given)
+    return Path(path, "timeline.json").is_file() if path.is_dir() else not path.is_file() or bool(Pack.kept(folder_for(path), path))
 
 
 def shown(told: str, folder: Path, files: list[Path]) -> list[dict]:
@@ -530,7 +548,7 @@ class Server:
         key = (*args, *(Path(v).stat().st_mtime_ns for v in rest if os.path.isfile(v)))  # a new version of a file is another job
         with self.finding:
             if not (job := self.jobs.get(key)):
-                new = "--again" in options or not all(map(measured, rest))
+                new = not TOOLS[name].reads and ("--again" in options or not all(map(measured, rest)))
                 job = self.jobs[key] = Job(args, self.measuring if new else self.working, new)  # two videos at once would need twice the memory
         if not self.wait(job, stop, token):
             return shown(unfinished(name, job), Path(), []), True
@@ -540,7 +558,7 @@ class Server:
         if name == "watch":
             out = next((Path(o.removeprefix("--out=")) for o in options if o.startswith("--out=")), None)
             folder = folder_for(Path(rest[0]), out) if out else folder_of(rest[0])
-            return shown(f"{job.text}\n\nPACK is {folder}", folder, sorted(folder.glob("sheets/*.webp"))), True
+            return shown(job.text + f"\n\nPACK is {folder}" * folder.is_dir(), folder, sorted(folder.glob("sheets/*.webp"))), True
         folder, told = folder_of(rest[0]), job.text
         if not job.measures:  # else these are its steps
             told = "\n".join([*job.said, told])

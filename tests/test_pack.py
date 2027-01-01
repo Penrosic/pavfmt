@@ -11,7 +11,7 @@ import numpy as np
 import pytest
 from PIL import Image
 
-from pavfmt import brief, look, notes, sheets
+from pavfmt import brief, find, look, notes, sheets
 from pavfmt.cli import main
 from pavfmt.pack import SCHEMA, Pack, folder_for
 
@@ -213,9 +213,9 @@ def test_a_moment_lists_what_is_there_and_how_far_the_neighbours_are():
 def test_a_phrase_is_found_over_several_captions_and_in_speech():
     texts = [event("text", 100, 500, "text", id="text1", text="a weather-beaten"), event("text", 120, 500, "text", id="text2", text="Sailor")]
     words = [event("word", t, t + 90, "voice", id=f"word{t}", text=w, speaker="V1") for t, w in ((1200, "weather"), (1300, "beaten"), (1400, "sailor,"))]
-    found = brief.find(timeline(SHOTS + texts + words), [], "weather-beaten sailor")
+    found = find.lines(timeline(SHOTS + texts + words), [], "weather-beaten sailor")
     assert found.splitlines() == ["0.10-0.50 shown in S01: “a weather-beaten”", "1.20-1.49 said in S02: “weather beaten sailor,”"]
-    assert brief.find(timeline(SHOTS), [], "banana") == ""
+    assert find.lines(timeline(SHOTS), [], "banana") == ""
 
 
 @pytest.mark.parametrize(
@@ -394,7 +394,7 @@ def test_diff_and_listen_write_their_files(pack):
 def test_notes_reach_the_brief_and_unsupported_ones_do_not(pack, tmp_path):
     lines = tmp_path / "notes.txt"
     lines.write_text("S01 | sheets/01.webp | A plain grey wall\nS02 | stills/S01.webp | wrong picture\n1.4-2.0 | sheets/01.webp | The bar slides down\n", "utf-8")
-    answer = notes.note(pack, lines)
+    answer = notes.note(pack, [str(lines)])
     text = (pack.folder / "brief.md").read_text("utf-8")
     assert answer.startswith("2 saved") and "stills/S01.webp does not show 1.00-3.00" in answer
     assert "  saw: A plain grey wall" in text and "  saw 1.40-2.00: The bar slides down" in text
@@ -477,10 +477,10 @@ def test_many_short_stretches_share_sheets(pack, capsys):
 def test_notes_in_other_encodings_and_folders_that_cannot_be_written(pack, tmp_path, video, monkeypatch, capsys):
     file = tmp_path / "notes.txt"
     file.write_text("0.5 | sheets/01.webp | grey, naïve\n", "utf-16")
-    assert notes.note(pack, file).startswith("1 saved")
+    assert notes.note(pack, [str(file)]).startswith("1 saved")
     file.write_bytes(b"\xe9\x80 | x")
     with pytest.raises(SystemExit, match="is not UTF-8 text"):
-        notes.note(pack, file)
+        notes.note(pack, [str(file)])
 
     def denied(path, *_, **__):
         raise PermissionError(13, "Access is denied", str(path))
@@ -977,7 +977,7 @@ def test_words_keep_their_vowel_signs():
     line = "यह हिन्दी में एक छोटा वाक्य है और की बात".split()
     said = [event("word", 100 * k, 100 * k + 90, "voice", id=f"w{k}", text=w) for k, w in enumerate([*line, "كِتَابٌ", "cafe\u0301"])]
     made = timeline([*SHOTS, event("speech", 0, 1500, "voice", text=" ".join(line)), *said])
-    found = lambda phrase: brief.find(made, [], phrase, near=False)
+    found = lambda phrase: find.lines(made, [], phrase, near=False)
     assert found("की") and found("हिन्दी") and not found("का") and not found("न") and not found("हन्द")
     assert found("كتاب") and found("caf\u00e9") and not found("cafe")
 
@@ -985,18 +985,18 @@ def test_words_keep_their_vowel_signs():
 def test_a_sound_is_found_by_its_name_with_how_sure_that_is():
     effects = [event("effect", 1500, 1600, "sound", id="e1", shape="tone", labels=[["Ding", 0.52], ["Church bell", 0.2]]), event("effect", 100, 200, "sound", id="e2", shape="click", labels=[["Bellow", 0.4]])]
     made = timeline([*SHOTS, *effects, event("word", 500, 700, "voice", text="bell")])
-    assert brief.find(made, [], "bell").splitlines() == ["0.50-0.70 said in S01: “bell”", "1.50-1.60 heard in S02: tone, perhaps Church bell~0.20"]
-    assert "not said, shown or heard" in brief.find(made, [], "belt")
+    assert find.lines(made, [], "bell").splitlines() == ["0.50-0.70 said in S01: “bell”", "1.50-1.60 heard in S02: tone, perhaps Church bell~0.20"]
+    assert "not said, shown or heard" in find.lines(made, [], "belt")
 
 
 def test_a_sound_is_found_by_any_of_its_likeliest_names_the_told_ones_first():
     names = [["Ding", 0.52], ["Bell", 0.031], ["Chime", 0.02]]
     made = timeline([*SHOTS, event("effect", 1500, 1600, "sound", shape="tone", labels=[["Ding", 0.52]], names=names)])
-    assert brief.find(made, [], "bell") == "1.50-1.60 heard in S02: tone, perhaps Bell~0.03"
-    assert brief.find(made, [], "ding") == "1.50-1.60 heard in S02: tone, perhaps Ding~0.52"  # once, though it is in both lists
+    assert find.lines(made, [], "bell") == "1.50-1.60 heard in S02: tone, perhaps Bell~0.03"
+    assert find.lines(made, [], "ding") == "1.50-1.60 heard in S02: tone, perhaps Ding~0.52"  # once, though it is in both lists
     assert "Bell" not in brief.render(made, [])
     many = [event("effect", 100 * k, 100 * k + 50, "sound", id=f"x{k}", shape="pop", names=[["Bell", 0.01 * k]]) for k in range(1, 10)]
-    assert [line[-4:] for line in brief.find(timeline([*SHOTS, *many]), [], "bell").splitlines()] == ["0.05", "0.06", "0.07", "0.08", "0.09"]
+    assert [line[-4:] for line in find.lines(timeline([*SHOTS, *many]), [], "bell").splitlines()] == ["0.05", "0.06", "0.07", "0.08", "0.09"]
 
 
 def test_what_is_only_roughly_known_says_how_roughly():
@@ -1063,12 +1063,12 @@ def test_a_misquoted_phrase_is_found_and_called_near():
     said = "we brought nine green umbrellas to the ferry before the mill".split()
     words = [event("word", 200 * i, 200 * i + 150, "voice", id=f"word{i}", text=w, speaker="V1") for i, w in enumerate(said)]
     made = timeline([*SHOTS, *words, event("text", 100, 900, "text", text="log in", role="ui"), event("text", 1200, 1900, "text", id="t2", text="院子里的猫睡着了", role="caption")])
-    exact = brief.find(made, [], "green umbrellas")
+    exact = find.lines(made, [], "green umbrellas")
     assert exact.startswith("0.60-0.95 said") and "Near" not in exact and "\n" not in exact
-    near = brief.find(made, [], "nine grey umbrella")
+    near = find.lines(made, [], "nine grey umbrella")
     assert near.splitlines()[0].endswith("Near it:") and near.splitlines()[1].startswith("0.40-0.95 said") and len(near.splitlines()) == 2
-    assert brief.find(made, [], "login").startswith("0.10-0.90 shown") and brief.find(made, [], "的猫睡着").startswith("1.20-1.90 shown")
-    assert brief.find(made, [], "purple elephant") == "" == brief.find(made, [], "nine grey umbrella", near=False)
+    assert find.lines(made, [], "login").startswith("0.10-0.90 shown") and find.lines(made, [], "的猫睡着").startswith("1.20-1.90 shown")
+    assert find.lines(made, [], "purple elephant") == "" == find.lines(made, [], "nine grey umbrella", near=False)
 
 
 def test_a_bar_is_named_only_when_its_first_beat_is_sure():

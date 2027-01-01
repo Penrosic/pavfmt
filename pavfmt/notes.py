@@ -3,10 +3,14 @@
 from __future__ import annotations
 
 import re
+import sys
+from collections import defaultdict
 from itertools import groupby
 from pathlib import Path
 
-from .brief import LIMIT, all_items, around, clock, find, hits, left, settle, shots_of
+from .brief import LIMIT, all_items, around, clock, left, settle, shots_of
+from .find import hits, lines
+from .library import shelf, unseen
 from .pack import Pack
 from .times import read, when
 
@@ -27,7 +31,7 @@ def asked(pack: Pack, what: list[str]) -> list[str]:
             found += [t for w in run for t in w.split(",") if t]
         else:
             whole = " ".join(run)
-            found += [whole] if len(run) == 1 or find(pack.timeline, pack.findings, whole, near=False) else run
+            found += [whole] if len(run) == 1 or lines(pack.timeline, pack.findings, whole, near=False) else run
     return found
 
 
@@ -36,7 +40,7 @@ def at(pack: Pack, given: str, heard: bool = False) -> str:
     length = pack.timeline["source"]["duration"]
     if not (time := read(given, length)):
         advice = f"And the video is only {clock(length)} s long." if read(given) else "Try one word of it: names are often misheard."
-        return find(pack.timeline, pack.findings, given) or f"“{given}” is not said, shown or heard as measured. {advice}"
+        return lines(pack.timeline, pack.findings, given) or f"“{given}” is not said, shown or heard as measured. {advice}"
     text = around(pack.timeline, *inside(pack, *time), heard)
     if len(text) > LIMIT:
         text = text[:LIMIT].rsplit("\n", 1)[0] + "\nMore than fits. Ask for a shorter stretch."
@@ -69,45 +73,112 @@ def open_items(pack: Pack, part: str) -> str:
     return settle(rows) or "Nothing is open."
 
 
-def note(pack: Pack, file: Path) -> str:
-    """Lines of `target | picture | what was seen`. A bad line stops nothing: the good ones are kept."""
-    data = file.read_bytes()
-    try:  # PowerShell likes to write UTF-16
-        text = data.decode("utf-16" if data[:2] in (b"\xff\xfe", b"\xfe\xff") else "utf-8-sig")
-    except UnicodeDecodeError:
-        raise SystemExit(f"{file} is not UTF-8 text.") from None
-    lines = [line.strip() for line in text.splitlines() if line.strip()]
+def given(what: list[str]) -> list[str]:
+    """Lines as they stand in the command, in a file, or on standard input, written as `-`."""
+    found = []
+    for text in what:
+        if text == "-":
+            text = sys.stdin.read()
+        elif Path(text[:200]).is_file():
+            data = Path(text).read_bytes()
+            try:  # PowerShell likes to write UTF-16
+                text = data.decode("utf-16" if data[:2] in (b"\xff\xfe", b"\xfe\xff") else "utf-8-sig")
+            except UnicodeDecodeError:
+                raise SystemExit(f"{what[0]} is not UTF-8 text.") from None
+        elif re.fullmatch(r"\S+\.(txt|md|jsonl?|csv|notes?)", text):
+            raise SystemExit(f"There is no file {text}. Write the lines to a file first, or into the command.")
+        found += [line.strip() for line in text.splitlines() if line.strip()]
+    return found
+
+
+def note(pack: Pack, what: list[str]) -> str:
+    """Save what was seen, one line each. A bad line stops nothing: the good ones are kept."""
     rows, wrong = [], []
     known = {s["id"]: s for s in shots_of(pack.timeline)} | {i["id"]: i for i in all_items(pack.timeline)}
-    for line in lines:
+    known |= {f"P{n + 1}": {"start": a, "end": b} for n, (a, b) in enumerate(pack.timeline.get("parts") or [])}
+    for line in given(what):
         try:
             rows.append(finding(pack, line, known))
         except ValueError as problem:
             wrong.append(f"not saved: {line[:80]}\n  {problem}")
     if rows:
         pack.add(rows)
+    names = ", ".join("the video" if r["target"] == "video" else r["target"] for r in rows)
+    out = [f"{len(rows)} saved{': ' if names else ''}{names}. It stands in the brief now, and `pavfmt find` finds it." if rows else "0 saved", *wrong]
     still = [i["id"] for i in left(pack.timeline, pack.findings)]
-    return "\n".join([f"{len(rows)} saved in {pack.folder / 'brief.md'}", *wrong] + ([f"open: {', '.join(still)}"] if still else []))
+    return "\n".join(out + ([f"open: {', '.join(still) if len(still) < 9 else f'{len(still)} questions, listed by `pavfmt note PACK`'}"] if still else []))
+
+
+def shared(place: Path, what: list[str]) -> str:
+    """Notes on several videos of a folder: each line begins with the name of its video. Without lines, which videos wait for some."""
+    packs, _ = shelf(place)
+    if not what:
+        return "\n".join(unseen(packs, place)) or "All videos here have notes."
+    names = {pack.timeline["source"]["file"].lower(): pack for pack in packs} | {pack.folder.relative_to(place).as_posix().lower().removesuffix(".pavfmt"): pack for pack in packs}
+    mine: dict[str, list[str]] = defaultdict(list)
+    lost = []
+    for line in given(what):
+        line = re.sub(r"^[-*•\s]+|\*\*", "", line)
+        name = max((n for n in names if line.lower().startswith(n)), key=len, default="")
+        if name:
+            mine[name].append(re.sub(r"^(\.pavfmt)?[\s:|]*", "", line[len(name) :]))
+        else:
+            lost.append(f"not saved: {line[:80]}\n  it does not begin with the name of a video, such as {next(iter(names))}")
+    return "\n".join([f"{name}: {note(names[name], lines)}" for name, lines in mine.items()] + lost)
+
+
+SHOT = r"(?:S|shots?\s*)(\d+)"
+TIME = r"\d+(?::\d+)*(?:\.\d+)?s?"
+LINE = re.compile(
+    rf"(?P<shots>{SHOT}(?:\s*[-–]\s*(?:S|shot\s*)?(\d+))?)(?![\w'’]) | (?P<item>(?:P\d+)?W\d+|P\d+)\b | (?P<video>(?:the\ |whole\ )*video|about|summary|overview)(?=\s*[:|]) | (?P<time>{TIME}(?:\s?[-–—]\s?{TIME})?)(?=\s|[:|])",
+    re.I | re.X,
+)
+
+
+def parsed(line: str) -> tuple[str, str, str]:
+    """What a line is about, the picture it names, if any, and what was seen."""
+    line = re.sub(r"^[-*•\s]+|\*\*", "", line)
+    found = LINE.match(line)
+    if not found or (found["time"] or "").isdigit() and not re.match(r"\s*[:|]", line[found.end() :]):  # "3 people argue" is no time
+        return "video", "", line
+    text = re.sub(r"^[\s:|·.–—-]+", "", line[found.end() :])
+    if "|" in text and re.fullmatch(r"\S+\.\w+", (source := text.split("|", 1)[0].strip())):
+        text = text.split("|", 1)[1].strip()
+    else:
+        source = ""
+    if found["shots"]:
+        first, last = found[2], found[3]
+        target = f"S{int(first):02d}" + (f"-S{int(last):02d}" if last and int(last) != int(first) else "")
+    else:
+        target = "video" if found["video"] else (found["item"] or found["time"]).upper()
+    return target, source, text
 
 
 def finding(pack: Pack, line: str, known: dict[str, dict]) -> dict:
-    parts = [p.strip() for p in line.split("|", 2)]
-    if len(parts) != 3 or not parts[2]:
-        raise ValueError("write it as: S04 | sheets/01.webp | what you saw")
-    target, source, text = parts
+    target, source, text = parsed(line)
+    length = pack.timeline["source"]["duration"]
+    if not text:
+        raise ValueError("it says nothing. Write it as: S04 what you saw")
     if len(text) > 400:
-        raise ValueError(f"{len(text)} characters. Keep it under 400, or split it by time")
-    if target in known:
-        start, end = known[target]["start"], known[target]["end"]
-    else:
+        raise ValueError(f"{len(text)} characters. Keep it under 400, or split it by shot or time")
+    if target == "video":
+        start, end = 0, length
+    elif target[0].isdigit():
         try:
             start, end = when(target)
-        except SystemExit:
-            raise ValueError(f"{target} is no shot, item or time") from None
+        except SystemExit as problem:
+            raise ValueError(str(problem)) from None
+        if start >= length:
+            raise ValueError(f"the video ends at {clock(length)}")
         target = clock(start) if start == end else f"{clock(start)}-{clock(end)}"
-    whole = end - start >= pack.timeline["source"]["duration"] - 1
-    if not whole and not covers(pack, source, start, end):
-        raise ValueError(f"{source} does not show {clock(start)}-{clock(end)}. Name the picture you saw it in")
+    else:
+        ends = target.split("-")
+        if lost := [name for name in ends if name not in known]:
+            shots = shots_of(pack.timeline)
+            raise ValueError(f"{lost[0]} is no {'shot' if lost[0][0] == 'S' else 'item'} of this video" + (f": it has {shots[0]['id']} to {shots[-1]['id']}" if lost[0][0] == "S" else ""))
+        start, end = known[ends[0]]["start"], known[ends[-1]]["end"]
+    if source and end - start < length - 1 and not covers(pack, source, start, end):
+        raise ValueError(f"{source} does not show {clock(start)}-{clock(end)}. Name the picture you saw it in, or none")
     return {"target": target, "start": start, "end": end, "from": source, "text": " ".join(text.split())}
 
 

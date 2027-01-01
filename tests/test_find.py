@@ -1,0 +1,195 @@
+import io
+
+import pytest
+from test_pack import SHOTS, event, timeline
+
+from pavfmt import find, notes
+from pavfmt.cli import main
+from pavfmt.pack import Pack
+
+
+def talk(line: str, start: float = 0, speaker: str = "V1", step: float = 300) -> list[dict]:
+    words = [event("word", start + step * k, start + step * k + 250, "voice", id=f"w{start}{k}", text=w, speaker=speaker) for k, w in enumerate(line.split())]
+    return [*words, event("speech", start, words[-1]["end"], "voice", id=f"s{start}", text=line, speaker=speaker, language="en")]
+
+
+def packed(folder, name, events, length=60_000, findings=()):
+    made = timeline([event("shot", 0, length / 2, id="S01", n=1), event("shot", length / 2, length, id="S02", n=2), *events], length)
+    made["source"] |= {"file": name, "path": f"../{name}"}
+    pack = Pack(folder / f"{name}.pavfmt", made)
+    pack.save()
+    if findings:
+        pack.add([{"target": t, "start": a, "end": b, "from": "", "text": text} for t, a, b, text in findings])
+    return pack
+
+
+@pytest.fixture
+def shelf(tmp_path):
+    """Three videos in two folders."""
+    bakery = [*talk("The baker repaired 17 blue kettles above the bakery.", 12_000), *talk("Nobody paid for the kettle though.", 40_000, "V2")]
+    bakery += [event("name", 12_000, track="picture", name="ILSE BRANDT", sure=True, person=1, speaker="V1", signs=[{"sign": "plate", "at": 12_000}])]
+    bell = event("effect", 5000, 5600, "sound", shape="tone", level=9.0, labels=[["Church bell", 0.61]], names=[["Church bell", 0.61], ["Ding", 0.05]])
+    song = [event("music", a, a + 9000, "music", id=f"m{a}", tempo=96.1, same=1) for a in (0, 30_000)]
+    packed(tmp_path, "bakery.mp4", bakery)
+    packed(tmp_path / "old", "harbour.mp4", [bell, *song, event("text", 20_000, 23_000, "text", text="FERRY LEAVES AT NOON", role="title", colour="#f0d020")], findings=[("S01", 0, 30_000, "A man in a yellow raincoat waves from a red boat")])
+    packed(tmp_path / "old", "fever.mp4", talk("लगते हैं इसमें तेज बुखार और सिर दर्द", 1000) + talk("十四岁进考棚考了七回", 20_000))
+    return tmp_path
+
+
+def first(*asked) -> str:
+    return next(line for line in find.find([str(a) for a in asked]).splitlines() if line.startswith(("1. ", "- ")))
+
+
+@pytest.mark.parametrize("words, where", [
+    ("blue kettles", "bakery.mp4 13.20-13.75 said by V1 (Ilse Brandt) in S01"),  # as it was said
+    ("bleu ketles", "bakery.mp4 13.20-13.75 said"),  # misspelt
+    ("kettles repaired by the baker", "bakery.mp4 12.00-13.75 said"),  # other order, one word nobody said
+    ("repairing", "bakery.mp4 12.60-12.85 said"),  # another form
+    ("the bake rye", "bakery.mp4 14.1"),  # heard as other words
+    ("bluekettle", "bakery.mp4 13.20-13.75"), ("blue ketlte", "bakery.mp4 13.20-13.75"),
+    ("bukhar", "fever.mp4 2.20-2.45 said"), ("बुखार", "fever.mp4 2.20"), ("考棚", "fever.mp4 20."),
+    ("ferry at noon", "harbour.mp4 20.00-23.00 shown"), ("yellow title", "harbour.mp4 20.00"),
+    ("bell", "harbour.mp4 5.00-5.60 heard in S01: tone, perhaps Church bell~0.61"),
+    ("man red boat", "harbour.mp4 0.00"), ("yellow raincoat", "harbour.mp4 0.00-30.00 a reader saw in S01"), ("Ilse", "bakery.mp4 12.00"),
+    ("the song again", "harbour.mp4 30.00"), ("97 bpm", "harbour.mp4 0.00"), ("90-100 bpm", "harbour.mp4 0.00"),
+])  # fmt: skip
+def test_the_moment_meant_comes_first(shelf, words, where):
+    assert where in first(shelf, words)
+
+
+def test_every_hit_has_a_command_that_works_as_it_stands(shelf, capsys):
+    text = find.find([str(shelf), "kettles"])
+    assert "2 times in 1 of 3 videos" in text
+    command = next(line.split("pavfmt ", 1)[1] for line in text.splitlines() if "pavfmt look " in line)
+    assert command.startswith("look ") and "bakery.mp4.pavfmt" in command and command.endswith("13.62")
+    monkey = command.replace('"', "").split(" ")
+    main(["at", *monkey[1:]])
+    assert "kettles" in capsys.readouterr().out
+
+
+def test_words_are_found_in_another_order_than_they_were_said_in(tmp_path):
+    packed(tmp_path, "news.mp4", talk("The leader of the party might struggle to form a government this spring", 3000))
+    packed(tmp_path, "form.mp4", talk("Please fill in the form before you leave", 3000))
+    told = find.find([str(tmp_path), "government struggle form"])
+    assert told.splitlines()[0] == "“government struggle form”: 1 time in 1 of 2 videos" and "1. news.mp4 4.80-6.25 said" in told
+
+
+def test_what_only_looks_alike_is_not_passed_off_as_found(shelf):
+    assert "Nearest" not in find.find([str(shelf), "cell"])  # no bell
+    pots = packed(shelf, "pots.mp4", talk("Six tiny kettles"))
+    assert "without “wooden”" in first(pots.folder, "wooden kettles")
+    assert "90-94 bpm” was not found" in find.find([str(shelf), "90-94 bpm"])
+
+
+def test_filters_say_who_when_and_what_kind(shelf):
+    pack = shelf / "bakery.mp4.pavfmt"
+    assert "41.20" in first(pack, "kettle", "--by", "V2") and "13." in first(pack, "kettle", "--by", "ilse")
+    assert "41.20" in first(pack, "kettle", "--from", "0:30") and "13." in first(pack, "kettle", "--to", "30")
+    assert "5.00" in first(shelf, "--kind", "sound") and "title" in first(shelf, "--kind", "title")
+    assert "“Nobody paid for the kettle though.”" in first(pack, "--by", "V2")  # without words: all of it
+    with pytest.raises(SystemExit, match="Nobody here is called Otto. Who talks: V1 \\(Ilse Brandt\\), V2"):
+        find.find([str(pack), "kettle", "--by", "Otto"])
+    with pytest.raises(SystemExit, match="said, shown"):
+        find.find([str(pack), "kettle", "--kind", "smell"])
+
+
+def test_nothing_found_says_so_with_the_nearest_and_what_cannot_be_found_yet(shelf):
+    text = find.find([str(shelf), "purple elephant"])
+    assert "not found in 3 videos" in text and "1. " not in text and "2 of 3 videos have no notes" in text and 'note' in text.splitlines()[-1]
+    near = find.find([str(shelf), "red kettles"])
+    assert "not found" in near.splitlines()[0] and "without “red”" in near
+
+
+def test_several_wordings_at_once_and_words_without_quotes(shelf):
+    assert "13.20" in first(shelf, "blue", "kettles")
+    both = find.find([str(shelf), "raincoat", "kettles"])
+    assert "harbour" in both and "bakery" in both
+
+
+def test_what_is_said_and_shown_at_once_is_one_hit(tmp_path):
+    caption = event("text", 1000, 2500, "text", text="Turn the dial", role="caption")
+    pack = packed(tmp_path, "a.mp4", [*talk("Turn the dial one step", 1000), caption])
+    text = find.find([str(pack.folder), "dial"])
+    assert text.count("dial one step") == 1 and "2. " not in text and "also shown" in text
+
+
+def test_the_place_may_be_left_out_or_stand_last_and_a_wrong_one_is_named(shelf, monkeypatch):
+    assert "13.20" in first("blue kettles", shelf)
+    monkeypatch.chdir(shelf)
+    assert "13.20" in first("blue kettles")
+    with pytest.raises(SystemExit, match="No pack at nowhere.mp4"):
+        find.find(["nowhere.mp4", "kettles"])
+    (shelf / "new").mkdir()
+    (shelf / "new" / "a.MP4").write_bytes(b"")
+    with pytest.raises(SystemExit, match="no pack in new. It has 1 video: `pavfmt new`"):
+        find.find(["new", "kettles"])
+
+
+def test_a_pack_that_is_not_whole_is_named_and_the_others_are_searched(shelf, capsys):
+    (shelf / "bad.mp4.pavfmt").mkdir()
+    (shelf / "bad.mp4.pavfmt" / "timeline.json").write_text("{")
+    assert "13.20" in first(shelf, "blue kettles") and "bad.mp4" in capsys.readouterr().err
+
+
+def noted(pack: Pack, *lines: str) -> tuple[str, str]:
+    """What `note` answers, and the brief after it."""
+    return notes.note(pack, list(lines)), (pack.folder / "brief.md").read_text("utf-8")
+
+
+def test_what_was_seen_is_written_down_in_one_command(shelf, capsys, monkeypatch):
+    folder = shelf / "bakery.mp4.pavfmt"
+    assert "Nobody has written down yet what is seen" in (folder / "brief.md").read_text("utf-8")
+    main(["note", str(folder), "A baker shows her shop, filmed by hand", "S1 A woman in a green apron lifts a kettle", "shot 2: An empty street in the rain"])
+    assert capsys.readouterr().out.startswith("3 saved: the video, S01, S02.")
+    brief = (folder / "brief.md").read_text("utf-8")
+    assert brief.splitlines()[2] == "What it is, as a reader saw it: A baker shows her shop, filmed by hand"
+    assert "  saw: A woman in a green apron lifts a kettle\n" in brief and "2 of 2 shots" in brief and "Nobody has" not in brief
+    assert brief.count("filmed by hand") == 1
+    assert "0.00-30.00 a reader saw in S01" in first(shelf, "green aprons") and "the whole video" in first(shelf, "her shop")
+    monkeypatch.setattr("sys.stdin", io.StringIO("S02 | It rains\n\n- S01: She lifts a red kettle\n"))
+    main(["note", str(folder), "-"])
+    assert "saw: She lifts a red kettle" in (folder / "brief.md").read_text("utf-8")
+
+
+def test_several_videos_are_described_in_one_command(shelf, capsys):
+    main(["note", str(shelf), "bakery.mp4 A baker at work", "- bakery.mp4: S01 She lifts a kettle", "old/fever.mp4 | S02 | A hospital bed", "harbor.mp4 A boat"])
+    told = capsys.readouterr().out
+    assert "bakery.mp4: 2 saved: the video, S01." in told and "fever.mp4: 1 saved: S02." in told and "not saved: harbor.mp4 A boat" in told
+    assert "S02: A hospital bed" in first(shelf, "hospital")
+    main(["note", str(shelf)])
+    assert "All videos here have notes." in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("line, target, text", [
+    ("S01-S02 The same shop", "S01-S02", "The same shop"), ("S1-2: The same shop", "S01-S02", "The same shop"), ("**S02** It rains", "S02", "It rains"),
+    ("3.5-4.25 She laughs", "3.50-4.25", "She laughs"), ("12 | She laughs", "12.00", "She laughs"), ("0:10–0:14: She laughs", "10.00-14.00", "She laughs"), ("0:12 She laughs", "12.00", "She laughs"), ("3 people argue in a shop", "video", "3 people argue in a shop"),
+    ("Summary: 3 people argue", "video", "3 people argue"), ("S02 | She reads “A | B”", "S02", "She reads “A | B”"), ("W1 | | A shop, then rain", "W1", "A shop, then rain"),
+])  # fmt: skip
+def test_a_line_may_be_written_in_any_usual_way(tmp_path, line, target, text):
+    pack = packed(tmp_path, "a.mp4", [])
+    answer, brief = noted(pack, line)
+    assert answer.startswith("1 saved") and [(f["target"], f["text"]) for f in pack.findings] == [(target, text)] and text in brief
+
+
+def test_a_line_that_cannot_be_right_is_named_and_the_others_are_saved(tmp_path):
+    pack = packed(tmp_path, "a.mp4", [])
+    answer, _ = noted(pack, "S07 A red boat", "S01 A shop", "99-120 Nothing", "7-6 Nothing", "S02")
+    assert answer.startswith("1 saved: S01.") and "S07 is no shot of this video: it has S01 to S02" in answer and "the video ends at 60.00" in answer and "7-6 ends before it starts" in answer and "says nothing" in answer
+
+
+def test_a_stretch_of_shots_is_told_at_its_first_and_counts_for_all(tmp_path):
+    shots = [event("shot", 1000 * k, 1000 * k + 1000, id=f"S{k + 1:02d}", n=k + 1) for k in range(4)]
+    pack = Pack(tmp_path / "a.mp4.pavfmt", timeline(shots, 4000))
+    pack.save()
+    _, text = noted(pack, "S02-S03 Two hands knead dough")
+    assert "  saw S02-S03: Two hands knead dough" in text.split("S02 1.00")[1].split("S03 2.00")[0] and "2 of 4 shots" in text
+
+
+def test_a_part_of_a_long_video_has_its_own_line(tmp_path):
+    shots = [event("shot", 1000 * k, 1000 * k + 1000, id=f"S{k + 1:02d}", n=k + 1) for k in range(4)]
+    pack = Pack(tmp_path / "a.mp4.pavfmt", timeline(shots, 4000, parts=[[0, 2000], [2000, 4000]]))
+    pack.save()
+    _, text = noted(pack, "A lesson on bread", "P2 The dough rests", "S03 A bowl under a towel")
+    part = (pack.folder / "parts/02.md").read_text("utf-8")
+    assert "  saw: The dough rests" in text and "What it is, as a reader saw it: A lesson on bread" in text
+    assert "What this part is, as a reader saw it: The dough rests" in part and "saw: A bowl under a towel" in part

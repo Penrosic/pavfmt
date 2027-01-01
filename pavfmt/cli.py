@@ -39,8 +39,15 @@ pavfmt look PACK 6.75                     a full-size frame, three and more on a
             [--save FOLDER]               each frame as a PNG of its own, full size, for a guide or slides
 pavfmt listen PACK 6-9                    the sound as a picture, as text and as a .wav
             at, look and listen take several at once: at PACK 3.2 6.4-7.1 "some words"
-pavfmt note PACK FILE                     add what you saw to the brief: lines of  target | picture | text
-            without FILE                  what is still to be looked at; P3 for part 3 of a long video
+pavfmt find PACK_OR_FOLDER "some words"   the same in one video or in all of a folder, best first, also misheard or misspelt
+            [--kind said|shown|sound|music|person|note|picture] [--by NAME] [--from 1:15] [--to 2:30] [--max N]
+            without words: a line on each video
+pavfmt FOLDER                             the packs of all videos in it, one after another; may be stopped and started again
+pavfmt note PACK "what the video is" "S01 what is seen" "S02-S04 ..." "6.1-7.4 ..."
+                                          write down what you saw: in the brief for every later reader, and found by `find`
+            a FILE or - instead           the same, one line each
+            FOLDER "a.mp4 S01 ..." ...    several videos at once
+            nothing instead               what is still to be looked at; P3 for part 3 of a long video
 pavfmt compare ORIGINAL COPY              what to change in a copy, causes first, or how two edits differ
 pavfmt check VIDEO                        faults of a finished video: stray and doubled frames, holes in the sound
 pavfmt export PACK                        subtitles, and the cuts as files for Premiere Pro, DaVinci Resolve and Final Cut Pro
@@ -329,14 +336,14 @@ def closer(args: list[str]) -> str:
     # a box may be written with spaces, or stand before the time
     numbers = [n for n in ",".join(a.box).split(",") if n]
     what = [w for w in numbers[4:] + a.what if w.strip(" ,")]
+    if a.command == "note" and Path(a.pack).is_dir() and not (Path(a.pack) / "timeline.json").is_file():
+        return notes.shared(Path(a.pack), what)
     if a.command == "note" and (not what or re.fullmatch(r"P\d+", what[0])):
         return notes.open_items(Pack.open(a.pack), f"{what[0]}W" if what else "")
     if not what:
         raise SystemExit(f"Say what: pavfmt {a.command} PACK 6.4-7.1")
     if a.command == "note":
-        if not Path(what[0]).is_file():
-            raise SystemExit(f"There is no file {what[0]}. Write the lines to a file first.")
-        return notes.note(Pack.open(a.pack), Path(what[0]))
+        return notes.note(Pack.open(a.pack), what)
     pack = Pack.open(a.pack)
     if a.command == "at":
         return "\n\n".join(notes.at(pack, w) for w in notes.asked(pack, what))
@@ -418,7 +425,9 @@ def main(args: list[str] | None = None) -> None:
         return print(serve(args[1:]))
     if args[0] == "--version":
         return print(tool())
-    does = dict.fromkeys(("at", "listen", "look", "note"), closer) | dict.fromkeys(("export", "style"), whole) | dict.fromkeys(("compare", "check", "report"), finished)
+    from .find import find
+
+    does = {"find": lambda args: find(args[1:])} | dict.fromkeys(("at", "listen", "look", "note"), closer) | dict.fromkeys(("export", "style"), whole) | dict.fromkeys(("compare", "check", "report"), finished)
     if args[0] not in does and args[1:] and (job := GUIDE / f"{args[0]}.md").is_file():  # a job that begins with the brief
         print(job.read_text("utf-8"))
         args = args[1:]
@@ -435,4 +444,8 @@ def analyse(args: list[str]) -> str:
     p.add_argument("--again", action="store_true")
     p.add_argument("--sound", type=int, metavar="N")
     a = p.parse_args(args)
+    if a.video.is_dir() and not (a.video / "timeline.json").is_file():
+        from . import library
+
+        return library.make(a.video, a.out, a.again)
     return make(a.video, a.out, a.again, a.sound)

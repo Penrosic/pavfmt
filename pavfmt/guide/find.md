@@ -1,13 +1,30 @@
-# Finding a moment, and questions about a long video
+# Finding a moment, in one video or in hundreds
 
-`pavfmt at VIDEO "words"` finds where words are said, shown or written down, and sounds by name such as "bell". Take one or two telling words, not the whole question, and ask several at once: `pavfmt at VIDEO "toll" "bridge" 837-842`. Nothing found: another word form, a shorter piece, how it may have been misheard.
+"Where do they talk about the price?" "Which of my clips has the red car?" "Find every whoosh."
 
-**Something that is only seen**, such as a cat, has no words to find. Read `pavfmt VIDEO`: what stands out is under "Unlike the rest", such as a shot of three frames. Look at those moments, then at the sheets of the parts where it could be. A sheet shows a few cells of each shot, so "I did not see one" is the honest answer, not "there is none".
+    pavfmt find VIDEO "blue kettles"                 in one video
+    pavfmt find FOLDER "price" "cost" "how much"     in all videos of a folder, several wordings at once
+    pavfmt find FOLDER                               no words: a line on what each video is
+    pavfmt FOLDER                                    first, if they are new: measures them all
 
-**Long videos.** Over 10 minutes, or over 3 when a lot happens, the brief is an overview: every title, name and sentence with its time, by part. For a question, find the moment there, then open its part and the picture that shows it in one step, such as `PACK/parts/03.md` and `PACK/parts/03-02.webp`. The sheets only show what the whole looks like.
+It searches what is said, shown as text and heard, people by name, music, cuts, camera moves and colours, and what readers wrote down. Best first, each with time, shot, the line around it and the command that shows it.
 
-To cover all of it, give each part to a helper: "Read PACK/parts/03.md, open the pictures it names, answer what `pavfmt note PACK P3` lists, save it with `pavfmt note`, tell me the rest in 10 lines." Then read the overview again: it holds what they found.
+**Words.** Two or three that carry the meaning, not a sentence. People say it otherwise than the user puts it, so give several wordings, each in quotes, in the language that is spoken. Spelling, word forms, order and misheard names are forgiven. Also: `"whoosh"`, `"bell"`, `"96 bpm"`, `"90-110 bpm"`, `"the song again"`, `"zoom in"`.
 
-**A question about a talk or lecture**: answer in a sentence, then the words that prove it, in quotes with the time. If it is not in the video, say so, and keep what you know from elsewhere apart.
+**Filters.** `--by Sara` or `--by V2` (who says it), `--from 1:15 --to 2:30`, `--kind said` (or shown, sound, music, person, picture, note, or a sort such as title, whoosh, cut), `--max 50`. Without words a filter lists all: `--by Sara` is everything she says.
+
+**How sure.** Numbered hits have all you asked for. Under "Less sure" and "Nearest" stands what is only like it, with the difference in brackets: (“cattles” for “kettles”), (without “blue”). Look before you use those. `~0.52`: how sure the name of a sound is. Tell the user video and time.
+
+**Nothing found** means not said, shown, heard or written down. It can still be in the picture: what things look like is known only from notes. `find` then names the pictures of all videos without notes. Open them, several in one step, answer, and save what you saw in one command, also of the videos that were not the one. The next question of this kind then takes one search:
+
+    pavfmt note FOLDER "reel.mp4 trailer for a fantasy film" "reel.mp4 S09-S11 a dragon over a ruined city" "shop.mp4 a baker shows her shop"
+
+A sheet shows a few cells of each shot, so "I did not see one" is the honest answer, not "there is none".
+
+**Many videos.** `pavfmt FOLDER` takes one to two times the length of all of them. Run it in the background. It says how far it is, and may be stopped and started again: finished ones stay. What is done can be searched meanwhile.
+
+**Long videos.** Over 10 minutes, or over 3 when a lot happens, the brief is an overview by parts. Find the moment, then open its part and the picture that shows it in one step, such as `PACK/parts/03.md` and `PACK/parts/03-02.webp`. To cover all of it, give each part to a helper: "Read PACK/parts/03.md, open the pictures it names, save what you see with `pavfmt note PACK "P3 what this part is" "S21 what is seen"`, tell me the rest in 10 lines." Then read the overview again: it holds what they found.
+
+**A question about a talk**: answer in a sentence, then the words that prove it, in quotes with the time. If it is not in the video, say so, and keep what you know from elsewhere apart.
 
 **Chapters**: start where a title card comes, else where the subject changes at a pause. One line each, `0:00 Title`, the first at 0:00, each at least 10 seconds. Round down, so that nobody misses the first word.

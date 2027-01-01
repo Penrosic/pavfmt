@@ -1,11 +1,14 @@
-# Leaving what you saw to others
+# note: write down what you saw
 
-Do this when someone uses the pack after you: a model that can only read text, a helper on another part, or a user who asks for a breakdown to keep. The brief then carries your words.
+pavfmt measures. What the picture shows, only a reader with eyes knows. Written down, it stands in the brief for everyone after you: you next week, a model that only reads text, a user who wants a breakdown to keep. And `pavfmt find` finds it.
 
-`pavfmt note PACK` lists what only eyes can answer. Open the picture it names and answer in your own words. Write one line per finding to a file, then run `pavfmt note PACK FILE`:
+    pavfmt note PACK "A barista shows how one click of the grinder changes the taste" "S01 woman in a green apron at a counter, close" "S02-S04 her hand turns the dial" "8.1-8.6 she glances off camera"
 
-    S04 | sheets/01.webp | A woman in a green apron turns the grinder dial one click, hands only, close
+One line each. It begins with what it is about: nothing for the whole video, `S04` or `S02-S05` for shots, `6.1-7.4` for a time, `P3` for a part of a long video. Write what somebody would search for: who or what, doing what, where, colours, what stands out. Leave out what the brief has: times, words, cuts. A new line on the same thing replaces the old one.
+
+Many lines: `pavfmt note PACK FILE`, or `-` to read them from standard input.
+Several videos: `pavfmt note FOLDER "reel.mp4 S09 a dragon over a city" "shop.mp4 a baker shows her shop"`. `pavfmt note FOLDER` lists which have no notes yet, and the pictures to open.
+
+**A full breakdown.** `pavfmt note PACK` lists what only eyes can answer, `pavfmt note PACK P3` for one part. Open the picture it names and answer by its name. You may name the picture that shows it, which is then checked:
+
     W4 | look/6.60-6.90_every.webp | The camera whips left and the cut hides in the smeared frame at 6.73
-    8.10-8.60 | look/8.10-8.60_every.webp | She glances off camera
-
-The first part is a shot, an item from that list, or a time. The second is the picture that shows it, in the pack.

@@ -285,6 +285,8 @@ def test_arguments_become_a_command(tmp_path):
         ("compare", {"copy": a, "original": a}, [], [a, a]),
         ("style", {"videos": [a, a], "check": a}, [f"--check={a}"], [a, a]),
         ("note", {"video": a, "lines": ["P3"]}, [], [a, "P3"]),
+        ("look", {"video": a, "what": "1", "save": "Desktop/guide"}, [f"--save={Path.home() / 'Desktop/guide'}"], [a, "1"]),
+        ("watch", {"video": a, "out": str(tmp_path)}, [f"--out={tmp_path}"], [a]),
     ):  # fmt: skip
         assert mcp.command(name, given) == (options, rest)
 
