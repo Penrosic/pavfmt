@@ -333,7 +333,7 @@ def test_a_moving_view_at_few_pictures_a_second_is_one_shot_and_a_row_of_photos_
 
 
 def test_three_cuts_in_a_row_of_which_the_last_picture_stands():
-    film = SimpleNamespace(n=8, scan=SimpleNamespace(diff=np.ones(8)), rests=np.arange(8) == 5, alien=np.full(8, 0.7), jump=np.full(8, 0.7), unlike=lambda a, b: np.zeros(1), same=lambda a, b: False)
+    film = SimpleNamespace(n=8, frame_ms=33.3, scan=SimpleNamespace(diff=np.ones(8)), rests=np.arange(8) == 5, alien=np.full(8, 0.7), jump=np.full(8, 0.7), unlike=lambda a, b: np.zeros(1), same=lambda a, b: False)
     assert shots.Film.settled(film, {t: (0.8, {}) for t in (3, 4, 5)}) == {5: (0.8, {})}
 
 

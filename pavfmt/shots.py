@@ -418,25 +418,34 @@ class Film:
         new = np.flatnonzero(~self.scan.repeat[max(0, t - 30) : t + 31]) + max(0, t - 30)
         at = int(np.searchsorted(new, t))
         beside = np.append(new[max(0, at - 4) : at], new[at + 1 : at + 5])
-        stood = at == 0 or self.scan.ms[t] - self.scan.ms[new[at - 1]] > 95  # one picture stood still until now: nothing is calmer
+        stood = at == 0 or new[at - 1] < t - 1 and self.scan.ms[t] - self.scan.ms[new[at - 1]] > 95  # one picture was repeated until now: nothing is calmer
         usual = 0 if stood else np.percentile(diff[beside], 35)
         if diff[t] < 2.5 * usual:
             return 0  # shots may last a few frames each, so not every frame beside it is calm
         if self.recoloured(t - 1, t) < 3 and np.abs(self.tint[t] - self.tint[t - 1]).mean() < 1.5 and diff[t] < 11:
             return 0  # the same mix of light and colour in another order: a pattern that is drawn anew
-        if self.returns(t):
+        if self.returns(t) or self.goes_on_beside(t):
             return 0
         return 0.9 if diff[t] > 4 * usual else 0.55
+
+    def goes_on_beside(self, t: int) -> bool:
+        """Most of the picture stays at frame t and moves on as before: something large on it was exchanged, a panel or a caption. A frame around pictures stands still."""
+        rows = tiles(self.scan.luma[[max(0, t - 3), t - 1, t, min(t + 2, self.n - 1)]])
+        alike = block_likeness(self.scan.luma[t - 1 : t], self.scan.luma[t : t + 1])[0]
+        rest = np.where(np.isnan(alike), np.abs(self.tone[t] - self.tone[t - 1]) < 6, alike > 0.5)
+        return bool(rest.mean() > 0.5) and min(np.abs(rows[a] - rows[b])[rest].mean() for a, b in ((0, 1), (2, 3))) > 1
 
     def returns(self, t: int) -> bool:
         """The picture before frame t is there again within 0.4 s, or that of frame t was there just before: a flash, a glitch, a light."""
         soon = np.arange(1, max(2, round(400 / self.frame_ms)) + 1)
         after, before = t + soon[t + soon < self.n], t - 1 - soon[t - 1 - soon >= 0]
         one, two = np.append(np.full(len(after), t - 1), before), np.append(after, np.full(len(before), t))
+        if not len(one):
+            return False
         far = lambda a, b: np.abs(self.scan.luma[a].astype(np.int16) - self.scan.luma[b]).mean((1, 2))
-        if far(one, two).min(initial=np.inf) < 0.47 * far([t - 1], [t])[0]:
+        if far(one, two).min() < 0.47 * far([t - 1], [t])[0]:
             return True
-        return self.unlike_in(one, two, np.broadcast_to(self.part[t], (len(one), self.part.shape[1]))).min(initial=1) < 0.12  # the same picture in another light
+        return self.unlike_in(one, two, np.broadcast_to(self.part[t], (len(one), self.part.shape[1]))).min() < 0.12  # the same picture in another light
 
     def cuts(self, taken: list[tuple]) -> dict[int, tuple[float, dict]]:
         free = np.ones(self.n, bool)
@@ -489,9 +498,9 @@ class Film:
         usual = np.median(diff[beside])
         if usual < 0.3 or diff[t] < max(8, 2.3 * usual) or self.part[t].mean() < 0.3:
             return 0  # drawings and pages are quite still before they change, film never is
-        gone, high = self.scan.lost(t)
-        if gone - np.percentile([self.scan.lost(int(k))[0] for k in beside], 75) < 0.15 or high < 0.45:
-            return 0  # a dropped frame or a sharper key frame changes as much, but everything is still there. A caption is less high
+        gone, high, full = self.scan.lost(t)
+        if gone - np.percentile([self.scan.lost(int(k))[0] for k in beside], 75) < 0.15 or high < 0.45 or full > 0.92:
+            return 0  # a dropped frame or a sharper key frame changes as much, but everything is still there. A caption is less high, and nothing of what it covers is left
         if self.returns(t):
             return 0
         return 0.7 if diff[t] > max(12, 4.5 * usual) else 0.55 if diff[t] > max(12, 3 * usual) else 0.5

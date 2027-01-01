@@ -72,16 +72,19 @@ class Scan:
         self.step[:, :2] *= w / shape[2]
         self.repeat = self._repeats()
 
-    def lost(self, i: int) -> tuple[float, float]:
-        """Share of the corners of frame i-1 that are nowhere in frame i, and over how much of the height most of them lie. Followed there and back, they do not end where they began."""
+    def lost(self, i: int) -> tuple[float, float, float]:
+        """Share of the corners of frame i-1 that are nowhere in frame i: followed there and back, they do not end where they began. Then the box most of them lie in: how much of the height it has, and the share of the corners in it that are lost."""
         one, two = self.window(self.ms[i - 1], self.ms[i] + 0.02)[2][-2:]
         points = _View(one, self.luma.shape[2:0:-1]).points
         if len(points) < 8:
-            return 0.0, 0.0
+            return 0.0, 0.0, 0.0
         there, ok, _ = cv2.calcOpticalFlowPyrLK(one, two, points, None, **LK, maxLevel=3)
         back, ok2, _ = cv2.calcOpticalFlowPyrLK(two, one, there, points.copy(), **LK, maxLevel=0, flags=cv2.OPTFLOW_USE_INITIAL_FLOW)
         gone = ((ok & ok2).ravel() == 0) | (np.linalg.norm(back - points, axis=1) >= 0.7)
-        return float(gone.mean()), float(np.ptp(np.percentile(points[gone, 1], (10, 90))) / len(one)) if gone.any() else 0.0
+        if not gone.any():
+            return 0.0, 0.0, 0.0
+        low, top = np.percentile(points[gone], (10, 90), axis=0)
+        return float(gone.mean()), float((top - low)[1] / len(one)), float(gone[((points >= low) & (points <= top)).all(1)].mean())
 
     def _stretches(self) -> list[tuple[int, int]]:
         """The video cut at key frames into stretches that can be decoded side by side, as [first, last) frame indexes."""
