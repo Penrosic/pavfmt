@@ -110,6 +110,7 @@ def settle(job: Job, talk: Talk, chance: np.ndarray, words: list[Word], unknown:
         w.start, w.end = start, start + w.end - w.start
     unknown, later = ({name: [span for part in parts for span in talk.spans(*part)] for name, parts in found.items()} for found in (unknown, later))
     words = backed(words, chance)
+    to_voice(words, chance)
     hold(words, chance, job.mono16)
     prosody.read_numbers(words)
     for name, spans in unknown.items():
@@ -333,17 +334,42 @@ def backed(words: list[Word], chance: np.ndarray) -> list[Word]:
     voice = [float(chance[int(max(w.start - 0.03, 0) * second) : int((w.end + 0.03) * second) + 1].max(initial=0)) for w in words]
     loop = stuck([plain(w.text) for w in words])
     kept = []
+    scripts = {(w.language, name) for w in words for name, script in languages.SCRIPTS.items() if script.search(w.text)}
+    if len(words) < 3 and any(name != language != "ja" for language, name in scripts):
+        return kept  # out of a thump a recogniser makes a word of any language
     for i, w in enumerate(words):
         silent = voice[i] < 0.3
         alone = silent and not any(0 <= k < len(words) and voice[k] < 0.3 for k in (i - 1, i + 1))
         if i in loop and np.median([voice[k] for k in loop]) < 0.5 or silent and not (alone and w.prob > 0.5):
             continue
-        if silent or w.prob < 0.35:
+        if silent or w.prob < 0.5:
             w.data["doubt"] = True
         if (said := plain(w.text)) in FILLERS and (w.language == "en" or said not in ENGLISH_FILLERS):
             w.data["filler"] = True
         kept.append(w)
     return kept
+
+
+def to_voice(words: list[Word], chance: np.ndarray) -> None:
+    """Lets a word that reaches over a silence begin and end where the voice does, and a number take the voice beside it that no word accounts for:
+    the recogniser draws a word across the silence next to it, and knows the time of a number only by its few signs."""
+    second = RATE / STEP
+    voice = np.array(runs(hearing.bridged(chance > 0.5, 3))).reshape(-1, 2) / second
+    for i, w in enumerate(words):
+        own = voice[(voice[:, 1] > w.start) & (voice[:, 0] < w.end)]
+        if not len(own):  # the detector sleeps in loud music
+            continue
+        a, b = own[np.argmax(np.minimum(own[:, 1], w.end) - np.maximum(own[:, 0], w.start))]
+        if a - w.start > 0.6:  # the detector wakes up to half a second late over music
+            w.start = float(a)
+        if w.end - b > 0.6:
+            w.end = float(b)
+        if any(c.isdigit() for c in w.text):
+            before, after = words[i - 1].end if i else 0, words[i + 1].start if i + 1 < len(words) else np.inf
+            if w.start - max(a, before) > 0.25:
+                w.start = float(max(a, before))
+            if min(b, after) - w.end > 0.25:
+                w.end = float(min(b, after))
 
 
 def hold(words: list[Word], chance: np.ndarray, sound: np.ndarray) -> None:

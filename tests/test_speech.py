@@ -37,6 +37,39 @@ def test_what_is_a_word_elsewhere_is_no_filler_there(language, marked):
     assert [w.text for w in speech.backed(said, np.ones(200)) if "filler" in w.data] == marked
 
 
+def test_a_lone_word_in_another_script_than_its_language_is_no_word():
+    chance = np.ones(200)
+    thump = words(("うん。", 0.2, 0.6, 0.64))
+    assert speech.backed(thump, chance) == []
+    assert [w.data for w in speech.backed(words(("Hi", 0.2, 0.6, 0.9)), chance)] == [{}]
+    name = words(("My", 0.2, 0.4, 0.9), ("name", 0.4, 0.6, 0.9), ("is", 0.6, 0.8, 0.9), ("小明。", 0.8, 1.2, 0.9))
+    assert len(speech.backed(name, chance)) == 4
+
+
+def voiced(length, *spans):
+    chance = np.zeros(int(length * RATE / speech.STEP) + 1)
+    for a, b in spans:
+        chance[int(a * RATE / speech.STEP) : int(b * RATE / speech.STEP) + 1] = 0.95
+    return chance
+
+
+def test_a_word_does_not_reach_over_a_silence():
+    chance = voiced(10, (0.1, 1), (3, 3.6), (6, 7))
+    said = words(("before", 0.2, 0.9, 1), ("slide", 1.9, 3.1, 1), ("in", 3.1, 3.5, 1), ("time", 6.1, 8.2, 1))
+    speech.to_voice(said, chance)
+    assert [(round(w.start, 1), round(w.end, 1)) for w in said] == [(0.2, 0.9), (3, 3.1), (3.1, 3.5), (6.1, 7)]
+
+
+def test_a_number_lasts_as_long_as_it_is_said_and_a_word_keeps_its_times():
+    chance = voiced(10, (1, 3.5), (5, 7))
+    said = words(("about", 1, 1.3, 1), ("$2,450", 2.3, 2.9, 1), ("or", 2.9, 3.4, 1), ("17%", 5, 5.6, 1), ("then", 8, 8.3, 1))
+    speech.to_voice(said, chance)
+    assert [(round(w.start, 1), round(w.end, 1)) for w in said] == [(1, 1.3), (1.3, 2.9), (2.9, 3.4), (5, 7), (8, 8.3)]
+    plain = words(("about", 1, 1.3, 1), ("them", 2.3, 2.9, 1))
+    speech.to_voice(plain, chance)
+    assert [(w.start, w.end) for w in plain] == [(1, 1.3), (2.3, 2.9)]
+
+
 def test_real_repeats_are_kept():
     assert speech.stuck("no no no we said no".split()) == set()
     assert speech.stuck("go to go to go to go to sleep".split()) == set(range(8))
