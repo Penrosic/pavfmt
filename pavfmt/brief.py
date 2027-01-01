@@ -205,7 +205,7 @@ def tell(e: dict, link: str = "", where=box, way=way) -> str:
         parts += [f"drifts between {d['tempo_range'][0]} and {d['tempo_range'][1]} BPM"] if d.get("tempo_range") else []
         parts += [f"cut or held at {', '.join(map(clock, d['jumps']))}, where the beat starts anew"] if d.get("jumps") else []
         parts += [f"{d['beats_per_bar']} beats a bar"] if d.get("beats_per_bar", 4) != 4 else []
-        parts += [d["key"] + (f" or {d['or_key']}" if d.get("or_key") and d.get("key_lead", 1) < 0.1 else "")] if d.get("key") else []
+        parts += [f"perhaps in {d['key']}" + (f" or {d['or_key']}" if d.get("or_key") and d.get("key_lead", 1) < 0.1 else "")] if d.get("key") else []
         parts += [d["character"] if isinstance(d["character"], str) else labels(d["character"])] if d.get("character") else []
     elif kind == "name":
         parts.append(person(d))

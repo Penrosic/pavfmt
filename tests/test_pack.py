@@ -823,6 +823,7 @@ WHOLE = [0, 0, 180, 320]
         ("change", {"box": WHOLE, "style": "fade", "light": 0.42}, "the whole picture gets darker, x0.42 as bright (fade)"),
         ("move", {"box_from": [0, 140, 40, 40], "box_to": [140, 140, 40, 40], "times": 5}, "something moves to and fro 5 times left → right"),
         ("move", {"box_from": [0, 140, 40, 40], "box_to": [140, 140, 40, 40], "cut_off": True}, "something moves left → right, cut off by the end of the shot"),
+        ("music", {"tempo": 90, "key": "A minor", "or_key": "C major", "key_lead": 0.05}, "music, 90 BPM, perhaps in A minor or C major"),
         ("music", {"tempo": 90, "tempo_range": [88, 93], "jumps": [1500]}, "music, 90 BPM, drifts between 88 and 93 BPM, cut or held at 1.50, where the beat starts anew"),
         ("text", {"text": "45 → 36", "role": "ui", "counts": {"from": "45", "to": "36", "per_second": -1.0}}, "“45 → 36”, counts down 1 a second, ui"),
         ("text", {"text": "HP 90 → 40 → 10", "counts": {"from": "90", "to": "10", "stays": [["90", 0, 1500], ["40", 1500, 3000], ["10", 3000, 4000]]}}, "“HP 90 → 40 → 10”, 90 from 0.00, 40 from 1.50, 10 from 3.00"),
