@@ -25,7 +25,9 @@ NEXT = {"shots": ("motion", "text", "people"), "speech": ("music",), "music": ("
 AHEAD = {"text": "shots", "music": "speech", "sound": "speech"}  # analysers with a part `ahead` that needs no other, begun beside these
 NEEDS = {"shots": ("scan", "pictures"), "speech": ("mono16", "sound")}  # what they all read first
 
-HELP = """pavfmt VIDEO [--out DIR] [--again]        make the pack and print its brief
+GUIDE = Path(__file__).parent / "guide"  # a page for each job, which an AI reads before it does it
+SAME = {"at": "find", "export": "captions"}  # commands that share the page of another
+HELP = f"""pavfmt VIDEO [--out DIR] [--again]        make the pack and print its brief
             [--sound N]                   from the N-th sound track, where the video has several
 pavfmt at PACK 6.75                       every event at a moment, or in a range such as 6-9
 pavfmt at PACK "some words"               every time they are said or shown
@@ -40,11 +42,14 @@ pavfmt note PACK FILE                     add what you saw to the brief: lines o
             without FILE                  what is still to be looked at; P3 for part 3 of a long video
 pavfmt compare ORIGINAL COPY              what to change in a copy, causes first, or how two edits differ
 pavfmt check VIDEO                        faults of a finished video: stray and doubled frames, holes in the sound
-pavfmt export PACK                        the edit as files for Premiere Pro, DaVinci Resolve and Final Cut Pro
+pavfmt export PACK                        subtitles, and the cuts as files for Premiere Pro, DaVinci Resolve and Final Cut Pro
 pavfmt style PACK PACK ...                what several videos have in common: habits, numbers, ranges
             [--check PACK]                where one more video leaves that style, and by how much
 
-PACK is the .pavfmt folder or the video it was made from. Times are seconds."""
+pavfmt help NAME                          how to do a whole job well, for an AI: NAME is one of
+            {", ".join(sorted(page.stem for page in GUIDE.glob("*.md")))}
+
+PACK is the .pavfmt folder or the video: a new video is measured first. Times are seconds."""
 
 
 QUIET = 30.0  # s without a word before the first sign of life
@@ -387,8 +392,10 @@ def main(args: list[str] | None = None) -> None:
     for stream in (sys.stdout, sys.stderr):
         stream.reconfigure(encoding="utf-8", errors="replace")
     args = sys.argv[1:] if args is None else args
-    if not args or args[0] in ("-h", "--help", "help"):
-        return print(HELP)
+    if not args or args[0] in ("-h", "--help", "help") or args[-1] in ("-h", "--help"):
+        name = next((a for a in args if a not in ("-h", "--help", "help")), "")
+        page = GUIDE / f"{SAME.get(name, name)}.md"
+        return print(page.read_text("utf-8") if page.is_file() else HELP)
     if args[0] == "--version":
         return print(tool())
     does = dict.fromkeys(("at", "listen", "look", "note"), closer) | dict.fromkeys(("export", "style"), whole) | dict.fromkeys(("compare", "check"), finished)

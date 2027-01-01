@@ -17,16 +17,23 @@ Then give your agent the skill:
 | Claude Code | `/plugin install pavfmt --marketplace Penrosic/pavfmt` |
 | Codex | `codex plugin marketplace add Penrosic/pavfmt`, then `codex plugin add pavfmt@penrosic` |
 | Gemini CLI | `gemini extensions install https://github.com/Penrosic/pavfmt` |
-| Others | Copy `skills/watch-video` to the folder your agent reads skills from |
+| Cursor, Copilot, OpenCode, Windsurf and others | Copy the folder `skills/watch-video` to `~/.agents/skills/`, or to `.agents/skills/` in your project |
 
-Now give it a video: "Break down reel.mp4", "What is said at 0:12?", "Rebuild this intro".
+Now talk to it as you would to an editor who has seen the video:
+
+- "What happens in party.mp4?", "What is said at 0:12?", "Translate what they say."
+- "Is final.mp4 ready to post?", "What changed between v1.mp4 and v2.mp4?"
+- "Subtitles for talk.mp4, please", "Give me the cuts for Premiere", "Where are the ums and the long pauses?"
+- "When do they talk about the budget?", "Make chapters for lecture.mp4."
+- "Why does this reel work?", "What do these five videos have in common?", "Rebuild this intro as a web page."
+- "Write an audio description", "Log this footage", "Is this clip fit for children?"
 
 The first run downloads its models and says so: about 100 MB, and 720 MB more the first time a video has voices in it. A language outside the main speech model, such as Hindi or Russian, adds up to 940 MB. After that it works offline. Your video is not uploaded by pavfmt; your agent sends what it reads to its own model.
 
 ## Use it yourself
 
 ```
-pavfmt reel.mp4                      make the pack and print the brief
+pavfmt reel.mp4                      make the pack and print the brief.
 pavfmt at reel.mp4 6.75              everything measured at that moment
 pavfmt at reel.mp4 "some words"      when they are said or shown
 pavfmt look reel.mp4 6.4-7.1 --every every frame of a stretch
@@ -35,8 +42,9 @@ pavfmt note reel.mp4                 what is left for a reader with eyes to say
 pavfmt note reel.mp4 notes.txt       add what a reader saw to the brief
 pavfmt compare reel.mp4 copy.mp4     what to change in a copy, or how two edits differ
 pavfmt check reel.mp4                faults such as stray or doubled frames and holes in the sound
-pavfmt export reel.mp4               the edit as files for Premiere Pro, DaVinci Resolve and Final Cut Pro
+pavfmt export reel.mp4               subtitles, and the cuts as files for Premiere Pro, DaVinci Resolve and Final Cut Pro
 pavfmt style a.mp4 b.mp4 c.mp4       what several videos have in common
+pavfmt help check                    how to do a whole job well; `pavfmt help` lists the jobs
 ```
 
 ## What comes out

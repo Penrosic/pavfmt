@@ -188,6 +188,21 @@ def test_a_curve_is_given_as_numbers_that_draw_it(ease, curve, power):
     assert "cubic-bezier(" in brief.around(timeline([*SHOTS, slide]), 1200, 1800)
 
 
+@pytest.mark.parametrize("fps", [23.976, 29.97, 30, 60])
+def test_the_printed_time_of_a_frame_leads_to_that_frame(fps):
+    times = np.arange(200) * 1000 / fps
+    film = type("Film", (), {"times": times, "frame_ms": 1000 / fps})
+    assert [sheets.frame_at(film, float(brief.clock(ms)) * 1000) for ms in times] == list(range(200))
+    assert sheets.frame_at(film, times[7] + 0.6 * film.frame_ms) == 7
+
+
+def test_a_spring_is_given_as_the_css_that_draws_it():
+    slide = event("move", 1200, 1800, box_from=[0, 0, 9, 9], box_to=[90, 0, 9, 9], ease="spring", overshoot=25)
+    (css,) = re.findall(r"linear\((.+?)\)", brief.around(timeline([*SHOTS, slide]), 1200, 1800))
+    steps = np.array([float(n) for n in css.split(",")])
+    assert steps[0] == 0 and steps[-1] == 1 and abs(steps.max() - 1.25) < 0.02 and steps[steps.argmax() :].min() < 1
+
+
 def test_a_moment_lists_what_is_there_and_how_far_the_neighbours_are():
     said = event("word", 1200, 1500, "voice", text="hello", speaker="A")
     text = brief.around(timeline([*SHOTS, said]), 1300, 1300)
@@ -459,6 +474,21 @@ def test_a_pack_of_an_older_version_is_measured_again_and_can_still_be_read(pack
     shutil.copytree(pack.folder, tmp_path / "a.pavfmt")
     (tmp_path / "a.pavfmt" / "timeline.json").write_text(json.dumps(old.timeline), "utf-8")
     assert "S02" in notes.at(Pack.open(str(tmp_path / "a.pavfmt")), "1.5") and "made by an older pavfmt" in capsys.readouterr().err
+
+
+def test_every_command_measures_a_new_video_first(tmp_path, video, pack, monkeypatch, capsys):
+    from pavfmt import cli
+
+    new = tmp_path / "new.mp4"
+    shutil.copy(video, new)
+    made = []
+    monkeypatch.setattr(cli, "make", lambda path, *rest: made.append(path) or shutil.copytree(pack.folder, folder_for(path)))
+    for _ in range(2):
+        main(["at", str(new), "1.5"])
+        assert "S02" in capsys.readouterr().out
+    assert made == [new]
+    with pytest.raises(SystemExit, match="No pack at .*gone.mp4"):
+        main(["at", str(tmp_path / "gone.mp4"), "1.5"])
 
 
 @pytest.mark.parametrize("left", ["", '{"version": 1, "source": {"file": "a', "{}", "[]", '{"version": 99, "source": {}, "events": []}', '{"version": 1, "source": {"file": "a"}, "events": [{"kind": "cut"}]}'])

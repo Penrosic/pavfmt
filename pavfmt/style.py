@@ -43,7 +43,7 @@ NUMBERS = {
     "even": Number("Cutting", "shots within a quarter of the middle one", "%", 0, 15, None),
     "last": Number("Cutting", "last third of the shots against the first", "x", 2, 0.4),
     "wait": Number("Cutting", "longest wait for anything new", " s", 1, 0.4, 0.5),
-    "hard": Number("Cutting", "straight cuts", "% of joins", 0, 10, None),
+    "hard": Number("Cutting", "straight cuts", "% of joins other than fades", 0, 10, None),
     "jump": Number("Cutting", "jump cuts", "% of cuts", 0, 15, None),
     "join": Number("Cutting", "other joins last", " s", 2, 0.4),
     "still": Number("Movement", "shots with a still camera", "%", 0, 15, None),

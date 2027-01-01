@@ -490,8 +490,8 @@ def split_pages(frames: list[int], per: int, media: Media, end: float) -> list[t
 
 
 def frame_at(media: Media, ms: float) -> int:
-    """Index of the frame that is on screen at `ms`."""
-    return max(0, int(np.searchsorted(media.times, ms + 0.5, side="right")) - 1)
+    """Index of the frame that is on screen at `ms`. A frame of 7.8333 s is printed as 7.83, and that means this one and not the one before."""
+    return max(0, int(np.searchsorted(media.times, ms + min(5.5, media.frame_ms / 2), side="right")) - 1)
 
 
 def full(image: np.ndarray) -> Image.Image:

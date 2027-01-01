@@ -135,14 +135,19 @@ class Pack:
 
     @classmethod
     def open(cls, given: str) -> Pack:
-        """Accepts the pack or the video it was made from."""
+        """Accepts the pack or the video it was made from. A video without a pack is measured first."""
         for folder in (Path(given), folder_for(Path(given))):
             if (folder / "timeline.json").is_file():
                 pack = cls(folder)
                 if pack.timeline["version"] < SCHEMA:
                     print(f"{folder.name} was made by an older pavfmt and may lack something. `pavfmt VIDEO` measures the video again.", file=sys.stderr)
                 return pack
-        raise SystemExit(f"No pack at {given}. Make one with: pavfmt VIDEO")
+        if Path(given).is_file():
+            from . import cli
+
+            cli.make(Path(given), None, False)
+            return cls(folder_for(Path(given)))
+        raise SystemExit(f"No pack at {given}, and no video to make one of.")
 
     def fits(self, video: Path, track: int | None = None) -> bool:
         source = self.timeline["source"]
