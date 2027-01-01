@@ -75,6 +75,20 @@ def test_a_drawn_film_is_told_as_a_whole_and_in_a_filmed_one_only_pages_are():
     assert told(scan([*crowd(2), *page(), *crowd(3)]), 40, 80, texts=[text]) == [None, "page", None]
 
 
+def test_a_dark_hall_with_people_in_it_is_not_drawn_and_a_dark_page_is():
+    large = 270, 480
+    hall, sheet = ([np.full(large, 8, np.uint8) for _ in range(40)] for _ in range(2))
+    for k, (f, g) in enumerate(zip(hall, sheet)):
+        f[60:220, 180 + k // 4 : 290 + k // 4] = cv2.resize(photo(3), (480, 270))[60:220, 180:290]  # somebody under a lamp
+        f[10:20, 10:20] = f[-20:-10, -20:-10] = 70  # lamps far away
+        g[60:220, 180 + k : 330 + k] = 90
+        g[100:120, 200 + k : 300 + k] = 230
+    for frames, made in ((hall, None), (sheet, "graphics")):
+        s = scan([cv2.resize(f, (96, 54), interpolation=cv2.INTER_AREA) for f in frames])
+        s.small = np.stack(frames)
+        assert told(s) == [made]
+
+
 def test_nobody_holds_a_camera_or_has_a_face_of_his_own_in_a_drawn_film():
     for frames, held in ((page(), False), (crowd(2), True)):
         s = scan(frames)

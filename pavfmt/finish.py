@@ -17,6 +17,7 @@ PLAIN = 3  # how far from grey a pixel of a black and white video may be, of 128
 SLOW = 500  # ms
 CLEAR = 12  # of 100, a change of light nobody misses
 LEAST = 1000  # ms a shot must last before a still picture can be told from people who hardly move
+DARK = 28  # greys below this say nothing: a hall without light is as even as an empty page
 
 
 def run(job: Job) -> None:
@@ -100,13 +101,26 @@ def flatness(scan: Scan, a: int, b: int, box: tuple[int, int, int, int]) -> tupl
     What light made has many greys and is never quite the same twice.
     """
     inside = slice(*box[:2]), slice(*box[2:])
-    counts = [np.sort(np.bincount(f[inside].ravel(), minlength=256)) for f in scan.luma[a:b][:: max(1, (b - a) // 7)]]
-    few = float(np.median([c[-4:].sum() / c.sum() for c in counts]))
+    counts = [np.bincount(f[inside].ravel(), minlength=256) for f in scan.luma[a:b][:: max(1, (b - a) // 7)]]
+    few = float(np.median([np.sort(c)[-4:].sum() / c.sum() for c in counts]))
     at = np.unique(np.linspace(a + 1, b - 1, 100).astype(int)) if b - a > 1 else np.zeros(0, int)
     changed = (scan.luma[at][:, *inside] != scan.luma[at - 1][:, *inside]).mean((1, 2))
     life = float(np.median(changed[changed > 0.0005])) if (changed > 0.0005).any() else 0.0
     smooth = plain(scan, a, b, box)
+    if (few - life > 0.25 or smooth > 0.5) and (lit_greys := lamplit(scan, a, b, box)) < 0.2:
+        return lit_greys - life, 0.0, False
     return few - life, smooth, few - life > 0.25 or smooth > 0.5 > life
+
+
+def lamplit(scan: Scan, a: int, b: int, box: tuple[int, int, int, int]) -> float:
+    """How few greys fill what is not black in a mostly black picture, as in a hall with one lamp. 1 when it is not dark, or nothing is lit."""
+    if scan.small is None:
+        return 1.0
+    top, bottom, left, right = (round(v * scan.small.shape[2] / scan.luma.shape[2]) for v in box)
+    frames = scan.small[a:b][:: max(1, (b - a) // 5), top:bottom, left:right]
+    counts = np.array([np.bincount(f.ravel(), minlength=256) for f in frames])[:, DARK:]
+    lit = counts.sum(1) / frames[0].size
+    return float(np.median(np.sort(counts, 1)[:, -4:].sum(1) / np.maximum(counts.sum(1), 1))) if 0.08 < np.median(lit) < 0.5 else 1.0
 
 
 def all_drawn(frames: np.ndarray, flat: np.ndarray, smooth: np.ndarray) -> bool:
