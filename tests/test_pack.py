@@ -358,8 +358,8 @@ def test_a_shared_look_is_told_once():
     names = [event("text", 100 * i, 100 * i + 100, "text", id=f"text{i}", text=f"name {i}", **usual) for i in range(4)]
     odd = event("text", 2000, 2900, "text", id="text9", text="other", role="label", box=[60, 250, 60, 60], height=60, colour="#d01010")
     text = brief.render(timeline([*SHOTS, *names, odd]), [])
-    assert "0.10 “name 1”, label ·" in text and "“other”, label, bottom, red, letters 60 px high" in text
-    assert "Labels: 5, usually letters 27 px high, white, the newest word is yellow, top" in text
+    assert "0.10 “name 1”, label ·" in text and "“other”, label, bottom, red" in text
+    assert "Labels: 5, usually white, the newest word is yellow, top" in text
 
 
 def test_diff_and_listen_write_their_files(pack):
@@ -912,6 +912,51 @@ def test_where_the_sound_is_loudest_is_told_only_when_one_moment_stands_out():
     assert "Measured loudness: -14.0 LUFS, loudest at 2.10-2.50, 2.5 dB over any other moment." in loud(2.5) and "loudest at" not in loud(0.4)
 
 
+def test_the_brief_says_which_of_its_lines_are_safe_and_which_can_be_misread():
+    text = brief.render(timeline([*SHOTS, event("effect", 1500, 1600, "sound", shape="pop")]), [])
+    assert "measured and holds" not in text
+    assert "Safe: hard cuts, to the frame" in text and "Can be misread" in text and "believe the picture" in text
+
+
+def test_what_is_unsure_is_counted_as_unsure_and_is_never_the_only_one():
+    shots = [event("shot", t, t + 1000, id=f"S{t // 1000 + 1:02d}", n=t // 1000 + 1) for t in range(0, 9000, 1000)]
+    joins = [event("cut", t, id=f"cut{t}") | {"conf": 0.5 if t in (3000, 4000) else 0.9} for t in range(1000, 9000, 1000)]
+    pops = [event("effect", t, t + 50, "sound", id=f"e{t}", shape="pop") for t in range(100, 7000, 1000)]
+    odd = [event("effect", 7300, 7500, "sound", id="w", shape="whoosh") | {"conf": 0.5}, event("flash", 5500, 5600, colour="white") | {"conf": 0.5}]
+    text = brief.render(timeline([*shots, *joins, *pops, *odd], 9000), [])
+    assert "9 shots (8 hard cuts, 2 of them unsure, 0 other joins) · 1 flash, unsure · " in text and "8 sound effects, 1 of them unsure" in text
+    assert "the only" not in text and "Pace, with the unsure cuts counted in: " in text
+
+
+def test_shots_cuts_and_joins_add_up_and_a_still_shot_is_not_told_to_move():
+    shots = [event("shot", t, t + 1000, id=f"S{t // 1000 + 1:02d}", n=t // 1000 + 1, movement=m) for t, m in ((0, "some"), (1000, "still"), (2000, "still"))]
+    fades = [event("transition", a, b, id=f"t{a}", type=kind) for a, b, kind in ((0, 300, "fade_in"), (1700, 2000, "fade_out"), (2000, 2300, "fade_in"), (2700, 3000, "fade_out"))]
+    zoom = event("camera", 1100, 1600, move="zoom_in", amount=1.2)
+    text = brief.render(timeline([*shots, event("cut", 1000), *fades, zoom]), [])
+    assert "3 shots (1 hard cut, 1 other join) · fades in at the start · fades out at the end · 0 flashes" in text
+    one, two, three = (text.split(f"S0{n} ")[1].split("\nS0")[0].split("\n\n")[0] for n in (1, 2, 3))
+    assert "nothing moves" not in two and "zoom in x1.20" in two and "nothing moves" in three
+
+
+def test_a_doubtful_move_has_no_exact_figures_and_a_sure_one_keeps_them():
+    data = {"box_from": [0, 140, 40, 40], "box_to": [140, 140, 40, 40], "scale": 2.83, "overshoot": 39, "rotate": 9, "ease": "overshoot", "peak": 1300}
+    told = lambda conf: brief.render(timeline([*SHOTS, event("move", 1200, 1800, **data) | {"conf": conf}]), [])
+    assert "1.20-1.80 something moves left → right\n" in told(0.7)
+    assert "scale x2.83" in told(0.9) and "overshoots by 39%" in told(0.9)
+    assert "x2.83" in brief.around(timeline([*SHOTS, event("move", 1200, 1800, **data) | {"conf": 0.7}]), 1200, 1800)
+
+
+def test_facts_a_viewer_notices_are_told():
+    cards = [event("appear", 1000 + 80 * k, 1080 + 80 * k, id=f"a{k}", box=[40 * k, 100, 38, 60], style="wipe", direction="right", series=[k + 1, 4], gap=80) for k in range(4)]
+    title = event("text", 1200, 2800, "text", text="Slowly", role="title", enter="fade", exit="fade", enter_ms=600, exit_ms=120)
+    drawn = [event("shot", 0, 1000, id="S01", n=1, pictures_per_second=12.5, made="graphics"), event("shot", 1000, 3000, id="S02", n=2, pictures_per_second=11.9)]
+    text = brief.render(timeline([*drawn, event("cut", 1000), *cards, title]), [])
+    assert "something appears (wipe right) at left, first of 4 alike, 80 ms apart" in text and "3 of 4" in text
+    assert "“Slowly”, title, enters by fade in 0.6 s, leaves by fade\n" in text
+    assert "- Each picture is held for some frames, about 12 new ones a second: every shot." in text
+    assert "- Probably drawn or rendered on a computer: S01, the other shots could not be judged." in text
+
+
 def test_a_misquoted_phrase_is_found_and_called_near():
     said = "we brought nine green umbrellas to the ferry before the mill".split()
     words = [event("word", 200 * i, 200 * i + 150, "voice", id=f"word{i}", text=w, speaker="V1") for i, w in enumerate(said)]
@@ -936,10 +981,10 @@ def test_a_bar_is_named_only_when_its_first_beat_is_sure():
 
 def test_the_only_one_of_a_part_is_not_called_the_only_one_of_the_video():
     shots = [event("shot", t, t + 100_000, id=f"S{t // 100_000 + 1:02d}", n=t // 100_000 + 1) for t in range(0, 800_000, 100_000)]
-    flashes = [event("flash", 50_000, 50_100, id="f1", colour="white") | {"conf": 0.5}, event("flash", 650_000, 650_100, id="f2", colour="white")]
+    flashes = [event("flash", 50_000, 50_100, id="f1", colour="white"), event("flash", 650_000, 650_100, id="f2", colour="white")]
     made = timeline([*shots, *flashes], 800_000, parts=[[0, 400_000], [400_000, 800_000]])
-    assert "50.00 flash?, the only one in this part" in brief.render(made, [], 0)
-    assert "50.00 and 650.00 flash?, the only two\n" in brief.render(made, [])
+    assert "50.00 flash, the only one in this part" in brief.render(made, [], 0)
+    assert "50.00 and 650.00 flash, the only two\n" in brief.render(made, [])
 
 
 def test_what_is_unlike_the_rest_is_pointed_out_and_nothing_else():
