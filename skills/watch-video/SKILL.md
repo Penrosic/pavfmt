@@ -33,6 +33,7 @@ Run the line as it stands. It first prints how to do that job well.
 | **Make**: subtitles, captions | `pavfmt help captions; pavfmt captions VIDEO` |
 | the cuts for an editing program | `pavfmt help captions; pavfmt export VIDEO` |
 | chapters | `pavfmt help chapters; pavfmt chapters VIDEO` |
+| the slides of a talk, a step by step guide, what goes wrong in a recording of a screen | `pavfmt help steps; pavfmt steps VIDEO --save FOLDER` |
 | pictures for a guide, a ticket, slides | `pavfmt help pictures; pavfmt look VIDEO 8.2 "words" --save FOLDER` |
 | audio description, captions that name the sounds | `pavfmt describe VIDEO` |
 | it vertical, square or wide, "will it work on TikTok?" | `pavfmt help reframe; pavfmt reframe VIDEO --to 9:16` |

@@ -56,6 +56,7 @@ pavfmt note PACK "what the video is" "S01 what is seen" "S02-S04 ..." "6.1-7.4 .
             nothing instead               what is still to be looked at; P3 for part 3 of a long video
 pavfmt words PACK FILE ...                the user's own words: a script, subtitles or a list of names give the spelling, and it
                                           says what was not said; or typed: "Kettleby" "lumen fox -> Lumenvox"
+pavfmt steps VIDEO [--save FOLDER]        every slide, or state of a screen, once: a full-size PNG of each, and steps.md with what was said and done
 pavfmt compare ORIGINAL COPY              what to change in a copy, causes first, or how two edits differ
             [--show N]                    fault N as a picture: the original above, the copy below
 pavfmt check VIDEO                        before you publish: private things and how to blur them, hangs, stray frames, holes in the sound
@@ -524,6 +525,19 @@ def spoken(args: list[str]) -> str:
         return tidy(pack, a.pause, *([part for g in given for part in re.split(",(?! )", g) if part] for given in (a.only, a.skip, a.also)), a.save)
 
 
+def once_each(args: list[str]) -> str:
+    """Slides and screens as pictures with their words."""
+    p = argparse.ArgumentParser(prog="pavfmt", usage=HELP, add_help=False)
+    p.add_argument("command")
+    p.add_argument("pack")
+    p.add_argument("--save", type=Path)
+    a = p.parse_intermixed_args(args)
+    from .steps import steps
+
+    pack = Pack.open(a.pack)
+    return steps(pack, a.save or pack.folder / "steps")
+
+
 def ready(given: str) -> Pack:
     """The pack of a video, measured first if there is none or the video has changed. A pack that is there stays as it is."""
     video, folder = Path(given), folder_for(Path(given))
@@ -608,7 +622,7 @@ def main(args: list[str] | None = None) -> None:
         return print(tool())
     from .find import find
 
-    does = {"find": lambda args: find(args[1:]), "words": given, "reframe": reshaped} | dict.fromkeys(("at", "listen", "look", "note"), closer) | dict.fromkeys(("export", "style"), whole) | dict.fromkeys(("compare", "check", "report"), finished)
+    does = {"find": lambda args: find(args[1:]), "words": given, "reframe": reshaped, "steps": once_each} | dict.fromkeys(("at", "listen", "look", "note"), closer) | dict.fromkeys(("export", "style"), whole) | dict.fromkeys(("compare", "check", "report"), finished)
     does |= dict.fromkeys(("tidy", "captions", "chapters", "talk"), spoken)
     does |= dict.fromkeys(("build", "render"), started)
     if args[0] not in does and args[1:] and (job := GUIDE / f"{args[0]}.md").is_file():  # a job that begins with the brief

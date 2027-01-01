@@ -214,6 +214,12 @@ TOOLS = {
         "The user's own words for what is said: names as they are spelled, a script, or subtitles of a meeting. Puts the transcript right at the measured times, and says what of a script was left out or said otherwise, and which voice is who.",
         {"video": VIDEO, "words": several('Names and terms such as "Kettleby", what was heard for them such as "lumen fox -> Lumenvox", or a text file (.txt, .srt, .vtt) as the user named it.', wording)},
     ),
+    "steps": Tool(
+        "Slides, or steps on a screen",
+        "Every slide of a talk, or state of the screen in a recording of one, once: a full-size PNG of each, and a text with the words on it, what was said meanwhile, what was typed and clicked, and what came of it. "
+        "For the slides of a talk, a guide with pictures, or a recording of a fault.",
+        {"video": VIDEO, "--save": text("Folder for the pictures and the text, such as Desktop/guide. Else they lie with the results.", folder)},
+    ),
     "compare": Tool(
         "Compare two videos",
         "What to change in a copy so that it matches the original, causes first, or how two versions of an edit differ. One call is enough: it needs no watch before or after.",
