@@ -53,6 +53,7 @@ class Media:
     """One picture track and one sound track on one clock. `track` is the number of the sound track where there are several.
 
     Sound that starts before the picture or outlasts it is kept: the first or last picture stands still for that long, as in a player.
+    A recording without a picture has one moment, its start, and no size.
     """
 
     threads = 8  # of a decoder. Each holds a few frames, and while other work goes on, as in a run, 4 are as fast
@@ -71,8 +72,12 @@ class Media:
             if box.format.name == "image2" or box.format.name.endswith("_pipe"):
                 raise ValueError("it is a single picture, not a video. Open it directly")
             pictures = [s for s in box.streams.video if not s.disposition & Disposition.attached_pic]  # a cover is no film
+            self.has_picture = bool(pictures)
             if not pictures:
-                raise ValueError("it holds sound but no moving picture" if box.streams.audio else "it has no picture track")
+                if not box.streams.audio:
+                    raise ValueError("it has neither a picture nor a sound track")
+                self._only_sound(box, track)
+                return
             stream = _usual(pictures)
             self.picture = stream.index
             self.stretch = float(stream.sample_aspect_ratio or 1)
@@ -103,6 +108,18 @@ class Media:
         self.width, self.height = self._shown(first)
         if first.interlaced_frame:
             self.warnings.append("The video is marked as interlaced: a frame may hold two moments, which gives moving edges a comb.")
+
+    def _only_sound(self, box, track: int | None) -> None:
+        self.picture, self.width, self.height, self.frame_ms, self.fps = None, 0, 0, 40.0, 25.0
+        self.counted = self.jumps = False
+        self._choose_sound(box.streams.audio, track)
+        heard = [(p.pts * (tick := float(p.time_base) * 1000), (p.pts + (p.duration or 0)) * tick) for p in self._packets(box, self.sound) if p.size and p.pts is not None and not p.is_discard]
+        if not heard:
+            raise ValueError("it holds no sound")
+        self.times, self.keys, self.doors = np.zeros(1), np.zeros(1), [Door(0, 0, 0)]
+        sound = box.streams[self.sound]  # an encoder's lead-in comes before its start
+        self.origin = float(sound.start_time * sound.time_base) * 1000 if sound.start_time else min(a for a, _ in heard)
+        self.duration_ms, self.picture_ms = float(max(b for _, b in heard) - self.origin), 0.0
 
     def _why_not(self) -> str:
         with self.path.open("rb") as f:

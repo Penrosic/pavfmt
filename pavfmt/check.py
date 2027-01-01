@@ -178,10 +178,12 @@ class Check:
                 self.tell(e["start"], f"The background sound jumps by {jump:.0f} dB at the cut at {clock(e['start'])}. Blend the two over 2 or 3 frames.")
 
     def run(self) -> str:
-        self.texts()
-        done, blind = ["texts at the edge or too short"], []
-        (done if self.strays() else blind).append("stray and black frames")
-        (done if self.stutter() else blind).append("doubled frames")
+        done, blind = [], []
+        if self.source.get("picture", True):
+            self.texts()
+            done.append("texts at the edge or too short")
+            (done if self.strays() else blind).append("stray and black frames")
+            (done if self.stutter() else blind).append("doubled frames")
         if self.source["sound"]:
             try:
                 self.sound()

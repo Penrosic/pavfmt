@@ -2,7 +2,7 @@
 
 Work from numbers, then check with your eyes. A copy that looks right usually moves wrong.
 
-**Only the easing, the CSS or a spec is wanted?** The brief, its sheets and one `pavfmt at PACK 0-21` over the whole stretch hold every number, with each curve as CSS. Write them down and stop: for each thing what it is, box, from where to where, start, length, curve, colour. What they leave open, such as the font, is one more `pavfmt look`, not ten, and what stays open is named in the answer. Steps 2 and 3 are for those who build.
+**Only the easing, the CSS or a spec is wanted?** The brief, its sheets and one `pavfmt at PACK 0-21` over the whole stretch hold every number, with each curve as CSS. Write them down and stop: for each thing what it is, box, from where to where, start, length, curve, colour. A text with no word on how it comes or leaves is there and gone at once. What they leave open, such as the font, is one more `pavfmt look`, not ten, and what stays open is named in the answer. Steps 2 and 3 are for those who build.
 
 ## 1. Read little
 

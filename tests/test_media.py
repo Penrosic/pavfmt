@@ -317,18 +317,30 @@ def test_hdr_paper_white_is_nearly_white_and_order_is_kept():
     assert 225 <= seen[3] <= 250 and seen[-1] == 255 and (np.diff(seen) >= 0).all()
 
 
+def test_a_recording_without_a_picture_keeps_the_clock_of_its_sound(tmp_path):
+    tone = np.zeros((1, 16000), np.float32)
+    tone[0, 8000:] = 0.5 * np.sin(np.arange(8000) * 0.7)
+    for name, codec in (("a.wav", "pcm_s16le"), ("a.m4a", "aac")):
+        with av.open(str(tmp_path / name), "w") as box:
+            stream = box.add_stream(codec, rate=16000, layout="mono")
+            resampler = av.AudioResampler(format=stream.codec_context.format, layout="mono", rate=16000)
+            frame = av.AudioFrame.from_ndarray(tone, "fltp", "mono")
+            frame.sample_rate, frame.pts = 16000, 0
+            for part in [*resampler.resample(frame), *resampler.resample(None)]:
+                box.mux(stream.encode(part))
+            box.mux(stream.encode(None))
+        media = Media(tmp_path / name)
+        heard = np.flatnonzero(np.abs(media.audio(16000, 1)[:, 0]) > 0.2)
+        assert not media.has_picture and abs(media.duration_ms - 1000) < 80 and abs(heard[0] / 16 - 500) < 5, name
+
+
 def test_what_is_not_a_video_says_what_it_is(tmp_path):
     (tmp_path / "text.mp4").write_text("hello")
     (tmp_path / "empty.mp4").write_bytes(b"")
     whole = recording(tmp_path / "a.mp4", []).read_bytes()
     (tmp_path / "half.mp4").write_bytes(whole[: whole.index(b"moov") - 4])
-    with av.open(str(tmp_path / "song.mkv"), "w") as box:
-        a = box.add_stream("pcm_s16le", 8000, layout="mono")
-        part = av.AudioFrame.from_ndarray(np.zeros((1, 800), np.int16), "s16", "mono")
-        part.sample_rate = 8000
-        box.mux([*a.encode(part), *a.encode(None)])
     assert cv2.imwrite(str(tmp_path / "photo.png"), np.zeros((48, 64, 3), np.uint8))
-    for name, why in {"text.mp4": "not a video", "empty.mp4": "empty", "half.mp4": "still being written", "song.mkv": "sound but no", "photo.png": "single picture"}.items():
+    for name, why in {"text.mp4": "not a video", "empty.mp4": "empty", "half.mp4": "still being written", "photo.png": "single picture"}.items():
         with pytest.raises(ValueError, match=why):
             Media(tmp_path / name)
 

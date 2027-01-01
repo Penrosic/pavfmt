@@ -39,7 +39,7 @@ The first run downloads its models and says so: about 100 MB, and 720 MB more th
 ## Use it yourself
 
 ```
-pavfmt reel.mp4                      make the pack and print the brief.
+pavfmt reel.mp4                      make the pack and print the brief. Sound alone works too: talk.mp3
 pavfmt at reel.mp4 6.75              everything measured at that moment
 pavfmt at reel.mp4 "some words"      when they are said or shown
 pavfmt look reel.mp4 6.4-7.1 --every every frame of a stretch

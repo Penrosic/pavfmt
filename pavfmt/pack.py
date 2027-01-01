@@ -107,7 +107,7 @@ def describe_source(job: Job, folder: Path, stages: list[str]) -> dict:
         "duration": round(media.duration_ms, 1),
         "sound": media.has_audio,
         "measured": stages,
-    } | ({"track": media.track} if media.track else {})
+    } | ({"track": media.track} if media.track else {}) | ({} if media.has_picture else {"picture": False})
 
 
 class Pack:

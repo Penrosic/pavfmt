@@ -53,6 +53,8 @@ def shot_of(pack: Pack, ms: float) -> tuple[int, bool]:
 
 def look(pack: Pack, given: str, box: list[int] | None = None, every: bool = False, fps: float | None = None, diff: bool = False) -> str:
     media = pack.media
+    if not media.has_picture:
+        raise SystemExit("There is no picture in it, only sound: pavfmt listen PACK 6-9")
     tail = "_" + "-".join(map(str, box)) if box else ""
     if diff or "-" not in given:
         points = [inside(pack, *when(t))[0] for t in given.split(",")]
@@ -240,10 +242,12 @@ def listen(pack: Pack, given: str) -> str:
         raise SystemExit("At most 60 s at a time.")
     before = min(start, 200)  # the spectrogram's first window reaches back
     stereo = media.audio(48000, 2, start - before, end + 200)
-    ratio = media.width / media.height
-    wanted = {frame_at(media, ms): ms for ms in strip_times(ratio, start, end)}
-    small = max(64, round(3 * TILE * ratio))
-    frames = {wanted[f.index]: f.image for f in media.frames(width=small, pick=set(wanted))}
+    frames = {}
+    if media.has_picture:
+        ratio = media.width / media.height
+        wanted = {frame_at(media, ms): ms for ms in strip_times(ratio, start, end)}
+        small = max(64, round(3 * TILE * ratio))
+        frames = {wanted[f.index]: f.image for f in media.frames(width=small, pick=set(wanted))}
     track = Track(pack.timeline, stereo.mean(1), 48000, start - before)
     name = f"look/sound_{clock(start)}-{clock(end)}"
     cost = save(sound_picture(track, start, end, frames), pack.folder / f"{name}.webp")

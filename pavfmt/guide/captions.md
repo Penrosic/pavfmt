@@ -9,7 +9,7 @@
 | `NAME.xml` | Premiere Pro, DaVinci Resolve: the video cut at every measured cut, with markers for beats, texts, sentences and effects |
 | `NAME.fcpxml` | the same for Final Cut Pro |
 
-Read the .srt once and mend names and misheard words: what stands on screen or on a name plate is right, what was heard is a guess. Keep the times. Words that stand in the last caption on screen but were not heard are missing at the end: add them. Mend the file where it is, copy nothing, and give the user its whole path.
+Read the .srt once and mend names and misheard words: what stands on screen or on a name plate is right, what was heard is a guess. Keep the times. Mend the file where it is, copy nothing, and give the user its whole path.
 
 - **Another language**: translate the text of each entry, keep number and times, save as `NAME.de.srt` beside it. One entry stays one entry.
 - **With the sounds, for people who cannot hear**: `pavfmt help describe`.

@@ -256,6 +256,8 @@ def _clock(ms: float) -> str:
 
 def export(given: str) -> str:
     pack = Pack.open(given)
+    if not pack.timeline["source"].get("picture", True):
+        raise SystemExit(f"{pack.timeline['source']['file']} has no picture, so it has no cuts to hand on.")
     edit, events = Edit(pack), pack.timeline["events"]
     line = 42 if edit.size[0] > edit.size[1] else 24
     made = {

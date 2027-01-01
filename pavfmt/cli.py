@@ -198,9 +198,9 @@ def measure(job: Job, video: Path, folder: Path) -> dict:
     # a thread waits this long to go on after every call into cv2 or numpy while another works in Python: with the usual 5 ms small pictures take 70 times longer
     sys.setswitchinterval(0.0002)
     cv2.setNumThreads(1)  # analysers work on several pictures at once, which is faster than several threads on one
-    say(f"{video.name}: {job.media.duration_ms / 1000:.1f} s, {len(job.media.times)} frames")
+    say(f"{video.name}: {job.media.duration_ms / 1000:.1f} s, {f'{len(job.media.times)} frames' if job.media.has_picture else 'sound only'}")
     mark, saved, done = f"{SCHEMA} {tool()} {fingerprint(video)} {job.media.track}", folder / ".work", []
-    names = ("shots", "speech") if job.media.has_audio else ("shots",)
+    names = tuple(name for name, there in (("shots", job.media.has_picture), ("speech", job.media.has_audio)) if there)
     job.media.threads = 4
     with ThreadPoolExecutor(len(AHEAD)) as early:
         for name, beside in AHEAD.items():
@@ -217,7 +217,7 @@ def measure(job: Job, video: Path, folder: Path) -> dict:
         ("Telling the texts of drawn shots", text.drawn),
         ("Leaving out what only the camera or the light did", sift),
         ("Telling who is who", called.run),
-    ):
+    )[0 if job.media.has_picture else -1 :]:
         try:
             step(job)
         except Exception as problem:  # the rest stands without it
@@ -251,6 +251,9 @@ def finish(timeline: dict, job: Job, folder: Path) -> dict:
     from .check import doubled
 
     begun = time.time()
+    if not job.media.has_picture:
+        parts = brief.split(timeline)
+        return timeline | {"pictures": [], "warnings": list(dict.fromkeys([*job.media.warnings, *timeline["warnings"]]))} | ({"parts": parts} if parts else {})
     job.media.threads = 8  # nothing else runs by now
     if parts := brief.split(timeline):
         timeline["parts"] = parts

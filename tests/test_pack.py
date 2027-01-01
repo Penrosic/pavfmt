@@ -502,6 +502,23 @@ def test_a_pack_of_an_older_version_is_measured_again_and_can_still_be_read(pack
     assert "S02" in notes.at(Pack.open(str(tmp_path / "a.pavfmt")), "1.5") and "made by an older pavfmt" in capsys.readouterr().err
 
 
+def test_a_recording_without_a_picture_is_told_as_one(tmp_path):
+    from pavfmt.check import Check
+
+    said = [event("word", t, t + 300, "voice", id=f"word{t}", text=w, speaker="V1") for t, w in ((500, "Good"), (900, "morning."))]
+    heard = timeline([*said, event("speech", 500, 1200, "voice", text="Good morning.", speaker="V1"), event("effect", 2000, 2100, "sound", conf=0.3, shape="click")])
+    heard["source"] |= {"picture": False, "width": 0, "height": 0, "measured": ["speech", "music", "sound"]}
+    text = brief.render(heard, [])
+    assert "sound only" in text and "0.90 morning" in text
+    assert not re.search("frame|sheet|camera|cuts|0x0|Not measured", text)
+    assert "on screen" not in brief.settle(brief.items(heard))
+    monkey = Pack(tmp_path, heard)
+    monkey.media = type("M", (), {"has_picture": False, "audio": lambda *_: np.ones((3 * 48000, 2), np.float32) / 9})()
+    assert "black" not in Check(monkey).run()
+    with pytest.raises(SystemExit, match="only sound"):
+        look.look(monkey, "1.5")
+
+
 def test_every_command_measures_a_new_video_first(tmp_path, video, pack, monkeypatch, capsys):
     from pavfmt import cli
 
@@ -1027,7 +1044,7 @@ def test_a_doubtful_move_has_no_exact_figures_and_a_sure_one_keeps_them():
     data = {"box_from": [0, 140, 40, 40], "box_to": [140, 140, 40, 40], "scale": 2.83, "overshoot": 39, "rotate": 9, "ease": "overshoot", "peak": 1300}
     told = lambda conf: brief.render(timeline([*SHOTS, event("move", 1200, 1800, **data) | {"conf": conf}]), [])
     assert "1.20-1.80 something moves left → right\n" in told(0.7)
-    assert "scale x2.83" in told(0.9) and "overshoots by 39%" in told(0.9)
+    assert "grows to x2.83" in told(0.9) and "overshoots by 39%" in told(0.9)
     assert "x2.83" in brief.around(timeline([*SHOTS, event("move", 1200, 1800, **data) | {"conf": 0.7}]), 1200, 1800)
 
 
@@ -1037,7 +1054,7 @@ def test_facts_a_viewer_notices_are_told():
     drawn = [event("shot", 0, 1000, id="S01", n=1, pictures_per_second=12.5, made="graphics"), event("shot", 1000, 3000, id="S02", n=2, pictures_per_second=11.9)]
     text = brief.render(timeline([*drawn, event("cut", 1000), *cards, title]), [])
     assert "something appears (wipe right) at left, first of 4 alike, 80 ms apart" in text and "3 of 4" in text
-    assert "“Slowly”, title, enters by fade in 0.6 s, leaves by fade\n" in text
+    assert "“Slowly”, title, enters by fade in the first 0.6 s, leaves by fade\n" in text
     assert "- Each picture is held for some frames, about 12 new ones a second: every shot." in text
     assert "- Probably drawn or rendered on a computer: S01, the other shots could not be judged." in text
 
