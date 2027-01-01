@@ -804,6 +804,8 @@ WHOLE = [0, 0, 180, 320]
         ("move", {"box_from": [0, 140, 40, 40], "box_to": [140, 140, 40, 40], "cut_off": True}, "something moves left → right, cut off by the end of the shot"),
         ("music", {"tempo": 90, "tempo_range": [88, 93], "jumps": [1500]}, "music, 90 BPM, drifts between 88 and 93 BPM, cut or held at 1.50, where the beat starts anew"),
         ("text", {"text": "45 → 36", "role": "ui", "counts": {"from": "45", "to": "36", "per_second": -1.0}}, "“45 → 36”, counts down 1 a second, ui"),
+        ("text", {"text": "HP 90 → 40 → 10", "counts": {"from": "90", "to": "10", "stays": [["90", 0, 1500], ["40", 1500, 3000], ["10", 3000, 4000]]}}, "“HP 90 → 40 → 10”, 90 from 0.00, 40 from 1.50, 10 from 3.00"),
+        ("text", {"text": "Rain in the north", "scrolls": {"to": "left", "per_second": 180, "repeats": True}}, "“Rain in the north”, runs to the left at 180 px a second, over and over"),
         ("freeze", {}, "picture frozen, as if playback stopped"),
         ("overlap", {"speaker": "V2"}, "V2 talks at the same time"),
         ("overlap", {"speaker": "V2", "begins": True}, "V2 begins to talk here, under the other voice, so the first words could not be read"),

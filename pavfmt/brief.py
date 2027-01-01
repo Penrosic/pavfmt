@@ -152,7 +152,10 @@ def tell(e: dict, link: str = "", where=box, way=way) -> str:
         parts.append(f"playback speed goes from x{d['from']:g} to x{d['to']:g}")
     elif kind == "text":
         parts.append(f"“{d['text']}”")
-        parts += [f"counts {'up' if d['counts']['per_second'] > 0 else 'down'} {abs(d['counts']['per_second']):g} a second"] if "counts" in d else []
+        counts, scrolls = d.get("counts", {}), d.get("scrolls")
+        parts += [f"counts {'up' if rate > 0 else 'down'} {abs(rate):g} a second"] if (rate := counts.get("per_second")) else []
+        parts += [f"{value} from {clock(start)}" for value, start, _ in counts.get("stays", [])]
+        parts += [f"runs to the {scrolls['to']} at {scrolls['per_second']} px a second" + ", over and over" * scrolls["repeats"]] if scrolls else []
         parts += [d["role"]] if d.get("role") not in (None, "caption") else []
         parts += [f"enters by {d['enter']}"] if d.get("enter") not in (None, "cut") else []
         parts += [f"leaves by {d['exit']}"] if d.get("exit") not in (None, "cut") else []
