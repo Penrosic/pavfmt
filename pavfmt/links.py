@@ -148,11 +148,11 @@ def _plain(word: str) -> str:
 
 
 def caption_sync(events: list[Event]) -> dict | None:
-    """How far the spoken word sits from its caption, over all words that can be matched."""
+    """How far the spoken word sits from its caption, over all words that can be matched. None when they do not agree on it."""
     spoken = sorted((e for e in events if e.kind == "word"), key=lambda e: e.start)
     starts = [e.start for e in spoken]
     gaps = []
-    for text in (e for e in events if e.kind == "text"):
+    for text in (e for e in events if e.kind == "text" and e.data.get("role") == "caption"):
         written = text.data.get("words") or [{"text": w, "start": text.start} for w in text.data["text"].split()[:1]]
         for word in written:
             i = bisect_left(starts, word["start"] - 1000)
@@ -161,7 +161,7 @@ def caption_sync(events: list[Event]) -> dict | None:
                     gaps.append(starts[i] - word["start"])
                     break
                 i += 1
-    if len(gaps) < 3:
+    if len(gaps) < 3 or median(abs(g - median(gaps)) for g in gaps) > 200:
         return None
     return {"words": len(gaps), "median_offset": round(median(gaps)), "spread": round(float(np.percentile(np.abs(gaps), 90)))}
 

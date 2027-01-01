@@ -55,6 +55,19 @@ def test_a_sound_in_doubt_belongs_to_nothing():
     assert links == [] and sync["unpaired_sounds"] == []
 
 
+def spoken_and_shown(role, gaps):
+    said = [Event("voice", "word", 1000 * i, 1000 * i + 300, data={"text": f"word{i}"}) for i in range(1, 7)]
+    return said + [Event("text", "text", 1000 * i - gap, 1000 * i + 500, data={"text": f"word{i}", "role": role}) for i, gap in enumerate(gaps, 1)]
+
+
+def test_only_captions_can_be_early_and_only_when_they_agree():
+    sync = lambda *given: join(spoken_and_shown(*given), 9000, 33.3)[1]["captions"]
+    steady = [200, 210, 190, 200, 220, 180]
+    assert sync("caption", steady)["median_offset"] == 200
+    assert sync("ui", steady) is None  # a page that shows the same words as somebody says
+    assert sync("caption", [-600, 700, 0, 500, -300, 900]) is None
+
+
 def test_on_beat_needs_more_than_luck():
     beats = [Event("music", "beat", t, t) for t in range(0, 10000, 500)]
     on = beat_sync(beats + [cut(t + 10, "") for t in (1000, 2500, 4000, 6000, 7500)], 33.3)
