@@ -405,6 +405,7 @@ class Job:
     def __init__(self, args: list[str], turn, measures: bool):
         self.args, self.turn, self.measures, self.begun = args, turn, measures, time.monotonic()
         self.waits, self.ended = True, 0.0  # for its turn; on the clock of files
+        self.taken: Event | None = None  # the sign to stop of the call that got its answer
         self.said: list[str] = []
         self.told = 0  # lines of `said` that an app has heard
         self.text, self.good, self.over = "", False, Event()
@@ -441,6 +442,11 @@ class Job:
         for line in stream:
             if line.strip():
                 self.said.append(line.rstrip())
+
+    @property
+    def spent(self) -> bool:
+        """Was its answer told? A call that was stopped on the way took nothing."""
+        return bool(self.taken) and not self.taken.is_set()
 
     def news(self) -> list[str]:
         new, self.told = self.said[self.told :], len(self.said)
@@ -660,12 +666,13 @@ class Server:
         args = [*([] if name == "watch" else [name]), *options, *rest]
         key = (*args, *(Path(v).stat().st_mtime_ns for v in rest if os.path.isfile(v)))  # a new version of a file is another job
         with self.finding:
+            self.jobs = {k: j for k, j in self.jobs.items() if not j.spent}
             if not (job := self.jobs.get(key)) or job.over.is_set() and any(changed(v) > job.ended for v in rest):
                 new = not TOOLS[name].reads and ("--again" in options or not all(map(measured, rest)))
                 job = self.jobs[key] = Job(args, self.measuring if new else self.working, new)  # two videos at once would need twice the memory
         if not self.wait(job, stop, token):
             return shown(unfinished(name, job), Path(), []), True
-        self.jobs.pop(key, None)
+        job.taken = stop
         if not job.good:
             return shown(job.text, Path(), []), False
         if name == "watch":

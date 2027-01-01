@@ -162,7 +162,7 @@ def test_what_ends_while_nobody_waits_is_told_to_the_next_who_asks(app, slow):
     slow.go.set()
     job = next(iter(app.server.jobs.values()))
     assert job.over.wait(10)
-    assert "# done" in said(app.call("watch", video=slow.reel)) and not app.server.jobs
+    assert "# done" in said(app.call("watch", video=slow.reel))
     app.call("watch", video=slow.reel)
     assert slow.begun == 2  # told once: after that the command decides what is still true
 
@@ -172,6 +172,24 @@ def test_a_cancelled_request_gets_no_answer_and_its_work_is_kept(app, slow):
     app.server.take({"jsonrpc": "2.0", "method": "notifications/cancelled", "params": {"requestId": number}})
     time.sleep(0.2)
     slow.go.set()
+    assert "# done" in said(app.call("watch", video=slow.reel))
+    assert slow.begun == 1 and number not in [m.get("id") for m in app.heard()]
+
+
+def test_a_call_that_is_stopped_while_its_answer_is_put_together_takes_nothing(app, slow, monkeypatch):
+    put_together = mcp.shown
+
+    def stopped(*given):
+        app.server.take({"jsonrpc": "2.0", "method": "notifications/cancelled", "params": {"requestId": number}})
+        monkeypatch.setattr(mcp, "shown", put_together)
+        return put_together(*given)
+
+    monkeypatch.setattr(mcp, "shown", stopped)
+    number = app.number + 1
+    app.ask("tools/call", name="watch", arguments={"video": slow.reel}, **NEW)
+    slow.go.set()
+    while number in app.server.asked:
+        time.sleep(0.01)
     assert "# done" in said(app.call("watch", video=slow.reel))
     assert slow.begun == 1 and number not in [m.get("id") for m in app.heard()]
 
