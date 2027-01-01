@@ -200,6 +200,12 @@ TOOLS = {
         {"video": VIDEO, "files": several('Names as the brief writes them, such as "sheets/02.webp", "stills/S04.webp", "sound/01.webp", "parts/03.md".')},
         reads=True,
     ),
+    "ask": Tool(
+        "Ask one thing about a video",
+        "Only the few lines that bear on a question, with their times: about 200 tokens instead of the whole brief. For a question about a video that was watched before, and for follow-up questions. In the user's own words, in any language.",
+        {"video": VIDEO, "question": several('The question as the user puts it, such as "when does she say the price?". Several questions are answered one after the other.')},
+        reads=True,
+    ),
     "find": Tool(
         "Find a moment",
         "Find what is said, shown as text or heard, people by name, music, colours, camera moves and notes, in one video or in all measured videos of a folder, best first, also when misheard or misspelt. "

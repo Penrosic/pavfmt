@@ -1,0 +1,19 @@
+# One question, a short answer
+
+"When does she say the price?" "How many cuts are there?" "What does the sign say at the end?"
+
+    pavfmt ask VIDEO "when does she say the price?"
+    pavfmt ask VIDEO "how many cuts are there?" "what is written in the last shot?"     several at once
+
+It prints only the lines of the brief that bear on the question, each with its time: about 200 tokens instead of thousands. Use it for a question about a video that has a pack already, for a follow-up, and whenever there is little room to read. For "what is this video about?" or several questions of different kinds read the brief: `pavfmt VIDEO`.
+
+**How to ask.** In the user's own words, in any language. It understands times (`at 12 s`, `between 0:20 and 0:35`, `in the third shot`, `at the end`), what kind of thing is meant (cuts, text, speech, sounds, music, camera, movement, people, colours, clicks), first, last, how many, and the words that matter. Put exact words in quotes: `"when is “blue kettles” said?"`. If people speak another language than the user, add their word for it.
+
+**How to answer.** What comes back is evidence, not the answer: read it, then answer in a sentence with the time. `?` marks a guess.
+
+- `Nowhere in what is said, shown, heard or noted: “car”` means that nobody measured or wrote it down. It can still be in the picture. Run the line after `To see it`, and say so if you did not.
+- `Looked for, not found` is an answer: it was looked for.
+- `May be missing` names what the measuring is known to overlook there. Do not say "none" then.
+- What things and people look like, and what they do, is known only from notes: `pavfmt note VIDEO "S03 what is seen"`. What you write down is found by the next question.
+
+Many videos at once: `pavfmt find FOLDER "words"`.

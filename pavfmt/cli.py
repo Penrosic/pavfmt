@@ -46,6 +46,7 @@ pavfmt look PACK 6.75                     a full-size frame, three and more on a
             [--save FOLDER]               each frame as a PNG of its own, full size, for a guide or slides
 pavfmt listen PACK 6-9                    the sound as a picture, as text and as a .wav
             at, look and listen take several at once: at PACK 3.2 6.4-7.1 "some words"
+pavfmt ask PACK "when is the price said?"  only the few lines of the brief that bear on a question; several questions at once
 pavfmt find PACK_OR_FOLDER "some words"   the same in one video or in all of a folder, best first, also misheard or misspelt
             [--kind said|shown|sound|music|person|note|picture] [--by NAME] [--from 1:15] [--to 2:30] [--max N]
             [--image shot.png]            instead of words: when does this picture come
@@ -624,6 +625,18 @@ def given(args: list[str]) -> str:
     return words(Pack.open(args[1]), args[2:])
 
 
+def asked(args: list[str]) -> str:
+    """Questions about a video, in quotes or, when there is only one, without."""
+    if len(args) < 3:
+        raise SystemExit(f"Ask something.\n{written('ask')}")
+    from .ask import ask
+
+    questions = args[2:] if any(" " in a for a in args[2:]) else [" ".join(args[2:])]
+    pack = Pack.open(args[1])
+    told = [ask(pack, question) for question in questions]
+    return told[0] if len(told) == 1 else "\n\n".join(f"{question}\n{lines}" for question, lines in zip(questions, told))
+
+
 def refuse_parts(*packs: Pack) -> None:
     """A part has no length, habits or end that could be compared with those of whole videos."""
     for pack in packs:
@@ -805,7 +818,7 @@ def main(args: list[str] | None = None) -> None:
         return print(tool())
     from .find import find
 
-    does = {"find": lambda args: find(args[1:]), "words": given, "reframe": reshaped, "steps": once_each} | dict.fromkeys(("at", "listen", "look", "note"), closer) | dict.fromkeys(("export", "style"), whole) | dict.fromkeys(("compare", "check", "report"), finished)
+    does = {"find": lambda args: find(args[1:]), "ask": asked, "words": given, "reframe": reshaped, "steps": once_each} | dict.fromkeys(("at", "listen", "look", "note"), closer) | dict.fromkeys(("export", "style"), whole) | dict.fromkeys(("compare", "check", "report"), finished)
     does |= dict.fromkeys(("tidy", "captions", "chapters", "talk"), spoken)
     does |= dict.fromkeys(("build", "render"), started)
     job = GUIDE / f"{args[0]}.md"
