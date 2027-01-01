@@ -5,6 +5,7 @@ from __future__ import annotations
 import re
 from bisect import bisect_left, bisect_right
 from itertools import groupby
+from pathlib import Path
 
 import cv2
 import numpy as np
@@ -13,6 +14,7 @@ from . import private
 from .brief import STAGES, UNSURE, clock, hanging, listed, many, measured, shots_of, span
 from .faint import contrasts
 from .flicker import LIMIT
+from .library import path
 from .pack import Pack
 from .times import told
 from .words import tokens
@@ -40,6 +42,7 @@ class Check:
         self.tick, (self.begin, self.over) = 1000 / self.source["fps"], measured(self.source)
         self.has = set(self.source.get("measured", STAGES))
         self.found: list[tuple[int, float, str]] = []
+        self.hide: list[private.Private] = []  # what can be covered
         self.after: list[str] = []  # what stands below the list
         self.contrast = "contrast of titles and captions"
         self.luggage = False  # whether the file itself was looked through
@@ -153,7 +156,7 @@ class Check:
 
     # Private things
 
-    def private(self) -> None:
+    def private(self, save: bool) -> None:
         """What a stranger could use, never written out in full, and the command that covers it."""
         found = [*private.shown(self.of("text")), *private.heard(self.of("word"))]
         try:
@@ -171,10 +174,9 @@ class Check:
                 what += ", and make a new one if anybody has seen it already." if kind in private.USABLE else "."
                 self.tell(rows[0].start, f"Private: {kind}, {told}. {what if sure else 'Is it meant to be known?'}", GRAVE if sure else SMALL)
         if hide := [p for p in found if p.sure or p.line and p.line["data"].get("role") == "ui"]:
-            try:
-                self.after += ["", "This covers what is private, in every frame, also while the page moves (needs ffmpeg). Look at the result before you share it:", self.cover(hide)]
-            except SystemExit:
-                self.after += ["", "With the video beside its folder, `check` also gives the command that covers it."]
+            self.hide = hide
+            if not save:
+                self.after += ["", f"To cover what is private, in every frame, also while the page moves: pavfmt check {path(self.pack.folder)} --save NEW{'.mp4' if self.source.get('picture', True) else '.m4a'}"]
         people = {p["person"] for s in self.shots for p in s["data"].get("people", ()) if p["person"]}
         faces = max([len(people), *(s["data"].get("faces") or 0 for s in self.shots)])
         if faces > 1:
@@ -189,7 +191,8 @@ class Check:
         if clean:
             self.after += ["", "This makes a copy without what else is in the file, picture and sound untouched (needs ffmpeg):", clean]
 
-    def cover(self, found: list[private.Private]) -> str:
+    def cover(self, found: list[private.Private], out: Path) -> str:
+        """Make the video in which nothing of it can be seen or heard."""
         from . import cover
 
         film, places = self.pack.media, []
@@ -197,7 +200,9 @@ class Check:
             if not any(cover.same(track, other) for other in places):
                 places.append(track)
         mute = [(p.start, p.end) for p in found if not (p.box or p.line)]
-        return cover.command(film, places, mute)
+        cover.save(film, places, mute, out)
+        done = [f"{many(len(places), 'place')} blurred in every frame"] * bool(places) + [f"{many(len(mute), 'stretch', 'stretches')} silent"] * bool(mute)
+        return f"{out} has {listed(done or ['nothing private that had to be covered'])}, and nothing else of what was in the file. Look at it before you share it: pavfmt check {path(out)}"
 
     # Sound
 
@@ -263,8 +268,10 @@ class Check:
             if jump > max(12, usual) and step > 10 and steady < 10 and not self.near(e["start"], 60, "word"):
                 self.tell(e["start"], f"The background sound jumps by {jump:.0f} dB at the cut at {clock(e['start'])}. Blend the two over 2 or 3 frames.")
 
-    def run(self) -> str:
-        self.private()
+    def run(self, save: Path | None = None) -> str:
+        self.private(bool(save))
+        if save:
+            return self.cover(self.hide, save)
         seen, heard, done, blind = self.source.get("picture", True), self.source["sound"], [], []
         rate = lambda well, *names: (done if well else blind).extend(names)
         if seen:

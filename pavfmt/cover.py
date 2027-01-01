@@ -1,20 +1,17 @@
-"""Covering a part of the picture: where it is frame by frame, also while the page scrolls or zooms, and the ffmpeg command that blurs it."""
+"""Covering a part of the picture: where it is frame by frame, also while the page scrolls or zooms, and the video in which it is blurred."""
 
 from __future__ import annotations
 
-import os
 import re
-from pathlib import Path
 from typing import TYPE_CHECKING, NamedTuple
 
 import av
 import cv2
 import numpy as np
 
-from .pack import typed
-
 if TYPE_CHECKING:
     from collections.abc import Iterator
+    from pathlib import Path
 
     from .media import Media
     from .text import Reader
@@ -201,46 +198,55 @@ def same(one: list[Place], two: list[Place]) -> bool:
     return len(both) > 0.5 * min(len(one), len(two)) and bool(np.median([abs(a.x - b.x) + abs(a.y - b.y) for a, b in both]) < 12)
 
 
-def command(media: Media, covers: list[list[Place]], mute: list[tuple[float, float]]) -> str:
-    """The ffmpeg command that blurs these places so that nothing can be worked out from what is left, and silences these stretches."""
-    with av.open(str(media.path)) as box:
-        shift = media.origin / 1000 - (box.start_time or 0) / 1e6  # ffmpeg counts from the start of the file
-    steps, now = [], "0:v"
-    if covers and abs(media.stretch - 1) > 0.001:
-        steps, now = [f"[0:v]scale={media.width}:{media.height},setsar=1[v]"], "v"
-    for n, places in enumerate(covers):
-        spare = max(8, 0.3 * max(p.h for p in places))
-        w, h = (round(max(sizes) + 2 * spare) // 2 * 2 for sizes in ([p.w for p in places], [p.h for p in places]))
-        w, h = min(w, media.width), min(h, media.height)
-        corners = [(p.ms / 1000 + shift, p.x + p.w / 2 - w / 2, p.y + p.h / 2 - h / 2) for p in places]
-        corners = _bends(corners)
-        x, y = (_path([(row[0], row[axis]) for row in corners]) for axis in (1, 2))
-        a, b = corners[0][0] - SPARE / 1000, corners[-1][0] + SPARE / 1000
-        steps.append(f"[{now}]split[a{n}][b{n}];[b{n}]crop={w}:{h}:'{x}':'{y}',scale={max(2, round(w / h / 4) * 2)}:2:flags=area,scale={w}:{h}:flags=bilinear[c{n}]")
-        steps.append(f"[a{n}][c{n}]overlay=x='{x}':y='{y}':enable='between(t,{max(0, a):.2f},{b:.2f})'[v{n}]")
-        now = f"v{n}"
-    picture = f' -filter_complex "{";".join(steps)}" -map "[{now}]" -map 0:a?' if covers else " -c:v copy"
-    sound = ' -af "' + ",".join(f"volume=0:enable='between(t,{a / 1000 + shift:.2f},{b / 1000 + shift:.2f})'" for a, b in mute) + '"' if mute else " -c:a copy" if media.has_audio else ""
-    path = media.path.resolve()
-    if path.drive == Path.cwd().drive:
-        path = Path(os.path.relpath(path))
-    return f'ffmpeg -i {typed(path)}{picture}{sound} {typed(path.with_name(path.stem + "-covered" + path.suffix))}'
+class Covered:
+    """A video whose frames come with these places blurred, so that nothing can be worked out from what is left."""
+
+    def __init__(self, media: Media, covers: list[list[Place]]):
+        self.media, self.paths = media, []
+        for places in covers:
+            spare = max(8, 0.3 * max(p.h for p in places))
+            w, h = (max(sizes) + 2 * spare for sizes in ([p.w for p in places], [p.h for p in places]))
+            self.paths.append((w, h, *np.array([(p.ms, p.x + p.w / 2, p.y + p.h / 2) for p in places]).T))
+
+    def __getattr__(self, name: str):
+        return getattr(self.media, name)
+
+    def frames(self, *args, **more) -> Iterator:
+        for frame in self.media.frames(*args, **more):
+            image = frame.image.copy()
+            high, wide = image.shape[0] * 2 // 3, image.shape[1]
+            for w, h, ms, x, y in self.paths:
+                if ms[0] - SPARE <= frame.ms <= ms[-1] + SPARE:
+                    left, top = np.interp(frame.ms, ms, x) - w / 2, np.interp(frame.ms, ms, y) - h / 2
+                    for plane, part in ((image[:high], 1), *((half, 2) for half in image[high:].reshape(2, high // 2, wide // 2))):  # the colours have half the size
+                        _blur(plane[max(0, int(top / part)) : max(0, int((top + h) / part) + 1), max(0, int(left / part)) : max(0, int((left + w) / part) + 1)])
+            yield frame._replace(image=image)
 
 
-def _bends(rows: list[tuple[float, float, float]], off: float = 2) -> list[tuple[float, float, float]]:
-    """The corners of a path: between them it runs straight and evenly, to within `off` px."""
-    if len(rows) < 3:
-        return rows
-    (t0, *one), (t1, *two) = rows[0], rows[-1]
-    apart = [max(abs(at - a - (b - a) * (t - t0) / (t1 - t0)) for at, a, b in zip(row, one, two)) for t, *row in rows]
-    k = int(np.argmax(apart))
-    return [rows[0], rows[-1]] if apart[k] <= off else [*_bends(rows[: k + 1], off)[:-1], *_bends(rows[k:], off)]
+def _blur(part: np.ndarray) -> None:
+    if part.size:
+        h, w = part.shape
+        few = cv2.resize(part, (max(2, round(w / h / 2)), 2), interpolation=cv2.INTER_AREA)
+        part[:] = cv2.resize(few, (w, h), interpolation=cv2.INTER_LINEAR)
 
 
-def _path(rows: list[tuple[float, float]]) -> str:
-    """A path as ffmpeg works it out from the time t."""
-    parts = [f"{rows[0][1]:.0f}"]
-    for (t0, a), (t1, b) in zip(rows, rows[1:]):
-        if abs(b - a) >= 1:
-            parts.append(f"{b - a:+.0f}*clip((t-{t0:.3f})/{t1 - t0:.3f},0,1)")
-    return "".join(parts)
+def save(media: Media, covers: list[list[Place]], mute: list[tuple[float, float]], path: Path) -> None:
+    """A new video, or recording, in which these places are blurred and these stretches are silent, and that carries nothing else."""
+    from .export import frame, rates
+    from .film import FILMS, HERTZ, SOUNDS, Track, film, new
+
+    sound = np.array(media.audio(HERTZ, 2)) if mute else media.audio(HERTZ, 2)
+    for start, end in mute:
+        sound[max(0, round((start - SPARE) * HERTZ / 1000)) : round((end + SPARE) * HERTZ / 1000)] = 0
+    if not media.has_picture:
+        with new(path, SOUNDS) as part, av.open(str(part), "w") as box:
+            track = Track(box, SOUNDS[path.suffix.lower()])
+            track.add(sound)
+            track.end()
+        return
+    rate = rates(media.fps, media.times)[0]
+    count, step = max(frame(media.times[-1], rate) + 1, frame(media.duration_ms, rate)), round(5 * rate)
+    parts = [(a, min(a + step, count)) for a in range(0, count, step)]
+    place = lambda n: round(n * HERTZ / rate)
+    with new(path, FILMS) as part:
+        film(Covered(media, covers), rate, parts, (sound[place(a) : place(b)] for a, b in parts), part)

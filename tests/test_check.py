@@ -57,7 +57,8 @@ def told(tmp_path, media, events=(), shots=((0, 2000), (2000, 6000)), hangs=(), 
     about = {"file": "a.mp4", "path": "a.mp4", "width": 160, "height": 90, "fps": 25, "duration": 6000, "sound": True, "measured": list(STAGES)} | source
     pack = Pack(tmp_path, {"source": about, "events": [*rows, *events], "links": [], "sync": sync or {}, "pictures": [], "hangs": hangs})
     pack.media = media
-    text = Check(pack).run()
+    told.check = Check(pack)
+    text = told.check.run()
     assert "stray and black frames" in text
     return [line.split(" ", 1)[1] for line in text.splitlines() if line[:1].isdigit()]
 
@@ -95,15 +96,13 @@ def test_what_was_not_measured_is_told_before_anything_else(tmp_path):
     assert "private things on screen" in rest[-1]
 
 
-def test_what_is_private_comes_first_and_is_never_told_whole(tmp_path, monkeypatch):
-    covered = []
-    monkeypatch.setattr(Check, "cover", lambda self, found: covered.extend(found) or "ffmpeg ...")
+def test_what_is_private_comes_first_and_is_never_told_whole(tmp_path):
     mail = event("text", "text", 3000, 5000, text="mira@castell.example", role="ui", box=[40, 40, 60, 10])
     title = event("text", "text", 1000, 1100, text="write to hello@castell.example right now", role="title", box=[40, 20, 60, 10])
     rows = told(tmp_path, Film(hole=(2000, 2100)), [title, mail])
     assert rows[0] == "3.00 Private: an e-mail address, mi…le 3.00-5.00. Cover it." and "The sound is gone" in rows[1]
     assert len(rows) == 4 and "castell" not in " ".join(rows)
-    assert [p.start for p in covered] == [3000]
+    assert [p.start for p in told.check.hide] == [3000] and "--save NEW.mp4" in told.check.after[1]
 
 
 def test_captions_under_the_buttons_and_flashing(tmp_path):

@@ -1,4 +1,3 @@
-import re
 from types import SimpleNamespace
 
 import av
@@ -6,6 +5,7 @@ import cv2
 import numpy as np
 
 from pavfmt import cover
+from pavfmt.media import Media
 
 WIDE, HIGH, FPS = 480, 270, 30
 PAGE = cv2.resize(np.random.default_rng(3).integers(0, 255, (200, 120), np.uint8), (WIDE, 800), interpolation=cv2.INTER_NEAREST)
@@ -53,19 +53,25 @@ def test_a_cover_grows_with_a_page_that_is_zoomed():
         assert p.x < left + 4 and p.x + p.w > left + wide - 4 and p.w < 1.3 * wide
 
 
-def test_the_command_has_the_cover_where_the_thing_is(tmp_path, monkeypatch):
-    film = Film(lambda s: 0)
-    film.path = tmp_path / "a page.mp4"
-    with av.open(str(film.path), "w") as box:
-        box.add_stream("mpeg4", rate=FPS)
-        for packet in box.streams.video[0].encode(av.VideoFrame(64, 64, "yuv420p")):
-            box.mux(packet)
-        box.mux(box.streams.video[0].encode(None))
-    places = [cover.Place(ms, 50, 200 - 0.08 * max(0, ms - 1000), 100, 20) for ms in film.times]
-    told = cover.command(film, [places], [(500, 900)])
-    assert told.startswith('ffmpeg -i "') and 'a page-covered.mp4"' in told and "volume=0:enable='between(t,0.50,0.90)'" in told
-    w, h, x, y = re.search(r"crop=(\d+):(\d+):'([^']+)':'([^']+)'", told).groups()
-    clip = lambda v, low, high: max(low, min(v, high))
-    for p in places:
-        left, upper = (eval(path, {"clip": clip, "t": p.ms / 1000}) for path in (x, y))
-        assert left < p.x - 4 and left + int(w) > p.x + p.w + 4 and upper < p.y - 4 and upper + int(h) > p.y + p.h + 4
+def test_the_new_film_has_the_cover_where_the_thing_is_and_silence_where_it_is_said(tmp_path):
+    file, out = tmp_path / "a page.mp4", tmp_path / "covered.mp4"
+    with av.open(str(file), "w") as box:
+        picture, track = box.add_stream("libx264", FPS, options={"crf": "12"}), box.add_stream("aac", 48000, layout="mono")
+        picture.width, picture.height, picture.pix_fmt = WIDE, HIGH, "yuv420p"
+        for k in range(FPS):
+            box.mux(picture.encode(av.VideoFrame.from_ndarray(PAGE[2 * k : 2 * k + HIGH], "gray").reformat(format="yuv420p")))
+        box.mux(picture.encode(None))
+        sound = av.AudioFrame.from_ndarray(0.2 * np.sin(np.arange(48000)[None] * 0.06).astype(np.float32), "fltp", "mono")
+        sound.sample_rate = 48000
+        for stream in (sound, None):
+            box.mux(track.encode(stream))
+    places = [cover.Place(1000 / FPS * k, 60, 200 - 2 * k, 120, 16) for k in range(FPS)]
+    cover.save(Media(file), [places], [(300, 500)], out)
+    film = Media(out)
+    for frame in film.frames(fmt="gray"):
+        row = 200 - 2 * frame.index
+        under, beside = frame.image[row : row + 16, 60:180], frame.image[row : row + 16, 300:420]
+        assert under.std() < 0.35 * beside.std()
+        assert np.abs(beside.astype(int) - PAGE[2 * frame.index :][row : row + 16, 300:420]).mean() < 8
+    heard = film.audio(48000, 1)[:, 0]
+    assert np.abs(heard[330 * 48 : 470 * 48]).max() < 0.01 < np.abs(heard[700 * 48 : 800 * 48]).max() and not film.warnings
