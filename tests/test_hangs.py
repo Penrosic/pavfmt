@@ -81,3 +81,25 @@ def test_people_on_film_who_are_further_on_after_it():
     assert [(ms, how) for ms, _, how in hangs(stops, SHOT)] == [(1000, "ahead")]
     parted = lambda *views: [{"start": a, "end": b, "data": {"setup": n}} for a, b, n in zip((0, 1400), (1400, 2000), views)]
     assert len(hangs(stops, parted(1, 1))) == 1 and hangs(stops, parted(1, 2)) == []  # the same view after the leap, or another one
+
+
+def grainy(t: float) -> np.ndarray:
+    """Somebody filmed who hardly moves: every picture has its own grain."""
+    noise = np.random.default_rng(round(t * 1000)).normal(0, 3, (270, 480))
+    return np.clip(wall(300 + 6 * np.sin(5 * t)) + noise, 0, 255).astype(np.uint8)
+
+
+def test_a_standstill_in_living_footage_is_a_hang_and_one_picture_shown_twice_is_none():
+    assert hangs(film(lambda t: grainy(held(t, 1, 0.05)), 3, fps=30), SHOT) == []
+    told = hangs(film(lambda t: grainy(held(t, 1, 0.3)), 3, fps=30), SHOT)
+    assert [round(ms) for ms, *_ in told] == [1000] and abs(told[0][1] - 300) < 40
+
+
+def test_a_calm_moment_between_two_key_frames_is_no_hang():
+    """A film that is stored sparingly: the picture sharpens all at once every sixth frame, and hardly anything changes between."""
+    made = film(lambda t: wall(200 * t), 3, fps=30)
+    made.diff = np.array([2.1 if k % 6 == 0 else 0.6 for k in range(90)])
+    made.change = made.diff * 8
+    made.repeat = np.zeros(90, bool)
+    made.diff[44:47], made.repeat[44:47], made.diff[47] = 0.5, True, 2.4
+    assert hangs(made, SHOT) == []

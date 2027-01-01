@@ -14,6 +14,7 @@ STEPS = 4  # of the motion on either side that are looked at
 APART = 15  # ms from one step to the next at the least: a 120th of a second shows too little of it
 MOVES = 4  # of 255, the change in the busiest spot from one frame to the next: noise and grain have less
 VISIBLE = 1.5  # px at 270 lines that a thing falls behind: less is not seen
+ALIVE = 0.4  # of 255: as much changes on average in every picture of living footage
 MEANT, LONGEST = 600, 3000  # ms from which a stop is a freeze somebody wanted: one that goes on where it stopped, and one after which time was lost
 LK = {"winSize": (15, 15), "maxLevel": 3, "criteria": (cv2.TERM_CRITERIA_EPS | cv2.TERM_CRITERIA_COUNT, 20, 0.02)}
 
@@ -41,13 +42,35 @@ def hangs(scan: Scan, shots: list[dict]) -> list[list]:
         begins = ms[:-1][held > 1.4 * np.median(held)] if len(held) else held
         for k in range(STEPS, len(held) - STEPS):
             pace = max(np.median(held[max(0, k - 5) : k]), np.median(held[k + 1 : k + 6]))
-            long = max(1.7 * pace, pace + 28)
+            long = max(2.6 * pace, pace + 28)  # one picture shown twice is nothing anybody sees
             if not long < held[k] < LONGEST or max(held[k - 1], held[k + 1]) > long or held[k] < 2.5 * pace and _steady(begins[np.abs(begins - ms[k]) < 1500], scan.media.frame_ms):
                 continue
-            how = _goes_on(scan, new, k, pace, held[k])
+            how = _goes_on(scan, new, k, pace, held[k]) or _in_film(scan, new, k, held) if _stands(scan, new, k) else None
             if how is not None:
                 found.append([round(float(ms[k]), 1), round(float(held[k]), 1), how])
     return found
+
+
+def _stands(scan: Scan, new: np.ndarray, k: int) -> bool:
+    """Whether nothing at all changes in the hold at new[k]. In a calm moment of a film as much changes as beside it."""
+    beside = [np.median(scan.diff[side]) for side in (new[k - STEPS : k + 1], new[k + 2 : k + 3 + STEPS])]
+    return scan.diff[new[k] + 1 : new[k + 1]].max(initial=0) < 0.35 * min(beside)
+
+
+def _in_film(scan: Scan, new: np.ndarray, k: int, held: np.ndarray) -> str | None:
+    """How it goes on after the hold at new[k] in living footage: there something changes in every picture, so nothing stands by itself. None where others are held as well."""
+    near = np.abs(scan.ms[new] - scan.ms[new[k]]) < 1500
+    near[k : k + 2] = False
+    sides = [scan.diff[new[near & side]] for side in (np.arange(len(new)) < k, np.arange(len(new)) > k)]
+    still = scan.diff[new[k] + 1 : new[k + 1]].max(initial=0)
+    gap = cv2.absdiff(*scan.window(scan.ms[new[k - 1]], scan.ms[new[k]] + 0.02)[2][[0, -1]])
+    if (gap > 0).mean() < 0.5 or gap.std() < 0.5:
+        return None  # drawn: most of it stands still while something moves, or all of it gets lighter alike
+    if (held[near[: len(held)]] > 1.7 * np.median(held[near[: len(held)]])).any() or min(map(len, sides)) < 12 or min(np.percentile(side, 5) for side in sides) < max(ALIVE, 5 * still):
+        return None
+    if scan.diff[new[k + 1]] > 1.5 * np.median(np.concatenate([side[-5:] if n == 0 else side[:5] for n, side in enumerate(sides)])):
+        return "ahead"
+    return "same" if held[k] < MEANT else None
 
 
 def _steady(begins: np.ndarray, frame_ms: float) -> bool:
