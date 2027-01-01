@@ -28,9 +28,13 @@ SELDOM = NEVER | set(
 )
 JOIN = {"and", "or", "but", "so", "because", "und", "oder", "aber", "y", "o", "pero", "et", "ou", "mais"}
 # the few that people really say twice while they look for the next one. "That that", "had had" and "no, no" are none
-LITTLE = set("a an the and or but i we you he she they it my your his her our their to of in on at for with from is are was were if when what how this i'm it's we're they're you're he's she's that's i've we've i'll we'll you'll they'll i'd we'd".split())
+LITTLE = set(
+    """a an the and or but i we you he she they it my your his her our their to of in on at for with from is are was were if when what how this i'm it's we're they're you're he's she's that's i've we've i'll we'll you'll they'll i'd we'd
+    ich und oder ein eine wir zu mit auf von wie es ist el y que del con por para un una como se yo o porque si los es
+    de des les le dans elle et qui c'est je du""".split()  # not "die die", "vous vous", "no no": these are said twice and meant
+)
 CLOSE = set("you it this that is are was were her in on to for from with of at".split())  # with a comma behind them they may end one thought and begin the next: if you want it, it is yours
-TWICE = set("blah very really so no yes yeah that had much many more long far bye ha go come knock well now there okay never again on".split())  # often said twice and meant
+TWICE = set("blah die das sie muy vous nous très ça very really so no yes yeah that had much many more long far bye ha go come knock well now there okay never again on".split())  # often said twice and meant
 REMARK = re.compile(
     r"\b(let me (?:just )?(?:(?:do|try|say|start|take) (?:that|this|it|again|over)|redo)|start (?:(?:that|this|it) )?(?:again|over)|(?:do|try|say|take) (?:that|it|this|that one|this one) again|try again|one more time|once more|again from the top|from the top"
     r"|take (?:two|three|four|2|3|4)|scratch that|messed (?:it |that |this )?up|sorry(?! (?:for|to|about|that|if|i)\b)|oops|whoops|(?:hold|hang) on(?! to\b)|wait(?=,)|wait no|that(?:'s| was| is) (?:not right|wrong|terrible|bad)"

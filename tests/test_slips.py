@@ -65,6 +65,11 @@ def test_what_is_said_again_after_a_filler_goes_with_it():
         ("stutter", "had, um,", True), ("filler", "um,", True), ("start", "Press the, uh,", True), ("filler", "uh,", True)]  # fmt: skip
 
 
+def test_small_words_of_other_languages_said_twice():
+    assert told("Vamos a hablar de de la casa.") == [("stutter", "de", True)] and told("Das ist ein ein Haus.") == [("stutter", "ein", True)]
+    assert told("Vous vous levez tôt, et die die es wissen.") == []
+
+
 def test_a_word_said_twice_in_one_breath_is_a_question_unless_people_mean_it():
     assert told("She went went home. It was really really cold, and far far away.") == [("stutter", "went", False)]
 
