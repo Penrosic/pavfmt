@@ -590,6 +590,35 @@ def test_a_card_that_glides_again_and_again_over_a_page_is_followed_each_time_an
     assert len(runs) == 3 and all(e.data["box_to"][:2] == pytest.approx([270, 120], abs=6) and e.conf > 0.9 for e in runs)
 
 
+def stacked(k: int, ways: tuple[int, ...]) -> np.ndarray:
+    """Dim panels that overlap a little and slide to their places in 18 frames, each landing one frame after the one above it."""
+    frame = np.full((H, W), 8, np.uint8)
+    for i, way in enumerate(ways):
+        x, y = 200 + way * min(18, max(0, 24 + i - k)), 40 + 98 * i
+        cv2.rectangle(frame, (x, y), (x + 125, y + 110), 38, -1)
+        cv2.rectangle(frame, (x, y), (x + 125, y + 110), 58, 2)
+        cv2.putText(frame, "Plan", (x + 12, y + 48), cv2.FONT_HERSHEY_DUPLEX, 1.2, 190, 3)
+    return cv2.GaussianBlur(frame, (7, 7), 1.5)
+
+
+@pytest.mark.parametrize("down", [False, True])
+def test_panels_that_slide_over_each_other_are_told_one_by_one_and_are_no_camera(tmp_path, down):
+    job = moved(tmp_path / "a.mp4", [cv2.resize(f.T, (W, H)) if down else f for f in (stacked(k, (-8, 8, -8, 8)) for k in range(40))])
+    moves = sorted(job.of("move"), key=lambda e: e.data["box_to"][0 if down else 1])
+    assert len(moves) == 4 and not job.of("camera")
+    for i, move in enumerate(moves):
+        assert move.end == pytest.approx((24 + i) * 1000 / 30, abs=34) and move.data["ease"] == "linear"
+
+
+def test_windows_that_pass_while_the_camera_pans_are_no_panels(tmp_path):
+    wall = view(textured(5))
+    wide = np.hstack([wall, wall[:, ::-1]])
+    for x in (150, 400, 650):
+        cv2.rectangle(wide, (x, 150), (x + 110, 420), 235, -1)
+    job = moved(tmp_path / "a.mp4", [wide[:, round(300 * ease_out((k - 8) / 20)) :][:, :W].copy() for k in range(40)])
+    assert not job.of("move") and [e.data["move"] for e in job.of("camera")] == ["pan_right"]
+
+
 @pytest.mark.parametrize("ground", [np.full((H, W), 40, np.uint8), view(textured(3))], ids=["page", "photo"])
 def test_something_small_on_a_long_steady_way_is_one_move(tmp_path, ground):
     job = moved(tmp_path / "a.mp4", [card(ground, 40 + 400 * np.clip((k - 15) / 180, 0, 1), 320, 30, 30) for k in range(210)])

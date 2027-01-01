@@ -1092,6 +1092,111 @@ def _uncovered(s: Stretch, tube: Tube, part: np.ndarray, lean: float) -> Event |
     return _event("appear", max(fit["start"], s.ms[0]), fit["end"], 0.9, s.frame_ms / 2, **data, ease=fit["ease"], curve=fit["alike"])
 
 
+def _panels(s: Stretch) -> list[tuple[Event, slice, tuple[slice, slice]]]:
+    """Panels that slide at the same time, each its own way, with the frames and the cells that each takes up.
+
+    They are looked for before the camera: where they cover most of a page they pass for it, and where they overlap they are one patch to `_tubes`.
+    """
+    found = []
+    busy = np.array([False, *((_cells(s, cv2.absdiff(one, two)) > FAINT).sum() >= 8 for one, two in pairwise(s.luma))])
+    for first, stop in runs(bridged(busy, 2)):
+        if stop - first < 5 or s.ms[stop - 1] - s.ms[first] > LONG_MS:
+            continue
+        a, b, slides = max(0, first - REST), min(len(s), stop + REST), []
+        for down in (False, True):
+            frames = s.luma[a:b].swapaxes(1, 2) if down else s.luma[a:b]
+            boxes = _framed(frames[-1])
+            slides += _whole([e for box in boxes if (e := _slide(s, frames, s.ms[a:b], box, down))], 0 if down else 1, s) if len(boxes) > 1 else []
+        ways = [np.subtract(e.data["box_to"][:2], e.data["box_from"][:2]) for e in slides]
+        if len(slides) < 2 or np.ptp(ways, 0).max() <= 2 * s.ratio:  # what goes as one may be the camera
+            continue
+        beside, places = np.ones((s.h, s.w), bool), []
+        for e in slides:
+            one, two = (np.array(e.data[k]) / s.ratio / CELL for k in ("box_from", "box_to"))
+            (x, y), (u, v) = np.maximum(np.minimum(one, two)[:2].astype(int) - 2, 0), np.ceil(np.maximum(one[:2] + one[2:], two[:2] + two[2:])).astype(int) + 2
+            places.append((slice(y, v), slice(x, u)))
+            beside[y * CELL : v * CELL, x * CELL : u * CELL] = False
+        if beside.any() and (cv2.absdiff(s.luma[a], s.luma[b - 1])[beside] > CLEAR).mean() > 0.01:
+            continue  # the page moves as well
+        found += [(e, slice(first, stop), place) for e, place in zip(slides, places)]
+    return found
+
+
+def _whole(slides: list[Event], side: int, s: Stretch) -> list[Event]:
+    """Panels again from pieces that lie below each other (`side` 1) or beside each other (0) and go the same way together: print on a panel cuts it."""
+    kept: list[Event] = []
+    for e in sorted(slides, key=lambda e: e.data["box_to"][side]):
+        last = kept[-1] if kept else None
+        same = last and all(abs(last.data[k][i] - e.data[k][i]) <= 2 * s.ratio for k in ("box_from", "box_to") for i in (1 - side, 3 - side))
+        if same and max(abs(last.start - e.start), abs(last.end - e.end)) < s.frame_ms and abs(last.data["box_to"][side] + last.data["box_to"][side + 2] - e.data["box_to"][side]) <= 2 * s.ratio:
+            for k in ("box_from", "box_to"):
+                last.data[k][side + 2] = e.data[k][side] + e.data[k][side + 2] - last.data[k][side]
+        else:
+            kept.append(e)
+    return kept
+
+
+def _framed(image: np.ndarray) -> list[tuple[int, int, int, int]]:
+    """x0, y0, x1, y1 of what stands between two long upright edges and is lighter or darker than what is beside it on both sides."""
+    h, w = image.shape
+    edge = (cv2.absdiff(image[:, 3:], image[:, :-3]) > 10).astype(np.uint8)
+    bars = cv2.morphologyEx(edge, cv2.MORPH_OPEN, np.ones((max(10, h // 16), 1), np.uint8))
+    lines = sorted((x + 2 + wide // 2, y, y + tall) for x, y, wide, tall, _ in cv2.connectedComponentsWithStats(bars)[2][1:].tolist() if wide < 12)
+    found = []
+    if len(lines) > 50:  # a grille, print or a dense texture
+        return found
+    for i, (x0, top, bottom) in enumerate(lines):
+        paired: list[tuple[int, int]] = []
+        for x1, low, high in lines[i + 1 :]:
+            a, b = max(top, low), min(bottom, high)
+            if x0 < 4 or x1 + 5 > w or not 0.08 * w < x1 - x0 < 0.8 * w or b - a < max(h / 14, 0.6 * min(bottom - top, high - low)) or any(min(b, v) - max(a, u) > 0.25 * (b - a) for u, v in paired):
+                continue
+            rows = image[a:b].astype(np.float32)
+            left, right = (rows[:, x0 + 3 : x1 - 3].mean() - rows[:, at].mean() for at in (x0 - 4, x1 + 4))
+            if min(abs(left), abs(right)) > 6 and left * right > 0:  # else it is the gap between two
+                steps = np.flatnonzero(np.abs(np.diff(rows[:, x0 + 4 : x1 - 4].mean(1))) > 6) + a + 1
+                cuts = [a]
+                for at in steps.tolist():  # two that come to lie below each other share their sides
+                    if min(at - cuts[-1], b - at) > h / 14:
+                        cuts.append(at)
+                found += [(x0, u, x1, v) for u, v in pairwise([*cuts, b])]
+                paired.append((a, b))
+    return found
+
+
+def _slide(s: Stretch, frames: np.ndarray, ms: np.ndarray, box: tuple[int, int, int, int], down: bool) -> Event | None:
+    """The way of one panel along its rows to where it stands in the last of `frames`, by its middle rows, which others cover least."""
+    x0, y0, x1, y1 = box
+    band = frames[:, y0 + (y1 - y0) // 4 : y1 - (y1 - y0) // 4]
+    whole, third = band[-1][:, x0 - 4 : x1 + 5], (x1 - x0 + 9) // 3
+
+    def find(row: np.ndarray, part: np.ndarray) -> tuple[float, int]:
+        _, like, _, (at, _) = cv2.minMaxLoc(cv2.matchTemplate(row, part, cv2.TM_CCOEFF_NORMED))
+        return like, at
+
+    at = []
+    for row in band:
+        like, x = find(row, whole)
+        if like < 0.65:  # partly out of the picture: by the side that still shows
+            like, x = find(row, whole[:, :third])
+            if like < 0.75 or x + whole.shape[1] < row.shape[1] - 2:
+                like, x = find(row, whole[:, -third:])
+                x -= whole.shape[1] - third
+                if like < 0.75 or x > 2:
+                    return None
+        at.append(x + 4)
+    at, steps = np.array(at, float), np.abs(np.diff(at)).sum()
+    away = np.flatnonzero(np.abs(at - at[0]) > 1), np.flatnonzero(np.abs(at - at[-1]) > 1)
+    if abs(at[0] - at[-1]) < 8 or steps > 1.25 * abs(at[0] - at[-1]) or away[1][-1] + 1 - (away[0][0] - 1) < 4:
+        return None
+    fit = fit_ease(ms, at[:, None], ms[away[0][0] - 1], ms[away[1][-1] + 1], begins=(ms[0], np.inf), ends=(-np.inf, ms[-1]))
+    if fit["rms"] > 1.5 or fit["end"] - fit["start"] < 3 * s.frame_ms:
+        return None
+    places = [[round(float(v) * s.ratio) for v in ((y0, x, y1 - y0, x1 - x0) if down else (x, y0, x1 - x0, y1 - y0))] for x in (at[0], at[-1])]
+    data = {"box_from": places[0], "box_to": places[1], "ease": fit["ease"], "off": round(fit["rms"] * s.ratio, 1), "curve": fit["alike"], "seen": [round(float(v)) for v in fit["seen"]]}
+    return _event("move", fit["start"], fit["end"], 0.9, s.frame_ms, **data | ({"peak": round(fit["peak"])} if fit["ease"] != "linear" else {}))
+
+
 def _instant(s: Stretch, tube: Tube, parts: list[tuple[np.ndarray, float]], known: list[Thing]) -> list[Event]:
     """What changed from one frame to the next."""
     if not parts:
@@ -1847,9 +1952,15 @@ def _stretch(job: Job, a: float, b: float) -> tuple[list[Event], dict]:
     s = Stretch(job, a, b)
     if len(s) < 3:
         return [], {}
+    panels = _panels(s)
+    for _, when, _ in panels:
+        s.hold(when.start - 1, when.stop - 1)
     camera, sways = _camera(s, job)
     active = _activity(s)  # after the camera, which may turn out to have stood still
+    for _, when, place in panels:
+        active[when][(slice(None), *place)] = 0
     things, about = _things(s, active, sways)
+    things += [move for move, *_ in panels]
     within = slice(s.index[0], s.index[-1] + 1)
     pace = np.array([0.0, *(s.moved(i - 1, i) for i in range(1, len(s)))]) / s.frame_ms
     joins = job.of("cut", "transition", "flash")
