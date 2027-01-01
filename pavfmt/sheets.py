@@ -6,7 +6,6 @@ Every picture stays inside the limits of all current readers, so none of them sh
 from __future__ import annotations
 
 import io
-import os
 from collections import defaultdict
 from concurrent.futures import ThreadPoolExecutor
 from functools import lru_cache
@@ -501,7 +500,9 @@ def draw(timeline: dict, job: Job, folder: Path, samples: np.ndarray, rate: int)
         widths[i].add(w - 2)
     for i in stills:
         widths[i].add(None)
-    with ThreadPoolExecutor(max(3, (os.cpu_count() or 4) // 2)) as pool:
+    from .models import THREADS  # here, because `look` needs no model
+
+    with ThreadPoolExecutor(max(3, THREADS)) as pool:
         for f in media.frames(pick=widths):
             for k in stills.get(f.index, ()):
                 store("stills", f"stills/S{names[k]:02d}.webp", shots[k]["start"], shots[k]["end"], lambda image=f.image[None]: full(image), [f.ms])
