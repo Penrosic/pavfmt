@@ -14,6 +14,7 @@ from .hearing import RATE
 FPS, WINDOW, EDGE = 50, 1500, 6  # the beat model reads 30 s at 50 steps a second and is unsure at its edges
 PRICE = 0.2  # what one more section must explain, in bars that differ
 CHANGE = 9.0  # what one more change of loudness must explain, in quarters of a second that are 4 dB off
+CLEAR, FAINT = 1.2, 0.6  # of `turns`: from where on a border between two parts is sure, and is told at all
 SHORT = 0.03  # and more for each bar that it is shorter than four: a loop that takes turns is no change of section
 LATE = 0.008  # s, how far after a click the model puts its beat
 NEED = 0.3  # what a beat must earn, or silence and half beats would fill every run of beats
@@ -553,13 +554,16 @@ def name_sections(cells: np.ndarray, centres: np.ndarray, first: list[int]) -> l
         r["bass"] = r["low"] > max(deep, r["level"]) - 12
         r["level"] -= top
     with_bass = [i for i, r in enumerate(rows) if r["bass"]]
+    for before, r in itertools.pairwise(rows if not with_bass else []):
+        if abs(r["level"] - before["level"]) >= 3:
+            r["label"] = "louder" if r["level"] > before["level"] else "quieter"
     for i, r in enumerate(rows if with_bass else []):
         before, after = rows[i - 1] if i else None, rows[i + 1] if i + 1 < len(rows) else None
         rises = r["rise"] > 3 or before and not before["bass"] and r["level"] > before["level"] + 3
         if not r["bass"]:
             leads = not after or after["bass"] and after["level"] > r["level"] + 2
             r["label"] = "build" if rises and leads else "intro" if i < with_bass[0] else "break" if after or r["bars"] > 4 else "outro"
-        elif before and before["label"] != "intro" and r["level"] > before["level"] + 2:
+        elif before and before["label"] != "intro" and r["level"] > before["level"] + 2 and whole[r["first"]] - top > before["level"] + 2:
             r["label"] = "drop"
         elif not before and after and r["level"] < after["level"] - 6:
             r["label"] = "intro"
@@ -600,7 +604,7 @@ def stops(power: np.ndarray, voice: np.ndarray, beats: np.ndarray, hidden: list[
         else:
             found.append([a, b])
     longest = 8 * np.median(np.diff(beats))
-    return [(float(edges[a]), float(edges[b])) for a, b in found if a and b < len(out) and edges[b] - edges[a] < longest and (np.sort(fall[a:b])[:3] < -35).sum() == 3]
+    return [(float(edges[a]), float(edges[b])) for a, b in found if a and b < len(out) and edges[b] - edges[a] < longest and (np.sort(fall[a:b])[:3] < -28).sum() == 3]  # a last hit may ring on
 
 
 def repeats(apart: np.ndarray) -> float:
@@ -628,6 +632,46 @@ def steps(power: np.ndarray, centres: np.ndarray, start: float, reach: float, mo
         size += weight * (sums[k + 100] - 2 * sums[k] + sums[k - 100]) / 100 * (1 if more else -1)
     best = int(size.argmax())
     return near[best] / 200, float(size[best]), float(size[np.abs(near - start * 200).argmin()])
+
+
+def turns(power: np.ndarray, voice: np.ndarray, centres: np.ndarray) -> np.ndarray:
+    """How much the music changes at every 50 ms, at once and for good: in level, in its bass, or in its bands on average, whichever changes most for its kind.
+
+    The 2.5 s before are held against the 2.5 s after, and count for no more than what half a second on each side differs. Where a voice may hide the
+    music nothing is heard.
+    """
+    rows, kinds = len(power) // 10, [centres > 0, centres < 130, *((centres >= a) & (centres < b) for a, b in itertools.pairwise((130, 400, 1000, 2500, 6000, 20000)))]
+    tone, talk = (np.stack([p[: rows * 10, of].sum(1).reshape(rows, 10).mean(1) for of in kinds], 1) for p in (power, voice))
+    level = hearing.db(tone)
+    level = np.where(tone > 0.06 * talk, np.maximum(level, np.percentile(level, 95, axis=0) - 45), np.nan)
+
+    def change(count: int) -> np.ndarray:
+        around = np.sort(np.lib.stride_tricks.sliding_window_view(np.pad(level, ((count, count), (0, 0)), constant_values=np.nan), count, 0), 2)
+        known = np.isfinite(around).sum(2)
+        middle = np.take_along_axis(around, (0.6 * np.maximum(known - 1, 0)).astype(int)[..., None], 2)[..., 0]
+        middle[known < count / 5] = np.nan
+        return middle[count : count + rows] - middle[:rows]
+
+    lasting, sudden = change(50), change(10)
+    size = np.nan_to_num(np.where(lasting * sudden > 0, np.minimum(np.abs(lasting), 1.3 * np.abs(sudden)), 0))
+    return np.maximum.reduce([size[:, 0] / 5, size[:, 1] / 10, size[:, 2:].mean(1) / 7])
+
+
+def settled(moments: np.ndarray, change: np.ndarray, power: np.ndarray, centres: np.ndarray, at: float, bars: np.ndarray, effects: list[Event]) -> tuple[float, bool] | None:
+    """When a border found in another way really is, in seconds, and whether it is in doubt: at the nearest of the `moments` at which the sound changes, by
+    `change`. A faint one must lie where the border was found. None without one: then there is no border."""
+    far = np.abs(moments - at)
+    clear = (change >= CLEAR) & (far < 1.6)
+    fits = clear if clear.any() else far < 0.3
+    if not fits.any():
+        return None
+    at = float(moments[np.where(fits, far, np.inf).argmin()])
+    line = float(bars[np.abs(bars - at).argmin()])
+    if abs(line - at) >= 0.3:
+        line = None
+    when, size, here = max((steps(power, centres, line or at, 0.4, more) for more in (True, False)), key=lambda s: s[1])
+    near = any(e.start < 1000 * max(at, when) + 500 and e.end > 1000 * min(at, when) - 500 for e in effects)
+    return line if line and (here > 0.5 * size or near) else when, not clear.any()  # an editor may have laid the change beside the bar line
 
 
 def swells(job: Job, power: np.ndarray, voice: np.ndarray, centres: np.ndarray, low: float, high: float) -> list[dict]:
@@ -718,8 +762,9 @@ def swells(job: Job, power: np.ndarray, voice: np.ndarray, centres: np.ndarray, 
     return out
 
 
-def patterns(job: Job, power: np.ndarray, centres: np.ndarray, low: float, high: float) -> list[dict]:
-    """The sections of music whose bars repeat, with their start in seconds. None for other music."""
+def patterns(job: Job, power: np.ndarray, centres: np.ndarray, low: float, high: float, moments: np.ndarray, change: np.ndarray) -> list[dict]:
+    """The sections of music whose bars repeat, with their start in seconds: where the bars become others and the sound changes as well, at one of the
+    `moments` by that `change`. None for other music."""
     downs = np.array([e.start / 1000 for e in job.of("beat") if e.data["down"] and low <= e.start / 1000 < high])
     if len(downs) < 2:
         return []
@@ -739,15 +784,13 @@ def patterns(job: Job, power: np.ndarray, centres: np.ndarray, low: float, high:
     apart = unlike(cells, dipped > 300 * np.diff(bars))
     if repeats(apart) < 0.45:
         return []
-    total, deep = (hearing.db(middle((10 ** (whole[:, :, of] / 10)).sum(2, keepdims=True))[:, 0]) for of in (centres > 0, centres < 130))
-    starts, clear = [0], np.flatnonzero(np.isfinite(total + deep))
-    for i in section_starts(apart)[1:]:  # slow drift can add up to a border where nothing happens
-        before, after = clear[clear < i][-2:], clear[clear >= i][:2]  # bars under an effect tell nothing
-        if not len(before) or not len(after):
-            continue
-        louder, lower = (abs(np.median(x[after]) - np.median(x[before])) for x in (total, deep))
-        if np.nan_to_num(apart[np.ix_(before, after)]).mean() > 0.25 or louder > 2.5 or lower > 5:
-            starts.append(i)
+    starts, told = [0], [(low, False)]
+    for i in section_starts(apart)[1:]:
+        at, doubt = settled(moments, change, power, centres, bars[i], bars, effects) or (None, False)
+        here = at and int(np.abs(bars - at).argmin())  # the bar line next to it, for the names
+        if at and starts[-1] < here < len(whole):
+            starts.append(here)
+            told.append((at, doubt))
     rows = name_sections(whole, centres, starts)
     halves = (10 ** (whole / 10)).sum(2).reshape(-1, 4)  # of each bar
     heard = np.isfinite(halves).sum(1)
@@ -758,13 +801,8 @@ def patterns(job: Job, power: np.ndarray, centres: np.ndarray, low: float, high:
         if r.get("label") == "steady" and len(n) > 3 and abs(np.corrcoef(n, level[n])[0, 1]) > 0.8:
             drift = np.polyfit(n, level[n], 1)[0] * len(level)
             r["label"] = "swells" if drift > 6 else "fades" if drift < -6 else "steady"
-    for before, r in itertools.pairwise(rows):  # an editor may have laid the change beside the bar line
-        line = r["start"] = float(bars[r["first"]])
-        at, size, here = steps(power, centres, line, 0.5 * gap, r["level"] > before["level"])
-        near = (e for e in effects if e.start < 1000 * max(at, line) + 500 and e.end > 1000 * min(at, line) - 500)
-        if size > 12 and here < 0.5 * size and not any(near):
-            r["start"] = at
-    rows[0]["start"] = low
+    for r in rows:
+        r["start"], r["doubt"] = told[starts.index(r["first"])]
     deep = hearing.db(power[int(low * 200) : int(high * 200)][:, centres < 130].sum(1))
     at = int(np.argmax(deep > np.percentile(deep, 75) - 12))
     came = low + at / 200
@@ -785,12 +823,17 @@ def add_sections(job: Job, power: np.ndarray, voice: np.ndarray, centres: np.nda
         else:
             spans.append([e.start / 1000, e.end / 1000])
     for low, high in spans:
-        rows = patterns(job, power, centres, low, high) or swells(job, power, voice, centres, low, high)
+        change = turns(*(p[int(low * 200) : int(high * 200)] for p in (power, voice)), centres)
+        tops = hearing.peaks(change, FAINT, 30)
+        rows = patterns(job, power, centres, low, high, low + tops / 20, change[tops]) or swells(job, power, voice, centres, low, high)
+        beats = np.array([e.start / 1000 for e in job.of("beat") if low <= e.start / 1000 < high])
+        silent = stops(power, voice, beats, job.of("effect"))
+        for r in rows:  # what begins with a stop begins when the music is back
+            r["start"] = next((b for a, b in silent if a - 0.5 < r["start"] < b), r["start"])
         for r, end in zip(rows, [*(r["start"] for r in rows[1:]), high]):
             data = {"level": round(r["level"], 1), "bass": bool(r["bass"])} | ({"label": r["label"]} if "label" in r else {})
-            job.events.append(Event("music", "section", r["start"] * 1000, end * 1000, 0.8, 30, "spectrum per bar", data))
-        beats = np.array([e.start / 1000 for e in job.of("beat") if low <= e.start / 1000 < high])
-        for a, b in stops(power, voice, beats, job.of("effect")):
+            job.events.append(Event("music", "section", r["start"] * 1000, end * 1000, 0.5 if r.get("doubt") else 0.8, 30, "spectrum per bar", data))
+        for a, b in silent:
             job.events.append(Event("music", "stop", a * 1000, b * 1000, 0.8, 60, "level against nearby beats"))
     if spans and not any(e.kind == "section" for e in job.events):
         job.absent.append("changes of section in the music")
@@ -892,13 +935,12 @@ def describe(power: np.ndarray, centres: np.ndarray, beat: bool, alone: np.ndarr
     hits = np.maximum(np.diff(hearing.db(power + power.max() * 1e-6), axis=0), 0).mean(1)
     per_second = alone[hearing.peaks(hits, max(3.0, 4 * np.median(hits[alone[1:]])), 8) + 1].sum() / (alone.sum() / 100)
     power = power[alone]
-    level, share = hearing.db(power.sum(1)), power.mean(0) / power.mean()  # per band
+    share = power.mean(0) / power.mean()  # per band
     bass = hearing.db(power[:, centres < 130].sum() / power.sum())
     bright = float((np.log2(centres) * np.sqrt(share)).sum() / np.sqrt(share).sum())
     words = [f"{per_second:.0f} hits a second"] if per_second >= 0.7 else [] if beat else ["no clear hits"]
     words += ["strong bass" if bass > -4 else "light bass" if bass < -10 else "bass"]
     words += ["bright"] if bright > 10.6 else ["dark"] if bright < 9.4 else []
-    words += ["even level"] if alone.all() and np.percentile(level, 90) - np.percentile(level, 20) < 8 else []
     return ", ".join(words)
 
 

@@ -328,8 +328,11 @@ def test_music_that_is_out_for_a_moment_stops_and_starts_no_section():
     assert [(e.kind, round(e.start, -2), round(e.end, -2)) for e in job.events if e.kind in ("section", "stop")] == [("section", 0, 16000), ("stop", 5000, 5600)]
 
 
-def test_music_without_any_bass_has_no_named_sections():
-    assert sections(*plays([(4, "pad"), (4, "pad drums")])) == [(None, 0.0), (None, 8.0)]
+def test_music_without_any_bass_is_only_louder_or_quieter():
+    job, power, centres = plays([(4, "pad"), (4, "pad drums"), (4, "pad")])
+    power[1600:3200] *= 3
+    power[3200:] *= 2
+    assert sections(job, power, centres) == [(None, 0.0), ("louder", 8.0), ("quieter", 16.0)]
 
 
 def test_a_tone_after_the_music_does_not_hide_it(monkeypatch):
@@ -504,6 +507,34 @@ def test_a_part_that_is_no_louder_is_no_drop():
     song = plays([(4, "bass pad drums"), (4, "pad lead"), (4, "bass pad")])
     song[1][3200:] *= 0.1
     assert "drop" not in [label for label, _ in sections(*song)]
+
+
+@pytest.mark.parametrize("first, name", ((-20, "steady"), (0, "drop")))
+def test_a_part_that_first_gets_quieter_is_no_drop(first, name):
+    levels = np.array([-4.0] * 5 + [first] + [0.0] * 5)
+    parts = music.name_sections(np.broadcast_to(levels[:, None, None], (11, 8, 4)) - 30, np.array([50, 100, 500, 2000]), [0, 5])
+    assert [p["label"] for p in parts] == ["steady", name]
+
+
+def test_a_border_is_told_where_the_sound_changes_and_not_where_only_the_bars_differ():
+    job, power, centres = plays([(6, "bass pad drums"), (6, "bass pad drums")])
+    other = np.roll(np.arange(64), 3)
+    power[2400:, 20:40] = power[2400:, other][:, 20:40]  # other notes, nothing louder, quieter or brighter
+    assert sections(job, power, centres) == [("steady", 0.0)]
+
+
+def test_a_border_that_is_hardly_heard_is_told_with_doubt():
+    job, power, centres = plays([(6, "bass pad drums"), (6, "bass pad drums")])
+    power[2400:] *= 2.3  # 3.6 dB
+    assert sections(job, power, centres) == [("steady", 0.0), ("drop", 12.0)] and [e.conf < 0.6 for e in job.of("section")] == [False, True]
+
+
+def test_a_stop_whose_last_hit_rings_on_is_told_and_the_next_part_begins_after_it():
+    job, power, centres = plays([(6, "pad drums"), (6, "bass pad lead drums")])
+    power[2400:2640] = power[2300:2540] * np.geomspace(0.05, 0.0007, 240)[:, None] + 1e-9  # 1.2 s
+    told = sections(job, power, centres)
+    (stop,) = job.of("stop")
+    assert abs(stop.start - 12000) < 300 and abs(stop.end - 13200) < 300 and abs(told[1][1] - stop.end / 1000) < 0.02
 
 
 def test_a_song_that_opens_without_its_bass_for_less_than_a_bar():
