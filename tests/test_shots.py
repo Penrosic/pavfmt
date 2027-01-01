@@ -138,6 +138,18 @@ def test_pictures_taken_from_one_spot_and_shown_quickly_are_one_shot(tmp_path):
     assert [e[1] for e in events if e[0] == "cut"] == [20, 52]
 
 
+def test_pictures_swapped_in_a_frame_that_stays_are_cuts(tmp_path):
+    """A logo and a line below a window in which pictures change quickly: the frame does not make two pictures alike."""
+    page = np.full((640, 480), 228, np.uint8)
+    cv2.putText(page, "A LOGO", (90, 530), cv2.FONT_HERSHEY_TRIPLEX, 2, 20, 3, cv2.LINE_AA)
+    cv2.putText(page, "and a line of small print below", (100, 590), cv2.FONT_HERSHEY_SIMPLEX, 0.5, 60, 1, cv2.LINE_AA)
+    frames = []
+    for k in range(12):
+        page[:420, 40:440] = cv2.resize(np.random.default_rng(k).integers(0, 255, (14, 14), np.uint8), (400, 420), interpolation=cv2.INTER_CUBIC)
+        frames += [page.copy()] * 4
+    assert [e[1] for e in found(tmp_path / "a.mp4", frames)[0] if e[0] == "cut"] == list(range(4, 48, 4))
+
+
 def test_a_cut_amid_quick_action_is_found(tmp_path):
     def action(seed, k):
         frame = view(textured(seed), dx=8 * k - 80)
