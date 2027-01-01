@@ -73,7 +73,7 @@ def run(job: Job) -> None:
         steady = [f for f in faces if f.stays(tries)]
         _describe(shot, sorted(steady, key=lambda f: -f.box[3]), inside_bars(job, shot.start, shot.end), 1 / ratio)
     if not any(s.data.get("faces") for s in shots):
-        job.absent.append(f"No faces: {len(picks)} frames were searched, at least one per shot.")
+        job.absent.append(f"No faces large and clear enough to be told: {len(picks)} frames were searched, at least one per shot.")
 
 
 def _moments(job: Job, shot: Event) -> list[int]:

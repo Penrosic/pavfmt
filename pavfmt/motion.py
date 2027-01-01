@@ -1640,6 +1640,6 @@ def run(job: Job) -> None:
     for shot in job.of("shot"):
         if any(e.start < shot.end and e.end > shot.start for e in job.of("camera")):  # still in one part of it only
             shot.data = {k: v for k, v in shot.data.items() if k not in ("camera", "sway")}
-    for kind, words in (("camera", "camera movement"), ("move", "things that travel, scale or turn inside a shot"), ("freeze", "frozen footage"), ("speed", "sudden changes of playback speed")):
+    for kind, words in (("camera", "camera movement"), ("move", "things that travel, scale or turn by themselves over a picture that stands still"), ("freeze", "frozen footage"), ("speed", "sudden changes of playback speed")):
         if not job.of(kind):
             job.absent.append(words)

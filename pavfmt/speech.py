@@ -64,7 +64,7 @@ def run(job: Job) -> None:
     if stray := unworded(words, chance, [s for v in unknown.values() for s in v]):
         job.absent.append(f"Words: a voice-like sound with no clear words at {clock(stray)}.")
     if not words:
-        job.absent.append("Voice: nobody speaks or sings words.")
+        job.absent.append("Voice: no words made out, neither spoken nor sung.")
         return
     over = voices.assign(sound, words)
     lines = list(sentences(words))

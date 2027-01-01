@@ -596,7 +596,7 @@ def test_unreadable_pictures_are_said_once_and_leave_a_brief(tmp_path, monkeypat
 def test_no_speech_is_said_only_when_nobody_speaks():
     short = brief.render(timeline(SHOTS, absent=["Voice: 0.5 s of sound is too short to tell."]), [])
     assert "no speech" not in short and "no clear words" in short
-    assert "no speech" in brief.render(timeline(SHOTS, absent=["Voice: nobody speaks or sings words."]), [])
+    assert "no spoken words made out" in brief.render(timeline(SHOTS, absent=["Voice: no words made out, neither spoken nor sung."]), [])
 
 
 def test_a_silent_file_is_not_called_unmeasured():
@@ -632,6 +632,17 @@ def test_pauses_stand_where_they_are_heard():
     text = brief.render(timeline([*shots, *said]), [])
     assert "S02 1.60-1.80\nS03 1.80-3.00\n  said: goes on from S01\n" in text  # in S02 nobody speaks
     assert "said: “0.10 wait (pause 0.50 s) 1.00 for 1.20 it, (pause 0.60 s) [S03] 2.10 go” to 2.50\n" in text
+
+
+def test_the_pace_says_where_the_shots_begin():
+    starts = [0, 1000, 2000, 3000, 4000, 30_000, 60_000]
+    shots = [event("shot", a, b, n=n + 1) for n, (a, b) in enumerate(zip(starts, [*starts[1:], 90_000]))]
+    assert "Shots that begin in each third of the video: 5, 1, 1." in brief.render(timeline(shots, 90_000), [])
+
+
+def test_cuts_against_beats_are_counted_only_while_a_beat_plays():
+    made = timeline(SHOTS) | {"sync": {"beats": {"cuts": 5, "on_beat": 0, "within_ms": 50, "luck": 1.0, "on_purpose": False}}}
+    assert "Beat: none of 5 hard cuts while a beat plays is within 50 ms of it." in brief.render(made, [])
 
 
 def test_scripts_without_spaces_keep_none_and_get_fewer_times():

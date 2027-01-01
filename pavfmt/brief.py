@@ -504,8 +504,8 @@ class Brief:
         if "speech" in has and s["sound"]:
             sung = sum(bool(w["data"].get("sung")) for w in self.of("word"))
             said = many(sum(map(clear, self.of("word"))), "spoken word") + (f" and {many(sung, 'sung word')}" if sung else "")
-            nobody = any(line == "speech" or "nobody speaks" in line for line in self.timeline.get("absent", []))
-            counts.append(f"{said} by {many(len(self.speakers), 'voice')}" if self.speakers else "no speech" if nobody else "no clear words")
+            nobody = any(line == "speech" or line.startswith("Voice: no") for line in self.timeline.get("absent", []))
+            counts.append(f"{said} by {many(len(self.speakers), 'voice')}" if self.speakers else "no spoken words made out" if nobody else "no clear words")
         if "music" in has and s["sound"]:
             tempos = [f"{e['data']['tempo']:g}" for e in self.of("music") if e["data"].get("tempo")]
             counts.append("no music" if not self.of("music") else "music" + (f" at {' then '.join(tempos[:4])} BPM" if tempos else ""))
@@ -1087,18 +1087,18 @@ class Brief:
         lengths = [s["end"] - s["start"] for s in self.shots]
         if "shots" in self.measured and len(lengths) > 2:
             order = sorted(self.shots, key=lambda s: s["end"] - s["start"])
-            third = max(1, len(lengths) // 3)
-            means = [sum(x) / len(x) / 1000 for x in (lengths[:third], lengths[third:-third] or lengths, lengths[-third:])]
+            third = (self.end - self.start) / 3
+            begin = [sum(n <= (s["start"] - self.start) / third < n + 1 for s in self.shots) for n in range(3)]
             lines.append(
                 f"Pace: median shot {median(lengths) / 1000:.2f} s, shortest {clock(min(lengths))} s ({order[0]['id']}), "
-                f"longest {clock(max(lengths))} s ({order[-1]['id']}). Mean by thirds of the video: {means[0]:.2f}, {means[1]:.2f}, {means[2]:.2f} s."
+                f"longest {clock(max(lengths))} s ({order[-1]['id']}). Shots that begin in each third of the video: {begin[0]}, {begin[1]}, {begin[2]}."
             )
         lines += self.looks()
         again = [f"person {who} in {', '.join(ids[:12])}{' and more' if len(ids) > 12 else ''}" for who, ids in sorted(self.faces.items()) if len(ids) > 1]
         if again:
             lines.append(f"Faces that come back: {'; '.join(again[:12])}.")
         if beats := self.sync.get("beats"):
-            line = f"Beat: {beats['on_beat'] or 'none'} of {many(beats['cuts'], 'hard cut')} within {beats['within_ms']} ms of a beat"
+            line = f"Beat: {beats['on_beat'] or 'none'} of {many(beats['cuts'], 'hard cut')} while a beat plays {'are' if beats['on_beat'] > 1 else 'is'} within {beats['within_ms']} ms of it"
             odds = f"{beats['luck']:.0%}" if beats["luck"] >= 0.01 else f"{beats['luck']:.2%}" if beats["luck"] >= 0.0001 else "under 0.01%"
             verdict = "on purpose" if beats["on_purpose"] else "may be luck"
             lines.append(line + (f", as told at each, the others further off: {verdict}, the chance of that many by accident is {odds}." if beats["on_beat"] else "."))
