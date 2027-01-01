@@ -23,6 +23,7 @@ from .pack import Kept
 RATE, STEP = 16000, 512  # the voice detector gives one answer per 512 samples, 32 ms
 WORDS = ("istupakov/cohere-transcribe-2.0-nano-onnx", "973ca64d832712b3f731cf6c3aa6e36235400fe4")
 FILLERS = {"um", "umm", "uh", "uhm", "erm", "er", "hmm", "hm", "mm", "mhm", "ah", "eh", "euh", "äh", "ähm", "eeh", "ehm"}
+ENGLISH_FILLERS = {"um", "er"}  # elsewhere these are words: "um acht", "er sagt", "um carro"
 SHORT_FORMS = {"mr.", "mrs.", "ms.", "dr.", "st.", "vs.", "e.g.", "i.e.", "no.", "prof.", "sr.", "jr."}
 UNSPACED = {"zh", "ja"}  # written without spaces: every token is a word
 COMMAS = (",", ";", ":", "،", "؛", "、", "，", "；", "：")
@@ -334,7 +335,7 @@ def backed(words: list[Word], chance: np.ndarray) -> list[Word]:
             continue
         if silent or w.prob < 0.35:
             w.data["doubt"] = True
-        if plain(w.text) in FILLERS:
+        if (said := plain(w.text)) in FILLERS and (w.language == "en" or said not in ENGLISH_FILLERS):
             w.data["filler"] = True
         kept.append(w)
     return kept

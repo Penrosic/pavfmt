@@ -30,6 +30,12 @@ def test_words_without_a_voice_are_dropped_or_doubted():
     assert [w.data for w in lone] == [{}, {"doubt": True}]
 
 
+@pytest.mark.parametrize("language, marked", (("en", ["um", "er"]), ("de", ["ähm"])))
+def test_what_is_a_word_elsewhere_is_no_filler_there(language, marked):
+    said = [Word(text, i / 2, i / 2 + 0.4, 0.9, language=language) for i, text in enumerate(("um", "acht", "er", *(["ähm"] if language == "de" else [])))]
+    assert [w.text for w in speech.backed(said, np.ones(200)) if "filler" in w.data] == marked
+
+
 def test_real_repeats_are_kept():
     assert speech.stuck("no no no we said no".split()) == set()
     assert speech.stuck("go to go to go to go to sleep".split()) == set(range(8))
