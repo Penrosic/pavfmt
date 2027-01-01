@@ -338,3 +338,12 @@ def test_a_clock_is_told_once_and_a_large_picture_that_changes_every_time():
     (clock,) = changes([1347, 870, 17, 12])
     assert (clock.start, clock.end, clock.data["times"], clock.data["every"]) == (1000, 4000, 4, 1000)
     assert len(changes([100, 100, 700, 500])) == 4
+
+
+def test_a_thing_over_a_still_picture_is_its_own_doing_and_over_a_moving_one_it_may_not_be(tmp_path):
+    def frames(speed):
+        return [card(view(textured(33), dx=speed * k - 60), 240, 300) if k >= 25 else view(textured(33), dx=speed * k - 60) for k in range(55)]
+
+    still, moving = (moved(tmp_path / f"{n}.mp4", frames(n)).of("appear") for n in (0, 3))
+    assert len(still) == 1 and "loose" not in still[0].data
+    assert all(e.data.get("loose") for e in moving)

@@ -110,7 +110,8 @@ def _describe(shot: Event, faces: list[Face], picture: np.ndarray, ratio: float)
     if not faces:
         return
     x, w = picture[0], picture[2] - picture[0]
-    shot.data["size"] = _size(faces[0].box * ratio, picture)
+    if size := _size(faces[0].box * ratio, picture):
+        shot.data["size"] = size
     shot.data["people"] = [
         {
             "person": f.person,
@@ -122,14 +123,18 @@ def _describe(shot: Event, faces: list[Face], picture: np.ndarray, ratio: float)
     ]
 
 
-def _size(face: np.ndarray, picture: np.ndarray) -> str:
+def _size(face: np.ndarray, picture: np.ndarray) -> str | None:
     """The editor's word for how close a shot is, from where the lower edge of the picture cuts the body.
 
     Counted in face heights from the top of the face, so that a tall phone picture and a wide one are judged alike.
+    Nobody frames a person with so much room above: then it is a small whole figure, or a face in the corner of a screen.
     """
-    if face[3] > 0.85 * (picture[3] - picture[1]):
+    if face[3] > picture[3] - picture[1]:
         return SIZES[0][1]
     seen = (picture[3] - face[1]) / face[3]
+    above = (face[1] - picture[1]) / face[3]
+    if above > 2 and above > 0.67 * seen and seen < SIZES[-2][0]:
+        return None
     return next((name for most, name in SIZES[1:] if seen < most), "extreme long shot")
 
 

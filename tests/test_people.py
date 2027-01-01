@@ -42,7 +42,16 @@ def test_size_ignores_the_bars_of_a_letterboxed_clip():
 def test_size_is_where_the_lower_edge_cuts_the_body_in_a_tall_and_in_a_wide_picture():
     said = lambda box, picture: _size(np.array(box, float), np.array(picture))
     for picture in ([0, 0, 1920, 1080], [0, 0, 608, 1080]):
-        at = {below: said([300, 1080 - below * 100, 80, 100], picture) for below in (1.4, 2.6, 4, 6.5, 9)}
+        at = {below: said([300, 540 / (below + 0.5), 80, 1080 / (below + 0.5)], picture) for below in (1.4, 2.6, 4, 6.5, 9)}  # half a face of room above
         assert list(at.values()) == ["close-up", "medium close-up", "medium shot", "medium long shot", "long shot"]
-        assert said([200, 20, 800, 1000], picture) == "extreme close-up"
+        assert said([200, -60, 800, 1200], picture) == "extreme close-up" and said([200, 20, 800, 1000], picture) == "close-up"
         assert said([300, 500, 12, 15], picture) == "extreme long shot"
+
+
+def test_no_size_is_told_when_the_picture_is_not_about_the_person():
+    screen = np.array([0, 0, 1920, 1080])
+    assert _size(np.array([60, 800, 80, 100.0]), screen) is None  # a face in the corner of a screen
+    assert _size(np.array([900, 540, 80, 120.0]), screen) is None  # a small drawn figure with a large head
+    shot = Event("picture", "shot", 0, 1000)
+    _describe(shot, [face(60, 800, 100)], screen, 1)
+    assert shot.data["faces"] == 1 and "size" not in shot.data

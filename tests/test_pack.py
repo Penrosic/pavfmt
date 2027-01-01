@@ -1030,3 +1030,23 @@ def test_copies_of_a_job_share_what_one_of_them_worked_out(video, tmp_path):
     for _ in range(2):  # a failure is told to everyone who asks
         with pytest.raises(ZeroDivisionError):
             job.once(broken)
+
+
+def test_over_a_picture_that_moves_only_texts_laid_on_it_and_drawn_pages_keep_their_things():
+    from types import SimpleNamespace
+
+    from pavfmt.core import Event
+    from pavfmt.things import sift
+
+    def event(kind, start, long=100, **data):
+        return Event("picture", kind, start, start + long, 0.95, 16, "motion", data)
+
+    shots = [event("shot", 0, 5000, made="scene"), event("shot", 5000, 5000, made="graphics"), event("shot", 10000, 9000, living=0.6)]
+    texts = [Event("text", "text", 0, 900, 1, 0, "text", {"text": "SALE", "role": "title"}), Event("text", "text", 0, 900, 1, 0, "text", {"text": "EXIT", "role": "scene"})]
+    flare, sign, title, still = event("appear", 100, loose=True), event("move", 200, loose=True, what="“EXIT”"), event("move", 300, loose=True, what="“SALE”"), event("appear", 400)
+    passing, page, somebody, perhaps = event("move", 2000, 2500), event("appear", 6000, loose=True), event("move", 11000, 2500), event("appear", 12000)
+    job = SimpleNamespace(events=[*shots, *texts, event("camera", 1900, 2800, move="zoom_out"), flare, sign, title, still, passing, page, somebody, perhaps])
+    job.of = lambda *kinds: [e for e in job.events if e.kind in kinds]
+    sift(job)
+    assert job.events[6:] == [title, still, page, perhaps] and [e.conf for e in job.events[6:]] == [0.95, 0.95, 0.5, 0.5]
+    assert not any("loose" in e.data for e in job.events)

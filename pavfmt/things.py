@@ -8,11 +8,36 @@ import cv2
 import numpy as np
 
 if TYPE_CHECKING:
-    from .core import Event
+    from .core import Event, Job
     from .scan import Scan
 
 KINDS = ("move", "appear", "vanish", "change")
+SLOW_MS = 1300
+LIVING = 0.2  # share of a shot that is hardly ever at rest
 SAME = 40  # how far from its main colour a pixel of the thing may be, summed over red, green and blue
+
+
+def sift(job: Job) -> None:
+    """Leave out what nobody would see as a thing of its own.
+
+    Where the picture around it moves as well, only a text that was laid on it is sure to be one. On a drawn page the rest stays as a guess.
+    """
+    shots, moves, laid = job.of("shot"), job.of("camera"), {f"“{e.data['text']}”" for e in job.of("text") if e.data.get("role") != "scene"}
+    kept = []
+    for e in job.events:
+        if e.kind in KINDS and "times" not in e.data and "light" not in e.data:
+            shot = next((s.data for s in shots if s.start <= e.start < s.end), {})
+            middle = (e.start + e.end) / 2
+            lives = shot.get("living", 0) > LIVING
+            slow = e.end - e.start > SLOW_MS and (lives or any(c.start < middle < c.end for c in moves))  # drawn things arrive quickly: this is somebody, or the view, going by
+            loose = e.data.pop("loose", False) or slow
+            if e.data.get("what") not in laid:
+                if loose and shot.get("made") != "graphics":
+                    continue
+                if loose or lives:
+                    e.conf = min(e.conf, 0.5)
+        kept.append(e)
+    job.events[:] = kept
 
 
 def tint(events: list[Event], scan: Scan, size: tuple[int, int]) -> None:

@@ -1132,7 +1132,11 @@ def _things(s: Stretch, active: np.ndarray, sways: bool) -> tuple[list[Event], d
         for tube in group:
             if not one(tube, known):
                 living[tube.cells] = True
-    events = _ticks(_loops(s, events), (s.w * s.ratio, s.h * s.ratio)) + _light(s, whole) + pulses
+    events = _ticks(_loops(s, events), (s.w * s.ratio, s.h * s.ratio))
+    for e in events:
+        if not _stands(s, e):
+            e.data["loose"] = True  # for `things.sift`, which knows what is a text
+    events += _light(s, whole) + pulses
     _series(events, s.frame_ms)
     return events, {"living": round(float(living.mean()), 2)}
 
@@ -1184,15 +1188,32 @@ def _loops(s: Stretch, events: list[Event]) -> list[Event]:
     return out
 
 
+def _stands(s: Stretch, e: Event) -> bool:
+    """Just before or just after, the picture around a thing stands still. If not, the camera, a light or somebody in the picture may have done what it seems to do."""
+    near, first, last = max(2, round(250 / s.frame_ms)), int(np.searchsorted(s.ms, e.start - 1)) - 2, int(np.searchsorted(s.ms, e.end + 1)) + 1
+    outside = np.ones((s.h, s.w), bool)
+    for key in ("box", "box_from", "box_to"):
+        if key in e.data:
+            x, y, w, h = (round(v / s.ratio) for v in e.data[key])
+            outside[max(0, y - 2 * CELL) : max(0, y + h + 2 * CELL), max(0, x - 2 * CELL) : max(0, x + w + 2 * CELL)] = False
+    for a, b in ((first - near, first), (last, last + near)):
+        if a < 0 or b >= len(s):
+            continue
+        gap, slope = cv2.absdiff(s.luma[a], s.luma[b]), cv2.morphologyEx(s.luma[a], cv2.MORPH_GRADIENT, BLOCK)
+        rough = outside & (slope > 2 * CLEAR)
+        if gap[rough].sum(dtype=float) < 0.18 * slope[rough].sum(dtype=float) if rough.sum() > 30 else not outside.any() or (gap[outside] > CLEAR).mean() < 0.03:
+            return True
+    return False
+
+
 def _ticks(events: list[Event], size: tuple[float, float]) -> list[Event]:
     """Small events worth telling: a clock or a counter is one thing that changes so often, and what is a hair wide does not travel."""
     out, places = [], []
     for e in sorted(events, key=lambda e: e.start):
         box = e.data.get("box") or [max(sides) for sides in zip(e.data["box_from"], e.data["box_to"])]
-        if e.kind == "move":
-            if min(box[2:]) >= 0.008 * min(size):
-                out.append(e)
-        elif e.kind != "change" or "times" in e.data or box[2] * box[3] > 0.005 * size[0] * size[1]:
+        if min(box[2:]) < 0.008 * min(size) and (e.kind == "move" or e.data["style"] not in ("cut", "wipe")):
+            continue
+        if e.kind != "change" or "times" in e.data or box[2] * box[3] > 0.005 * size[0] * size[1]:
             out.append(e)
         elif same := next((p for p in places if _overlap(p[0].data["box"], box) > 0.3), None):
             same.append(e)
