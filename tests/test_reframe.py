@@ -3,6 +3,7 @@ from fractions import Fraction
 from types import SimpleNamespace
 
 import av
+import cv2
 import numpy as np
 import pytest
 
@@ -214,6 +215,29 @@ def test_the_new_video_has_every_frame_at_its_time_and_the_same_sound(clip, tmp_
     assert packets(new) == packets(clip)
     text = written(chains(ways, clip, kind_of(clip), target, 0))
     assert text.startswith("crop=102:180:x='between(t,") and text.endswith("scale=108:192:flags=lanczos,format=yuv420p,setsar=1")
+
+
+def test_a_film_of_two_halves_has_both_of_them_and_nobody_is_stretched(tmp_path):
+    path, target = tmp_path / "two.mp4", (180, 320)
+    picture = np.full((180, 320, 3), (200, 30, 30), np.uint8)
+    picture[:, 160:] = (30, 30, 200)
+    for x in (60, 260):
+        cv2.circle(picture, (x, 75), 20, (255, 255, 255), -1)
+    with av.open(str(path), "w") as box:
+        v = box.add_stream("libx264", rate=25, options={"crf": "5"})
+        v.codec_context.width, v.codec_context.height, v.codec_context.pix_fmt = 320, 180, "yuv420p"
+        for _ in range(5):
+            box.mux(v.encode(av.VideoFrame.from_ndarray(picture, "rgb24")))
+        box.mux(v.encode(None))
+    way = decide(shot([lambda k: (44, 55, 32), lambda k: (244, 55, 32)], size=(320, 180), to=target), target)
+    assert way.way == "halves"
+    film([way], Media(path), target, tmp_path / "new.mp4")
+    new = next(iter(Media(tmp_path / "new.mp4").frames())).image
+    for half, colour in ((new[:160], 0), (new[160:], 2)):
+        assert half[150, 90, colour] > 120 > half[150, 90, 2 - colour]
+        white = half.min(2) > 180
+        wide, high = white.any(0).sum(), white.any(1).sum()
+        assert wide > 30 and abs(wide - high) < 4
 
 
 def test_the_command_says_what_it_keeps_and_remembers_what_was_asked(clip, tmp_path, monkeypatch, capsys):

@@ -618,7 +618,7 @@ def chains(ways: list[Way], media: Media, kind: Kind, target: tuple[int, int], b
             steps = [f"crop={size[0]}:{size[1]}:x='{x}':y='{y}'", f"scale={place[2]}:{place[3]}:flags=lanczos"]
         parts.append((place, rows, [*steps, colours, "setsar=1"]))
     full = [n for n, (place, _, _) in enumerate(parts) if place == (0, 0, *target)]
-    bare = any(p.place[2] * p.place[3] * len(w.panes) < target[0] * target[1] for w in ways for p in w.panes)
+    bare = not full or any(p.place[2] * p.place[3] * len(w.panes) < target[0] * target[1] for w in ways for p in w.panes)
     if len(parts) == 1 and not bare:
         return [(["in"], first + parts[0][2], ["out"])]
     if bare:  # a small, blurred copy of the middle of the picture lies under what does not fill the new one
