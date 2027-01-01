@@ -14,7 +14,7 @@ One clock: milliseconds from the first shown frame, or from the first sound wher
 
 Every event: `id`, `track`, `kind`, `start`, `end`, `conf` (0 to 1), `err` (plus or minus, ms), `by` (what measured it), `data`.
 Boxes are `[x, y, w, h]` in source pixels. Levels are dB. Pan runs from -1 (left) to 1 (right).
-`ease` is one of: too short to tell, linear, in (starts slowly), out (ends slowly), in-out, overshoot (once past the target and back), spring (swings several times). `curve` lists every one that fits as well.
+`ease` is one of: too short to tell, uneven, linear, in (starts slowly), out (ends slowly), in-out, overshoot (once past the target and back), spring (swings several times). `curve` lists every one that fits as well.
 `style`, `enter` and `exit` are one of: cut (all at once), pop (grows from small, or shrinks away), fade, slide, wipe, type (letter by letter, text only).
 
 | track | kind | data |
@@ -24,7 +24,7 @@ Boxes are `[x, y, w, h]` in source pixels. Levels are dB. Pan runs from -1 (left
 | picture | `cut` | `frame`, first frame of the new shot. `start` equals `end`. `jump_cut`: the same scene goes on, frames were taken out. `punch_in`: how much larger the picture is after it |
 | picture | `transition` | `type`: dissolve, wipe, push, whip, zoom, fade_in, fade_out. `direction` |
 | picture | `flash` | `colour` |
-| picture | `camera` | `move`: pan_left, pan_right, tilt_up, tilt_down, zoom_in, zoom_out, rotate, shake, forward and back (it travels through depth, which is no zoom). `amount`: pixels for pans, tilts and shake, a ratio for zooms, degrees for rotate. `centre`: [x, y] a zoom goes towards. `ease`, `curve`, `made_by`: camera, edit, unknown. `evidence`: why. `fixed`: a box that stays put while the page slides |
+| picture | `camera` | `move`: pan_left, pan_right, tilt_up, tilt_down, zoom_in, zoom_out, rotate, shake, forward and back (it travels through depth, which is no zoom). `amount`: pixels for pans, tilts and shake, a ratio for zooms, degrees for rotate. `centre`: [x, y] a zoom goes towards. `part`: the only box that is enlarged while the rest stands still. `ease`, `curve`, `made_by`: camera, edit, unknown. `evidence`: why. `fixed`: a box that stays put while the page slides |
 | picture | `move` | something travels, scales or turns inside the shot: `box_from`, `box_to`, `scale`, `rotate`, `ease`, `curve`, `overshoot`, `peak` (ms of top speed), `what`, `cut_off`: the shot ends before the move does, `colour`: its main colour, when it has one |
 | picture | `appear`, `vanish`, `change` | `box`, `style`, `what`, `colour`. `light`: the whole picture is this many times as bright afterwards, as when a page dims behind a window that opens, or when the sun comes out. `turns`: light to dark or dark to light, when the whole picture changes sides at once. `times`: what comes and goes, pulses or flickers is told once, with how often and, when it keeps a beat, `every` how many ms. A `move` with `times` goes to and fro. With `style` wipe it stands still and is uncovered from one side, as a bar that grows: `direction`, `ease`. `series` [2, 4]: the second of four things alike that come in at a steady pace, `gap` ms apart |
 | picture | `freeze` | nothing at all changes |

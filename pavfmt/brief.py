@@ -88,7 +88,7 @@ def many(n: int, one: str, more: str | None = None) -> str:
 
 def ease(name: str) -> str:
     plain = {"linear": "constant speed", "in": "speeding up", "out": "slowing down", "in-out": "slow at both ends"}
-    plain |= {"overshoot": "goes past the target and comes back", "spring": "springs around the target before it rests"}
+    plain |= {"uneven": "at an uneven speed", "overshoot": "goes past the target and comes back", "spring": "springs around the target before it rests"}
     return plain.get(name, name)
 
 
@@ -131,6 +131,7 @@ def tell(e: dict, link: str = "", where=box, way=way) -> str:
         amount = d.get("amount")
         unit = "" if amount is None else f" x{amount:.2f}" if "zoom" in d["move"] else f" {amount:.0f}°" if d["move"] == "rotate" else f" {amount:.0f} px"
         parts.append(MOVES.get(d["move"], d["move"]) + unit)
+        parts += [f"only what is in {box(d['part'])}, the rest stands still"] if d.get("part") else []
         parts += [f"towards {where(d['centre']).removeprefix('off ')}"] if d.get("centre") else []
         parts += [ease(d["ease"])] if d.get("ease") else []
         parts += ["made in the edit"] if d.get("made_by") == "edit" else ["made by the camera"] if d.get("made_by") == "camera" else []

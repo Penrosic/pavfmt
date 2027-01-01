@@ -1553,11 +1553,16 @@ def _camera(s: Stretch, job: Job) -> tuple[list[Event], bool]:
                 event.data |= {"made_by": "edit", "fixed": fixed, "evidence": "content slides, as a page scrolls, while the part in `fixed` stays put"}
             event.conf = float(np.clip(np.median(job.scan.trust[s.index[a : b + 1]]), 0, 0.6 if wild else 0.95))
             if last and last[0].end > event.start:  # a slow end may be drawn out too far, but not past the point where the next one begins
+                if event.end - last[1] < 1.5 * s.frame_ms:
+                    continue  # the same move once more
                 last[0].end, event.start = min(last[0].end, last[1]), max(event.start, last[1])
             last = event, float(s.ms[b])
             events.append(event)
             rim = _carries(s, a, b) * (3 if fixed else 1)  # bars of a page may hold its border
-            along[id(event)] = rim, _as_one(s, a, b) if k == "zoom" and rim < 5 else None
+            asked = k == "turn" or k == "zoom" and rim < 5
+            along[id(event)] = rim, _as_one(s, a, b) if asked else None
+            if k == "zoom" and rim < 2 and (along[id(event)][1] or 0) >= 0.7 and (part := _grown(s, a, b)):
+                event.data["part"] = part
     zooms = [e for e in events if e.data["move"].startswith("zoom")]
     events = _believed([(e, *along[id(e)]) for e in events if not any(_shifts(z, e, short * s.ratio) for z in zooms)])
     return events + ([] if wild else _trembles(s, job, shakes)), sways
@@ -1611,8 +1616,19 @@ def _as_one(s: Stretch, a: int, b: int) -> float | None:
     return float(np.median(shares)) if shares else None
 
 
+def _grown(s: Stretch, a: int, b: int) -> list[int] | None:
+    """The box that changes while something is enlarged, when a good part of the frame around it stands still."""
+    rows, cols = np.nonzero(cv2.absdiff(cv2.blur(s.luma[a], (3, 3)), cv2.blur(s.luma[b], (3, 3))) > CLEAR)
+    if not len(rows):
+        return None
+    (x0, x1), (y0, y1) = (np.percentile(v, (1, 99)) for v in (cols, rows))
+    if (x1 - x0) * (y1 - y0) > 0.75 * s.w * s.h:
+        return None
+    return [round(float(v) * s.ratio) for v in (x0, y0, x1 - x0, y1 - y0)]
+
+
 def _believed(moves: list[tuple[Event, float, float | None]]) -> list[Event]:
-    """Camera moves told for what they are, each given with how well the border goes along and, for a zoom, how much of the picture grows as one.
+    """Camera moves told for what they are, each given with how well the border goes along and, where it was asked, how much of the picture goes as one.
 
     The whole picture goes along with a pan or a turn. Where the border does not, something in front of it moves: that stays a guess. A zoom may fill
     a part of the frame only, but all of it grows as one. What does not is a camera on its way through depth, and the small pans and turns in that are not told.
@@ -1620,10 +1636,12 @@ def _believed(moves: list[tuple[Event, float, float | None]]) -> list[Event]:
     kept: list[Event] = []
     for e, along, one in moves:
         move = e.data["move"]
+        if move == "rotate" and (along < 1 or (one or 0) < 0.35):
+            continue  # roofs and counters slant another way as a camera goes past them, and the walls stay upright
+        if move == "rotate" and one < 0.7:
+            e.conf = min(e.conf, 0.5)
         if along < 2 and (one or 0) < 0.7:
-            if move == "rotate" and along < 1:
-                continue
-            if one is not None and e.data["amount"] > 1.15:
+            if move.startswith("zoom") and one is not None and e.data["amount"] > 1.15:
                 way = "forward" if move == "zoom_in" else "back"
                 e.data = {"move": way, "made_by": "camera", "evidence": "near and far things grow by different amounts, as when a camera travels or something comes closer"}
             e.conf = min(e.conf, 0.5)
@@ -1693,6 +1711,8 @@ def _stroke(s: Stretch, k: str, lines: dict, line: np.ndarray, a: int, b: int, t
         shift = [lines[c][b] - lines[c][a] for c in "xy"]
         data["centre"] = [round(float(c - d / np.expm1(travel / unit["zoom"])) * s.ratio) for c, d in zip(centre, shift)]
     off = fit["rms"] * s.ratio
+    if fit["ease"] == "linear" and fit["rms"] > 0.03 * abs(travel):
+        data["ease"] = "uneven"
     if wild:
         maker, why = "unknown", "parts of the picture move at different speeds, as when a view travels through depth"
     elif fit["rms"] < 0.15 and (k == "zoom" or end - start < 600):
@@ -1756,7 +1776,7 @@ def _stretch(job: Job, a: float, b: float) -> tuple[list[Event], dict]:
     joins = job.of("cut", "transition", "flash")
     things = [e for e in things if e.data.get("style") != "cut" or not any(j.start - 100 < e.start < j.end + 100 for j in joins)]
     freezes = _freezes(s, job, active, pace)
-    speeds = _speeds(s, pace, job.scan.diff[s.index])
+    speeds = [] if sways else _speeds(s, pace, job.scan.diff[s.index])  # a hand never pans evenly
     if speeds:  # one steady drift seen at changing speed
         ends = [-np.inf, *(f.start + 1 for f in freezes), np.inf]
         for low, high in zip(ends, ends[1:]):  # a frozen picture does not drift

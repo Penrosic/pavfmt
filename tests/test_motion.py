@@ -401,7 +401,7 @@ def test_a_page_that_is_enlarged_inside_a_frame_that_stands_still_is_a_zoom(tmp_
         return picture
 
     (zoom,) = surely(moved(tmp_path / "a.mp4", [at(k) for k in range(50)]), "camera")
-    assert zoom.data["move"] == "zoom_in"
+    assert zoom.data["move"] == "zoom_in" and zoom.data["part"] == pytest.approx([W / 12, H / 5, W * 5 / 6, H * 3 / 5], abs=16)
 
 
 def test_a_pan_that_lands_slowly_ends_where_the_way_back_begins(tmp_path):
@@ -448,3 +448,29 @@ def test_a_card_that_rises_a_little_while_it_fades_in_still_moves(tmp_path):
 
     (rise,) = moved(tmp_path / "a.mp4", [frame(k) for k in range(60)]).of("move")
     assert rise.data["box_from"][1] - rise.data["box_to"][1] == pytest.approx(50, abs=8)
+
+
+def test_a_pan_past_slanted_things_turns_nothing_and_a_real_turn_is_told(tmp_path):
+    far, near = textured(61), textured(62)
+
+    def past(k):  # near things go by faster than far ones, as when a camera moves past a row of stalls
+        picture = view(far, 1.3, dx=80 - 2 * k)
+        for band in range(4):
+            picture[H * band // 8 + H // 2 : H * (band + 1) // 8 + H // 2] = view(near, 1.3, dx=110 - (3 + band) * k)[H * band // 8 + H // 2 : H * (band + 1) // 8 + H // 2]
+        return picture
+
+    def turned(k):
+        return cv2.warpAffine(far, cv2.getRotationMatrix2D((350, 450), 0.25 * k, 1.3) - np.array([[0, 0, 110], [0, 0, 130]]), (W, H))
+
+    assert not [e for e in surely(moved(tmp_path / "past.mp4", [past(k) for k in range(45)]), "camera") if e.data["move"] == "rotate"]
+    (turn,) = surely(moved(tmp_path / "turn.mp4", [turned(k) for k in range(45)]), "camera")
+    assert turn.data["move"] == "rotate" and abs(turn.data["amount"]) == pytest.approx(11, abs=0.5)
+
+
+def test_only_an_even_pan_has_a_constant_speed_and_no_move_ends_before_it_begins(tmp_path):
+    picture = np.hstack([textured(k) for k in (63, 64)])
+    for name, way in (("even", lambda k: 5 * k), ("uneven", lambda k: 5 * k + 26 * np.sin(k / 5))):
+        frames = [cv2.warpAffine(picture, np.float32([[1, 0, -60 - way(k)], [0, 1, -100]]), (W, H)) for k in range(75)]
+        moves = moved(tmp_path / f"{name}.mp4", frames).of("camera")
+        pans = [e for e in moves if e.data["move"] == "pan_right"]
+        assert pans and all(e.end > e.start for e in moves) and any(e.data["ease"] == "linear" for e in pans) == (name == "even")
