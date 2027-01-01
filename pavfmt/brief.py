@@ -29,6 +29,7 @@ FLURRY = 250  # ms. Three and more shots in a row that are no longer are told as
 FULL = 3  # detail levels: 3 word times, 2 every event, 1 events merged, 0 one line per lane
 UNSURE = 0.6
 SURE = 0.8  # from here on a movement is told with its figures
+OUT_OF_BLUR, INTO_BLUR = "sharpens out of a blur", "goes into a blur"
 GUESS = 0.3  # names a model gives to a sound with less than this are mostly wrong
 
 MOVES = {
@@ -139,7 +140,7 @@ def tell(e: dict, link: str = "", where=box, way=way) -> str:
         parts += ["made in the edit"] if d.get("made_by") == "edit" else ["made by the camera"] if d.get("made_by") == "camera" else []
     elif kind == "move":
         path = f" {way(d['box_from'], d['box_to'])}" if "box_from" in d and "box_to" in d else ""
-        verb = f"moves to and fro{_again(d)}" if "times" in d else f"arrives ({d['arrives']})" if d.get("arrives") else "moves"
+        verb = f"moves to and fro{_again(d)}" if "times" in d else f"arrives ({OUT_OF_BLUR if d['arrives'] == 'blur' else d['arrives']})" if d.get("arrives") else "moves"
         parts.append(f"{thing(d)} {verb}{path}")
         parts += [_scale(d["scale"])] if d.get("scale") else []
         parts += [f"turns {d['rotate']:.0f}°"] if d.get("rotate") else []
@@ -155,12 +156,14 @@ def tell(e: dict, link: str = "", where=box, way=way) -> str:
         if "times" in d:
             verb, style = ("blinks" if style in ("cut", None) else "comes and goes") + _again(d), None if style == "cut" else style
         style = f"{style} {d['direction']}" if style and d.get("direction") else style
+        style = (INTO_BLUR if kind == "vanish" else OUT_OF_BLUR) if style == "blur" else style
         parts.append(f"{thing(d)} {verb}" + (f" ({style})" if style else "") + (f" {_at(where(d['box']))}" if "box" in d else ""))
         if "series" in d:
             n, of = d["series"]
             parts.append(f"first of {of} alike, {d['gap']} ms apart" if n == 1 else f"{n} of {of}")
     elif kind == "transition":
         tone = f" {'to' if d.get('type') == 'fade_out' else 'from'} {d['colour']}" if d.get("colour") else ""
+        tone += " into a blur" if d.get("blur") else ""
         parts.append(f"{d.get('type', 'join').replace('_', ' ')}{tone}" + (f" {d['direction']}" if d.get("direction") else ""))
     elif kind == "flash":
         parts.append(f"{d.get('colour', '')} flash".strip())
@@ -181,8 +184,8 @@ def tell(e: dict, link: str = "", where=box, way=way) -> str:
         parts += [f"runs to the {scrolls['to']} at {scrolls['per_second']} px a second" + ", over and over" * scrolls["repeats"]] if scrolls else []
         parts += [d["role"]] if d.get("role") not in (None, "caption") else []
         took = lambda ms, side: f" in the {side} {ms / 1000:.1f} s" if ms >= 300 else ""  # shorter ones nobody notices
-        parts += [f"enters by {d['enter']}{took(d.get('enter_ms', 0), 'first')}"] if d.get("enter") not in (None, "cut") else []
-        parts += [f"leaves by {d['exit']}{took(d.get('exit_ms', 0), 'last')}"] if d.get("exit") not in (None, "cut") else []
+        parts += [f"{OUT_OF_BLUR if d['enter'] == 'blur' else 'enters by ' + d['enter']}{took(d.get('enter_ms', 0), 'first')}"] if d.get("enter") not in (None, "cut") else []
+        parts += [f"{INTO_BLUR if d['exit'] == 'blur' else 'leaves by ' + d['exit']}{took(d.get('exit_ms', 0), 'last')}"] if d.get("exit") not in (None, "cut") else []
     elif kind == "speech":
         parts.append(f"“{d['text']}”")
         parts += [str(d["tone"])] if d.get("tone") else []

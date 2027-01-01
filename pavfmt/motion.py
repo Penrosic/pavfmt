@@ -79,30 +79,31 @@ def fit_ease(ms: np.ndarray, values: np.ndarray, first: float, last: float, begi
     total = weight @ (centred**2).sum(1)
     begin, length = np.full(count, float(first)), np.full(count, max(last - first, 1.0))
     reach_t, reach_l = np.full(count, max(length[0] * 0.6, 60)), np.full(count, 0.9)
-    rows, steps = np.arange(count)[:, None], np.linspace(-1, 1, 9)
+    steps, alive, best = np.linspace(-1, 1, 9), np.arange(count), np.full(count, np.inf)
     for turn in range(8):
         if turn == 4:  # the fast end of a curve is found by now: with that held tight, the slow end may still be far from here
             wide, tight = np.maximum(0.5 * length, 60), np.full(count, 25.0)
             into, out = FAMILY == "in", FAMILY == "out"  # one that swings fits almost anywhere: it goes on as it was
             reach_t = np.where(into, wide, np.where(out, tight, reach_t))
             reach_l = np.where(into, tight, np.where(out, wide, reach_l * length))
-        t = begin[:, None, None] + reach_t[:, None, None] * steps[None, :, None]
+            alive = np.flatnonzero(best <= 25 * best.min() + 0.1)  # the rest is too far off to win
+        t = begin[alive, None, None] + reach_t[alive, None, None] * steps[None, :, None]
         if turn < 4:
-            l = length[:, None, None] * np.exp(reach_l[:, None, None] * steps[None, None, :])
+            l = length[alive, None, None] * np.exp(reach_l[alive, None, None] * steps[None, None, :])
         else:
-            l = np.maximum((begin + length)[:, None, None] + reach_l[:, None, None] * steps[None, None, :] - t, 1)
-        t, l = (x.reshape(count, -1) for x in np.broadcast_arrays(t, l))
+            l = np.maximum((begin + length)[alive, None, None] + reach_l[alive, None, None] * steps[None, None, :] - t, 1)
+        t, l = (x.reshape(len(alive), -1) for x in np.broadcast_arrays(t, l))
         at = np.clip((ms - t[..., None]) / l[..., None], 0, 1) * LAST
         low = np.minimum(at.astype(int), LAST - 1)
-        spot = low + rows[..., None] * (LAST + 1)
+        spot = low + alive[:, None, None] * (LAST + 1)
         e = TABLE.take(spot) * (low + 1 - at) + TABLE.take(spot + 1) * (at - low)
         gone = e[..., 0].copy()
         e -= (e @ weight)[..., None]
         power = e**2 @ weight
         left = np.where(power < 1e-8, total, total - ((e @ (weight[:, None] * centred)) ** 2).sum(-1) / np.maximum(power, 1e-9))
         left[(t < begins[0]) | (t > begins[1]) | (t + l < ends[0]) | (t + l > ends[1]) | (gone > hidden)] = np.inf
-        pick = left.argmin(1)
-        begin, length, best = t[rows[:, 0], pick], l[rows[:, 0], pick], left.min(1)
+        pick, row = left.argmin(1), np.arange(len(alive))
+        begin[alive], length[alive], best[alive] = t[row, pick], l[row, pick], left[row, pick]
         reach_t, reach_l = reach_t * 0.37, reach_l * 0.37
     rms = np.sqrt(np.clip(best, 0, 1e9))
     if leaves:
@@ -182,6 +183,13 @@ class Stretch:
 
     def carry(self, i: int, j: int) -> np.ndarray:
         return self.path[j] @ self.back[i]
+
+    def hold(self, a: int, b: int) -> None:
+        """The picture stood still from frame a to b after all: what seemed to carry it was something large in front."""
+        self.path[b:] = self.path[b:] @ self.back[b] @ self.path[a]
+        self.path[a:b] = self.path[a]
+        self.back = np.linalg.inv(self.path)
+        self.lights.clear()
 
     def moved(self, i: int, j: int) -> float:
         """The furthest the camera carries any corner between two frames, px."""
@@ -1078,7 +1086,8 @@ def _instant(s: Stretch, tube: Tube, parts: list[tuple[np.ndarray, float]], know
             break
     event = _event(kind, s.ms[at], s.ms[at], 0.8, s.frame_ms / 2, box=_mask_box(mask, s.ratio), style="cut")
     if kind != "vanish":
-        known.append(Thing(at, mask, s.plate(at - 1, at), event if kind == "change" else None))
+        elsewhere = cv2.dilate(mask.astype(np.uint8), BLOCK, iterations=2) == 0  # something else may have gone there at the same moment
+        known.append(Thing(at, mask, _without(s, at, at - 1, elsewhere), event if kind == "change" else None))
     return [event]
 
 
@@ -1094,12 +1103,14 @@ def _crisp(s: Stretch, tube: Tube, parts: list[tuple[np.ndarray, float]]) -> boo
 
 def _things(s: Stretch, active: np.ndarray, sways: bool) -> tuple[list[Event], dict]:
     """Everything that changes inside one shot beside the camera, and a summary of what never settles."""
-    alive = sways or float(np.median((active[1:] > FAINT).mean((1, 2)))) > 0.022
+    bare = _bare(s)
+    alive = sways or bare < 0.6 and float(np.median((active[1:] > FAINT).mean((1, 2)))) > 0.022  # a page is no footage, however long something moves on it
     pulses = []
     if not alive:
         pulses, taken = _pulses(s, active)
         active = np.where(taken, 0, _slowly(s, active))
     tubes, restless, whole = _tubes(s, active)
+    filmed = bare < 0.1  # large parts of what is drawn have no grain at all
     events, living = [], restless.copy()
     fit = [t for t in tubes if s.ms[t.last] - s.ms[t.first] <= LONG_MS and restless[t.cells].mean() <= 0.6 and (t.calm < STILL or t.peak > 90) and t.cells.mean() < 0.6]
     most = 6 + round(3 * (s.ms[-1] - s.ms[0]) / 1000)
@@ -1112,7 +1123,9 @@ def _things(s: Stretch, active: np.ndarray, sways: bool) -> tuple[list[Event], d
         if any(_told(active, tube, track) for track in followed):
             return True
         parts = _parts(s, tube, max(tube.first - 1, 0), tube.last)
-        drawn = not alive or _crisp(s, tube, parts)
+        x0, y0, x1, y1 = (v * s.ratio for v in tube.box)
+        sure = not alive and (not filmed or _stands(s, _event("appear", s.ms[tube.first], s.ms[tube.last], 1, 0, box=[x0, y0, x1 - x0, y1 - y0])) is not False)
+        drawn = sure or _crisp(s, tube, parts)  # over a filmed picture that moves `things.sift` would leave the rest out again
         if tube.last == tube.first:
             events.extend(_instant(s, tube, parts, known) if drawn else [])
             return drawn
@@ -1227,6 +1240,11 @@ def _loops(s: Stretch, events: list[Event]) -> list[Event]:
         kept = {k: first.data[k] for k in ("box", "style", "box_from", "box_to", "scale", "rotate") if k in first.data}
         out.append(_event("move" if first.kind == "move" else "change", first.start, chain[-1].end, min(e.conf for e in chain), first.err, **kept, **more))
     return out
+
+
+def _bare(s: Stretch) -> float:
+    """Share of the picture without any grain or detail."""
+    return float((tiles(s.luma[:: max(1, len(s) // 3)]).std(2) < 0.7).mean())
 
 
 def _stands(s: Stretch, e: Event) -> bool | None:
@@ -1543,7 +1561,7 @@ def _camera(s: Stretch, job: Job) -> tuple[list[Event], bool]:
     if sways:
         least = {k: v * (1.5 if k == "zoom" else 2.5) for k, v in least.items()}
 
-    events, along = [], {}
+    events, along, where = [], {}, {}
     for k, line in calm.items():
         if wild:
             strokes = [(0, len(s) - 1)] if abs(line[-1] - line[0]) > 2 * least[k] else []
@@ -1557,7 +1575,8 @@ def _camera(s: Stretch, job: Job) -> tuple[list[Event], bool]:
             event = _stroke(s, k, lines, line, a, b, travel, unit, centre, sways, wild)
             if event.end - event.start < 1.5 * s.frame_ms or k == "zoom" and event.data["amount"] < 1.03 and (sways or event.end - event.start < 1000):
                 continue
-            fixed = _fixed(s, a, b) if k in "xy" and not sways else None
+            one = _as_one(s, a, b, k)
+            fixed = _fixed(s, a, b) if k in "xy" and not sways and (one or 0) >= 0.7 else None
             if fixed:
                 event.data |= {"made_by": "edit", "fixed": fixed, "evidence": "content slides, as a page scrolls, while the part in `fixed` stays put"}
             event.conf = float(np.clip(np.median(job.scan.trust[s.index[a : b + 1]]), 0, 0.6 if wild else 0.95))
@@ -1565,15 +1584,20 @@ def _camera(s: Stretch, job: Job) -> tuple[list[Event], bool]:
                 if event.end - last[1] < 1.5 * s.frame_ms:
                     continue  # the same move once more
                 last[0].end, event.start = min(last[0].end, last[1]), max(event.start, last[1])
+                if last[0].end - last[0].start < 1.5 * s.frame_ms:
+                    events.remove(last[0])  # nothing is left of it between its neighbours
             last = event, float(s.ms[b])
             events.append(event)
             rim = _carries(s, a, b) * (3 if fixed else 1)  # bars of a page may hold its border
-            asked = k == "turn" or k == "zoom" and rim < 5
-            along[id(event)] = rim, _as_one(s, a, b) if asked else None
-            if k == "zoom" and rim < 2 and (along[id(event)][1] or 0) >= 0.7 and (part := _grown(s, a, b)):
+            along[id(event)], where[id(event)] = (rim, one), (a, b)
+            if k == "zoom" and rim < 2 and (one or 0) >= 0.7 and (part := _grown(s, a, b)):
                 event.data["part"] = part
     zooms = [e for e in events if e.data["move"].startswith("zoom")]
-    events = _believed([(e, *along[id(e)]) for e in events if not any(_shifts(z, e, short * s.ratio) for z in zooms)])
+    told = [(e, *along[id(e)]) for e in events if not any(_shifts(z, e, short * s.ratio) for z in zooms)]
+    events = _believed(told)
+    for e, rim, one in told:
+        if not sways and (one is None if e.data["move"] == "rotate" else _in_front(e.data["move"], rim, one)):
+            s.hold(*where[id(e)])
     return events + ([] if wild and events else _trembles(s, job, shakes)), sways
 
 
@@ -1602,8 +1626,9 @@ def _carries(s: Stretch, a: int, b: int) -> float:
     return float(went / held) if went + held > 40 else 3.0
 
 
-def _as_one(s: Stretch, a: int, b: int) -> float | None:
-    """Share of the points on their way from frame a to b that fit one scaling: nearly all when a picture is enlarged, few when a camera travels past near and far things."""
+def _as_one(s: Stretch, a: int, b: int, kind: str) -> float | None:
+    """Share of the points on their way from frame a to b that fit one scaling: nearly all when a picture is enlarged, few when a camera travels past near and far things.
+    None when no points show the move."""
     shares, way = [], np.cumsum([s.moved(k, k + 1) for k in range(a, b)])
     for part in (0.25, 0.5, 0.75):  # of the way, not of the time: a slow start may take long
         i = j = a + int(np.searchsorted(way, part * way[-1]))
@@ -1612,16 +1637,26 @@ def _as_one(s: Stretch, a: int, b: int) -> float | None:
         here = cv2.goodFeaturesToTrack(s.luma[i], 300, 0.01, 8)
         if here is None:
             continue
-        m, flow = s.carry(i, j), {"winSize": (15, 15), "maxLevel": 2, "flags": cv2.OPTFLOW_USE_INITIAL_FLOW}
-        there, ok, _ = cv2.calcOpticalFlowPyrLK(s.luma[i], s.luma[j], here, (here @ m[:2, :2].T + m[:2, 2]).astype(np.float32), **flow)
+        m, flow = s.carry(i, j)[:2], {"winSize": (15, 15), "maxLevel": 2, "flags": cv2.OPTFLOW_USE_INITIAL_FLOW}
+        there, ok, _ = cv2.calcOpticalFlowPyrLK(s.luma[i], s.luma[j], here, (here @ m[:, :2].T + m[:, 2]).astype(np.float32), **flow)
         back, again, _ = cv2.calcOpticalFlowPyrLK(s.luma[j], s.luma[i], there, here.copy(), **flow)
         here, there, back = (v.reshape(-1, 2) for v in (here, there, back))
         goes = (ok & again).ravel().astype(bool) & (np.linalg.norm(back - here, axis=1) < 1) & (np.linalg.norm(there - here, axis=1) > 0.5)  # a frame or a caption stays
         if goes.sum() < 12:
             continue
-        fit, _ = cv2.estimateAffinePartial2D(here[goes], there[goes], method=cv2.LMEDS)
+        here, there = here[goes], there[goes]
+        far = np.linalg.norm(there - here, axis=1)
+        due = here @ m[:, :2].T + m[:, 2] - here
+        if np.median(((there - here) * due).sum(1) / (far * np.linalg.norm(due, axis=1) + 1e-6)) < 0.5:
+            continue  # they go another way than the camera is said to take them, which shows nothing of it
+        fit, _ = cv2.estimateAffinePartial2D(here, there, method=cv2.LMEDS)
         if fit is not None:
-            shares.append((np.linalg.norm(here[goes] @ fit[:, :2].T + fit[:, 2] - there[goes], axis=1) < 0.7).mean())
+            size, turn = ([f(v) for v in (fit, m)] for f in (lambda v: np.log(np.hypot(v[0, 0], v[1, 0])), lambda v: np.arctan2(v[1, 0], v[0, 0])))
+            does, should = {"zoom": size, "turn": turn}.get(kind, (1, 1))
+            if abs(should) < 1e-3 or does / should < 0.4:
+                continue  # they only slide
+            off = np.linalg.norm(here @ fit[:, :2].T + fit[:, 2] - there, axis=1)
+            shares.append((off < np.maximum(0.7, 0.05 * far)).mean())
     return float(np.median(shares)) if shares else None
 
 
@@ -1636,26 +1671,30 @@ def _grown(s: Stretch, a: int, b: int) -> list[int] | None:
     return [round(float(v) * s.ratio) for v in (x0, y0, x1 - x0, y1 - y0)]
 
 
+def _in_front(move: str, along: float, one: float | None) -> bool:
+    """The border stands still and nothing shows the move: a card glides over the page, or somebody large ducks."""
+    return along < 1 and (one is None if move.startswith(("zoom", "forward", "back")) else (one or 0) < 0.35)
+
+
 def _believed(moves: list[tuple[Event, float, float | None]]) -> list[Event]:
-    """Camera moves told for what they are, each given with how well the border goes along and, where it was asked, how much of the picture goes as one.
+    """Camera moves told for what they are, each given with how well the border goes along and how much of what moves goes as one.
 
     The whole picture goes along with a pan or a turn. Where the border does not, something in front of it moves: that stays a guess. A zoom may fill
     a part of the frame only, but all of it grows as one. What does not is a camera on its way through depth, and the small pans and turns in that are not told.
     """
     kept: list[Event] = []
     for e, along, one in moves:
-        move = e.data["move"]
-        if move == "rotate" and (along < 1 or (one or 0) < 0.35):
-            continue  # roofs and counters slant another way as a camera goes past them, and the walls stay upright
-        if move == "rotate" and one < 0.7:
+        move, whole, apart = e.data["move"], (one or 0) >= 0.7, (one or 0) < 0.35
+        zoom = move.startswith("zoom")
+        if _in_front(move, along, one) or move == "rotate" and (along < 1 or (one or 0) < 0.5):
+            continue  # a turn: roofs and counters slant another way as a camera goes past them, and the walls stay upright
+        if zoom and apart and one is not None and e.data["amount"] > 1.15:
+            way = "forward" if move == "zoom_in" else "back"
+            e.data = {"move": way, "made_by": "camera", "evidence": "near and far things grow by different amounts, as when a camera travels or something comes closer"}
+        if not whole and (along < 2 or move == "rotate") or zoom and "amount" not in e.data:
             e.conf = min(e.conf, 0.5)
-        if along < 2 and (one or 0) < 0.7:
-            if move.startswith("zoom") and one is not None and e.data["amount"] > 1.15:
-                way = "forward" if move == "zoom_in" else "back"
-                e.data = {"move": way, "made_by": "camera", "evidence": "near and far things grow by different amounts, as when a camera travels or something comes closer"}
-            e.conf = min(e.conf, 0.5)
-        if along < 5 and (one or 0) < 0.7 and e.data.get("made_by") == "edit" and "fixed" not in e.data:
-            e.data |= {"made_by": "unknown", "evidence": "parts of the border move in another way"}
+        if not whole and e.data.get("made_by") == "edit":
+            e.data |= {"made_by": "unknown", "evidence": "near and far things do not go along alike"}
         kept.append(e)
 
     def shared(e: Event, other: Event) -> float:
@@ -1718,7 +1757,9 @@ def _stroke(s: Stretch, k: str, lines: dict, line: np.ndarray, a: int, b: int, t
     data |= {"seen": [round(float(np.clip(v, start, end))) for v in fit["seen"]], "curve": fit["alike"]}
     if k == "zoom" and not wild:
         shift = [lines[c][b] - lines[c][a] for c in "xy"]
-        data["centre"] = [round(float(c - d / np.expm1(travel / unit["zoom"])) * s.ratio) for c, d in zip(centre, shift)]
+        x, y = (float(c - d / np.expm1(travel / unit["zoom"])) for c, d in zip(centre, shift))
+        if 0 <= x < s.w and 0 <= y < s.h:  # else a pan goes with it, and the point says nothing
+            data["centre"] = [round(x * s.ratio), round(y * s.ratio)]
     off = fit["rms"] * s.ratio
     if fit["ease"] == "linear" and fit["rms"] > 0.03 * abs(travel):
         data["ease"] = "uneven"
@@ -1777,8 +1818,8 @@ def _stretch(job: Job, a: float, b: float) -> tuple[list[Event], dict]:
     s = Stretch(job, a, b)
     if len(s) < 3:
         return [], {}
-    active = _activity(s)
     camera, sways = _camera(s, job)
+    active = _activity(s)  # after the camera, which may turn out to have stood still
     things, about = _things(s, active, sways)
     within = slice(s.index[0], s.index[-1] + 1)
     pace = np.array([0.0, *(s.moved(i - 1, i) for i in range(1, len(s)))]) / s.frame_ms
@@ -1810,5 +1851,5 @@ def run(job: Job) -> None:
         if any(e.start < shot.end and e.end > shot.start for e in job.of("camera")):  # still in one part of it only
             shot.data = {k: v for k, v in shot.data.items() if k not in ("camera", "sway")}
     for kind, words in (("camera", "camera movement"), ("move", "things that travel, scale or turn by themselves over a picture that stands still"), ("freeze", "frozen footage"), ("speed", "sudden changes of playback speed")):
-        if not job.of(kind):
+        if not job.of(kind) and not (kind == "move" and any("part" in e.data for e in job.of("camera"))):
             job.absent.append(words)

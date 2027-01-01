@@ -201,7 +201,7 @@ def measure(job: Job, video: Path, folder: Path) -> dict:
     import cv2
 
     from .links import join
-    from .things import sift, tint
+    from .things import sift, soften, tint
 
     # a thread waits this long to go on after every call into cv2 or numpy while another works in Python: with the usual 5 ms small pictures take 70 times longer
     sys.setswitchinterval(0.0002)
@@ -224,6 +224,7 @@ def measure(job: Job, video: Path, folder: Path) -> dict:
         ("Measuring how the shots were made and how it ends", shots_made.run),
         ("Telling the texts of drawn shots", text.drawn),
         ("Leaving out what only the camera or the light did", sift),
+        ("Telling a blur from a fade", soften),
         ("Telling who is who", called.run),
     )[0 if job.media.has_picture else -1 :]:
         try:

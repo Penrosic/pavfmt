@@ -1,4 +1,4 @@
-"""A colour for every moving thing, so that words can tell one from another."""
+"""What becomes of the things that move once the texts are known: which are told, how they come and go, and their colour."""
 
 from __future__ import annotations
 
@@ -24,10 +24,16 @@ def sift(job: Job) -> None:
     """
     lights = [e.data["light"] for e in job.of("cut") if "light" in e.data]  # told with the cut
     shots, moves, laid = job.of("shot"), job.of("camera"), {f"“{e.data['text']}”" for e in job.of("text") if e.data.get("role") != "scene"}
+    leaving = [(j.start - 100, j.end) for j in job.of("transition") if j.data["type"] == "fade_out"]
+    typed = [(e.start, e.start + e.data.get("enter_ms", 0), e.data["box"]) for e in job.of("text") if e.data.get("enter") == "type"]
     loose, kept = {id(e) for e in job.events if e.data.pop("loose", False)}, []
     for e in job.events:
         if e.kind == "change" and "what" not in e.data and any(a - 100 <= e.start <= b + 100 for a, b in lights):
             continue
+        if e.kind in ("move", "vanish") and "what" not in e.data and any(a <= e.start <= b for a, b in leaving):
+            continue  # the whole scene goes
+        if e.kind in ("move", "appear") and "what" not in e.data and any(min(e.end, b) - max(e.start, a) > (e.end - e.start) / 2 and _holds(e.data.get("box_to") or e.data["box"], box) for a, b, box in typed):
+            continue  # letters that are typed there
         if e.kind in KINDS and "times" not in e.data and "light" not in e.data:
             shot = next((s.data for s in shots if s.start <= e.start < s.end), {})
             middle = (e.start + e.end) / 2
@@ -41,6 +47,59 @@ def sift(job: Job) -> None:
                     e.conf = min(e.conf, 0.5)
         kept.append(e)
     job.events[:] = kept
+
+
+def _holds(box: list[float], inside: list[float]) -> bool:
+    (x, y, w, h), (a, b, c, d) = box, inside
+    return x - 8 <= a + c / 2 <= x + w + 8 and y - 8 <= b + d / 2 <= y + h + 8 and c <= 1.1 * w and d <= 1.1 * h
+
+
+def soften(job: Job) -> None:
+    """Tell what sharpens out of a blur, or goes into one, from what only fades: its coarse shape is there long before its detail."""
+    if job.scan.small is None:
+        return
+    edges, joins = np.array([0, *(s.end for s in job.of("shot"))]), [j for j in job.of("transition") if j.data["type"] != "fade_out"]
+    found = []
+    for e in job.of("text", "appear", "vanish"):
+        for name, way in (("enter", 1), ("exit", -1), ("style", -1 if e.kind == "vanish" else 1)):
+            at = e.start if way > 0 else e.end
+            if e.data.get(name) not in ("fade", "pop", "cut") or "box" not in e.data or any(j.start - 50 <= at <= j.end + 50 for j in joins):
+                continue
+            side = "right" if way > 0 else "left"
+            last = int(np.searchsorted(edges, at, side).clip(1, len(edges) - 1))
+            if took := _sharpens(job.scan, e.data["box"], at, way, (edges[last - 1], edges[last])):
+                found.append((e, name, at, took))
+    for e, name, at, took in found:
+        if e.data[name] == "cut" and sum(name == other and abs(at - when) < 150 for _, other, when, _ in found) < 3:
+            continue  # somebody who moves behind a line of text looks the same, but not behind many lines at once
+        e.data[name] = "blur"
+        if name != "style":
+            e.data[f"{name}_ms"] = round(took)
+    for j in job.of("transition"):
+        if j.data["type"] == "fade_out" and sum(name == "exit" and j.start <= at <= j.end + 100 for _, name, at, _ in found) > 1:
+            j.data["blur"] = True  # what stood there shows how the scene goes
+
+
+def _sharpens(scan: Scan, box: list[float], at: float, way: int, shot: tuple[float, float]) -> float | None:
+    """How long the thing in `box` takes to get sharp around the moment `at`, or to lose it when `way` is -1. None when it does not come out of a blur."""
+    reach = (400, 900) if way > 0 else (900, 400)
+    _, ms, luma, ratio = scan.window(max(at - reach[0], shot[0]), min(at + reach[1], shot[1]))
+    x, y, w, h = (round(v / ratio) for v in box)
+    part = luma[::way, max(0, y - 3) : max(0, y + h + 3), max(0, x - 3) : max(0, x + w + 3)].astype(np.float32)
+    if len(part) < 8 or min(part.shape[1:]) < 8:
+        return None
+    gap = part - part[0]
+    coarse = np.stack([cv2.GaussianBlur(frame, (0, 0), 2.5) for frame in gap])
+    here, sharp = (np.sqrt((v**2).mean((1, 2))) for v in (coarse, gap - coarse))
+    before = part[0] - cv2.GaussianBlur(part[0], (0, 0), 2.5)
+    if here[-1] < 3 or sharp[-1] < 3 or np.sqrt((before**2).mean()) > 0.35 * sharp[-1]:
+        return None  # hardly to be seen, or something else stood there before
+    here, sharp = here / here[-1], sharp / sharp[-1]
+    under_way = np.flatnonzero((here > 0.25) & (here < 0.9))
+    if len(under_way) < 3 or np.median(sharp[under_way] / here[under_way]) > 0.5 or np.ptp(under_way) > len(under_way) + 1:
+        return None
+    took = float(abs(ms[::way][np.argmax(sharp > 0.9)] - ms[::way][np.argmax(here > 0.1)]))
+    return took if took >= 150 else None
 
 
 def tint(events: list[Event], scan: Scan, size: tuple[int, int]) -> None:

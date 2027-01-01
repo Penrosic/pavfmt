@@ -400,7 +400,9 @@ def test_a_page_that_is_enlarged_inside_a_frame_that_stands_still_is_a_zoom(tmp_
         picture[H // 5 : -H // 5, W // 12 : -W // 12] = view(sheet, 1 + 0.5 * np.clip((k - 8) / 32, 0, 1))[H // 5 : -H // 5, W // 12 : -W // 12]
         return picture
 
-    (zoom,) = surely(moved(tmp_path / "a.mp4", [at(k) for k in range(50)]), "camera")
+    job = moved(tmp_path / "a.mp4", [at(k) for k in range(50)])
+    (zoom,) = surely(job, "camera")
+    assert not any("travel, scale" in line for line in job.absent)
     assert zoom.data["move"] == "zoom_in" and zoom.data["part"] == pytest.approx([W / 12, H / 5, W * 5 / 6, H * 3 / 5], abs=16)
 
 
@@ -538,3 +540,51 @@ def test_a_change_of_the_whole_picture_has_the_size_of_the_video(tmp_path):
     job = Job(path, tmp_path)
     run(job)
     assert [e.data["box"] for e in job.of("change")] == [[0, 0, 438, 946]]
+
+
+def test_somebody_large_who_ducks_before_a_still_wall_is_no_tilt(tmp_path):
+    wall, man = (textured(71)[:H, :W].astype(float) - 120) / 2 + 120, textured(72)
+
+    wide = W * 13 // 20
+
+    def frame(k):  # the knees bend: the head goes down further than the feet
+        low = np.clip((k - 20) / 5, 0, 1) - np.clip((k - 33) / 4, 0, 1)
+        picture, top = wall.astype(np.uint8), round(H * 0.1 + 90 * low)
+        picture[top:, :wide] = cv2.resize(man[H // 10 : H, :wide], (wide, round(H * 0.9 - 30 * low)))[: H - top]
+        return picture
+
+    assert not surely(moved(tmp_path / "a.mp4", [frame(k) for k in range(60)]), "camera")
+
+
+def test_only_what_goes_as_one_was_moved_in_the_edit(tmp_path):
+    far, near = textured(73), textured(74)
+    way = lambda k: 40 * (1 - (1 - np.clip((k - 8) / 14, 0, 1)) ** 3)
+
+    def shifted(k, depth):
+        picture = view(far, 1.3, dy=-way(k))
+        picture[H // 2 :] = view(near, 1.3, dy=-way(k) * (1 + depth))[H // 2 :]
+        return picture
+
+    (flat,) = moved(tmp_path / "flat.mp4", [shifted(k, 0) for k in range(40)]).of("camera")
+    deep = moved(tmp_path / "deep.mp4", [shifted(k, 0.5) for k in range(40)]).of("camera")
+    assert flat.data["made_by"] == "edit" and deep and all(e.data.get("made_by") != "edit" for e in deep)
+
+
+def test_a_card_that_glides_again_and_again_over_a_page_is_followed_each_time_and_is_no_camera(tmp_path):
+    page = np.full((H, W), 245, np.uint8)
+    page[:40] = 50
+    for row in range(5):
+        cv2.putText(page, f"Order {1041 + row}", (24, 420 + 40 * row), cv2.FONT_HERSHEY_DUPLEX, 0.6, 60, 1)
+
+    def frame(k):  # it hangs for some frames on its way, rests, and starts again from the left
+        u = k % 60
+        way = np.clip((u - 10) / 30, 0, 1) if u < 25 else np.clip((max(u - 6, 25) - 10) / 30, 0, 1)
+        picture, x = page.copy(), round(20 + 250 * way)
+        picture[120:260, x : x + 190] = 110
+        cv2.putText(picture, "New order", (x + 20, 200), cv2.FONT_HERSHEY_DUPLEX, 0.9, 250, 2)
+        return picture
+
+    job = moved(tmp_path / "a.mp4", [frame(k) for k in range(180)], fps=60)
+    assert not job.of("camera")
+    runs = [e for e in job.of("move") if e.data["box_to"][0] > 180]
+    assert len(runs) == 3 and all(e.data["box_to"][:2] == pytest.approx([270, 120], abs=6) and e.conf > 0.9 for e in runs)

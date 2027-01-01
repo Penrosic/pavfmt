@@ -110,6 +110,16 @@ class Film:
         ends = np.append(self.scan.ms, self.scan.media.duration_ms)
         return Event("picture", kind, float(ends[a]), float(ends[b]), conf, self.frame_ms / 2, "shots", data)
 
+    def again(self, a: int, b: int) -> bool:
+        """Would somebody say this is the picture from before? Not if only the scene is the same, or on a page with other words."""
+        if self.unlike(np.array([a]), np.array([b]))[0] > 0.95:
+            return False
+        if self.page(a, b) < 0.6:
+            return True
+        one, two = (self.scan.luma if self.scan.small is None else self.scan.small)[[a, b]].astype(np.int16)
+        ink = np.maximum(np.abs(one - np.median(one)), np.abs(two - np.median(two))) > 40
+        return bool((np.abs(one - two)[ink] > 40).mean() < 0.15) if ink.any() else True
+
     def unlike(self, one: np.ndarray, two: np.ndarray) -> np.ndarray:
         """0 same picture to 1 another, whatever the brightness. Pictures without detail are told apart by colour."""
         out = []
@@ -247,6 +257,7 @@ class Film:
     def dress(self, cuts: dict[int, tuple[float, dict]], joins: list[tuple]) -> None:
         """Say of a cut that it goes through a light: a leak, a burn or a white-out that lies over the picture just before it or just after."""
         near, lights = max(4, round(600 / self.frame_ms)), np.column_stack([self.mean, self.glow])
+        white = self.in_parts(lambda part: (part > 238).mean((1, 2)), self.scan.luma)
         ends = sorted({0, self.n, *cuts, *(x for a, b, *_ in joins for x in (a, b))})
         for t, (_, data) in cuts.items():
             low, high = ends[ends.index(t) - 1], ends[ends.index(t) + 1]
@@ -266,9 +277,18 @@ class Film:
                     if self.unlike(np.array([k - 1]), np.array([k]))[0] < 0.4 and ((two - one) * -way > 5).mean() > 0.35:
                         span[way > 0] = k
                         break
+            leak = span[1] > span[0]
+            if not leak:  # scratches, flames or an overexposed picture: more of it is blown out at the cut than anywhere else near it
+                sides = [(white[max(low, t - near) : t], white[max(low, t - 3 * near) : t - near]), (white[t : min(high, t + near)], white[t + near : min(high, t + 3 * near)])]
+                burnt = [part - np.percentile(rest, 95) if len(part) and len(rest) > 2 else np.zeros(1) for part, rest in sides]
+                if min(v.max() for v in burnt) > 0.05 or max(v.max() for v in burnt) > 0.4:
+                    for side, v in enumerate(burnt):
+                        over = np.flatnonzero(v > 0.05)
+                        if len(over):
+                            span[side] = t - len(v) + int(over[0]) if side == 0 else t + int(over[-1]) + 1
             if span[1] > span[0]:
                 peak = span[0] + int(np.abs(self.glow[span[0] : span[1]] - 128).max(1).argmax())
-                strong = np.abs(self.glow[peak] - 128).max() > 15
+                strong = leak and np.abs(self.glow[peak] - 128).max() > 15
                 data |= {"light": [round(float(self.scan.ms[k])) for k in span], "colour": hue(self.mean[peak], *self.glow[peak]) if strong else "white"}
 
     def on_a_page(self, a: int, b: int) -> bool:
@@ -549,7 +569,7 @@ class Film:
             face = int(still[np.abs(still - inside.mean()).argmin()])
             blank = self.spread[face] < 4  # an empty picture is no view that anyone comes back to
             like = [k for k, other in enumerate(setups, 1) if not blank and self.spread[other] >= 4 and self.recoloured(other, face) < 8]
-            setup = setup if a in kept else next((k for k in like if self.same(setups[k - 1], face)), None)
+            setup = setup if a in kept else next((k for k in like if self.same(setups[k - 1], face) and self.again(setups[k - 1], face)), None)
             if setup is None:
                 setups.append(face)
                 setup = len(setups)

@@ -296,3 +296,33 @@ def test_a_moving_view_at_few_pictures_a_second_is_one_shot_and_a_row_of_photos_
 def test_three_cuts_in_a_row_of_which_the_last_picture_stands():
     film = SimpleNamespace(n=8, scan=SimpleNamespace(diff=np.ones(8)), rests=np.arange(8) == 5, alien=np.full(8, 0.7), jump=np.full(8, 0.7), unlike=lambda a, b: np.zeros(1), same=lambda a, b: False)
     assert shots.Film.settled(film, {t: (0.8, {}) for t in (3, 4, 5)}) == {5: (0.8, {})}
+
+
+def test_a_cut_under_burnt_film_says_so_and_one_into_a_bright_sky_does_not(tmp_path):
+    a, b = (np.clip(view(textured(k)).astype(int) * 0.7, 0, 200).astype(np.uint8) for k in (131, 132))
+    sky = b.copy()
+    sky[:200] = 255
+
+    def burnt(picture, k):
+        out = picture.copy()
+        cv2.ellipse(out, (120 + 60 * (k % 4), 200 + 70 * (k % 3)), (90, 60), 30 * k, 0, 360, 255, 48)
+        return out
+
+    frames = [a] * 50 + [burnt(a, k) for k in range(8)] + [burnt(b, k) for k in range(5)] + [b] * 60
+    (cut,) = [e for e in found(tmp_path / "a.mp4", frames)[0] if e[0] == "cut"]
+    assert cut[1] == 58 and cut[3]["light"] == pytest.approx([1667, 2100], abs=70)
+    (cut,) = [e for e in found(tmp_path / "b.mp4", [a] * 50 + [sky] * 20 + [b] * 50)[0] if e[0] == "cut" and e[1] == 50]
+    assert "light" not in cut[3]
+
+
+def test_a_page_with_other_words_is_no_view_to_come_back_to_and_the_same_page_is(tmp_path):
+    def slide(words):
+        out = np.full((640, 480), 245, np.uint8)
+        for row, word in enumerate(words):
+            cv2.putText(out, word, (60, 200 + 80 * row), cv2.FONT_HERSHEY_DUPLEX, 1.8, 20, 4)
+        return out
+
+    one, other, between = slide(["Topic 1", "first point"]), slide(["Topic 3", "third point"]), view(textured(141))
+    for last, views in ((one, [1, 2, 1]), (other, [1, 2, 3])):
+        events, _ = found(tmp_path / f"{len(set(views))}.mp4", [one] * 20 + [between] * 20 + [last] * 20)
+        assert [e[3]["setup"] for e in events if e[0] == "shot"] == views
