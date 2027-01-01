@@ -54,7 +54,7 @@ pavfmt find reel.mp4 "blue kettles"  the same words, sounds, people and notes, a
 pavfmt videos/                       the packs of all videos in a folder; may be stopped and started again
 pavfmt find videos/ "blue kettles"   the moment in all of them, best first
 pavfmt compare reel.mp4 copy.mp4     what to change in a copy, or how two edits differ
-pavfmt check reel.mp4                faults such as stray or doubled frames and holes in the sound
+pavfmt check reel.mp4                faults such as hangs, stray frames and holes in the sound
 pavfmt export reel.mp4               subtitles, and the cuts as files for Premiere Pro, DaVinci Resolve and Final Cut Pro
 pavfmt report reel.mp4               one page for people: the video beside everything that was measured
 pavfmt style a.mp4 b.mp4 c.mp4       what several videos have in common

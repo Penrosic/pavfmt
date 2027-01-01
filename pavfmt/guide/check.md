@@ -1,6 +1,8 @@
 # Is it ready to publish?
 
-`pavfmt check VIDEO` lists faults with their time: stray, black and doubled frames, texts at the edge or too short to read, holes, jumps and clipping in the sound, a last word that is cut off. Some may be meant. Look at the pictures of those you cannot judge, in one command: `pavfmt look VIDEO 7.80-7.95 --every`.
+`pavfmt check VIDEO` lists faults with their time: hangs, stray and black frames, texts at the edge or too short to read, holes, jumps and clipping in the sound, a last word that is cut off. Some may be meant. Look at the pictures of those you cannot judge, in one command: `pavfmt look VIDEO 7.80-7.95 --every`.
+
+**"Does it stutter?"** A hang is a moment in which the picture stands still while the same thing moves right before and after it, told with its time and length, the longest first. "Jumps ahead": pictures were lost while recording or exporting, or the program was too slow. "Goes on where it stopped": whatever drew it waited. No line about hangs and "hangs in what moves" under Checked means it runs evenly. Rests that are meant, and film or cartoons with fewer pictures a second than the file, are not told.
 
 "Nothing looks wrong" means those faults are not there. It does not judge what is said or written. If the user asks whether it is ready, run `pavfmt VIDEO` as well, open the sheets and look for:
 

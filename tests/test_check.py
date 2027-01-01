@@ -4,7 +4,7 @@ from types import SimpleNamespace
 import numpy as np
 
 from pavfmt.brief import STAGES
-from pavfmt.check import Check, doubled
+from pavfmt.check import Check
 from pavfmt.pack import Pack
 
 
@@ -45,12 +45,12 @@ def test_captions_that_are_late_all_the_same(tmp_path):
     assert late(words=4, spread=450) == [] and late(words=30, spread=900) == []  # too few, or each by another time
 
 
-def told(tmp_path, media, events=(), shots=((0, 2000), (2000, 6000)), twice=(), sync=None, **source) -> list[str]:
+def told(tmp_path, media, events=(), shots=((0, 2000), (2000, 6000)), hangs=(), sync=None, **source) -> list[str]:
     shown = lambda ms: next(media.frames(ms, ms + 40, 320, {ms // 40})).image
     rows = [event("picture", "shot", a, b, n=n, setup=n, brightness=shown(a).mean() / 2.55) | {"id": f"S{n:02d}"} for n, (a, b) in enumerate(shots, 1)]
     rows += [event("picture", "cut", a) for a, _ in shots[1:]]
     about = {"file": "a.mp4", "path": "a.mp4", "width": 160, "height": 90, "fps": 25, "duration": 6000, "sound": True, "measured": list(STAGES)} | source
-    pack = Pack(tmp_path, {"source": about, "events": [*rows, *events], "links": [], "sync": sync or {}, "pictures": [], "doubled": twice})
+    pack = Pack(tmp_path, {"source": about, "events": [*rows, *events], "links": [], "sync": sync or {}, "pictures": [], "hangs": hangs})
     pack.media = media
     text = Check(pack).run()
     assert "stray and black frames" in text
@@ -59,7 +59,10 @@ def told(tmp_path, media, events=(), shots=((0, 2000), (2000, 6000)), twice=(), 
 
 def test_a_clean_video_and_one_fault_of_each_kind(tmp_path):
     assert told(tmp_path, Film()) == []
-    assert told(tmp_path, Film(), twice=[[3200, 1]]) == ["3.20 The picture stops for 1 frame while it moves: a dropped frame?"]
+    assert told(tmp_path, Film(), hangs=[[1200, 80, "ahead"], [3200, 300, "ahead"]]) == [
+        "3.20 The picture hangs while something moves: 3.20 for 0.30 s, 1.20 for 0.08 s, then jumps ahead: pictures were lost. Record or export it again."
+    ]
+    assert told(tmp_path, Film(), hangs=[[1200, 80, "same"], [3200, 300, "ahead"]])[0].endswith("3.20 for 0.30 s, 1.20 for 0.08 s.")
     hole = told(tmp_path, Film(hole=(3000, 3100)))
     assert len(hole) == 1 and "The sound is gone from 3.00 to 3.10" in hole[0]
     jump = told(tmp_path, Film(louder=2000))
@@ -80,17 +83,6 @@ def test_only_a_whole_other_picture_is_a_leftover(tmp_path):
     assert len(last) == 1 and "S02 is only 1 frame long, at the end" in last[0]
     many = [(k * 80, picture(k)) for k in range(6)]
     assert len(look(*many, shots=(*((k * 80, k * 80 + 80) for k in range(5)), (400, 6000)))) == 1  # a strobe is told once
-
-
-def test_doubled_frames_are_told_from_motion_that_rests_or_turns_back():
-    ms, shots = np.arange(100) * 40.0, [{"start": 0, "end": 2000}, {"start": 2000, "end": 4000}]
-    steady = 6 + np.sin(np.arange(100.0))
-    find = lambda at, *values: doubled(ms, np.concatenate([steady[:at], values, steady[at + len(values) :]]), shots)
-    assert find(0) == []
-    assert find(30, 0.1) == [[1200, 1]] and find(30, 0.1, 0) == [[1200, 2]]
-    assert find(30, 0.1, *[0] * 9) == []  # it stops for good
-    assert find(27, 35, 27, 19, 11, 0.3, 8, 10, 9, 5) == []  # a swing turns back
-    assert find(46, 5, 2, 1, 0.1, 60) == []  # it comes to rest before the cut
 
 
 def test_a_stop_before_a_hit_and_a_louder_section_are_meant(tmp_path):

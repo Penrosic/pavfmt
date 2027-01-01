@@ -9,7 +9,7 @@ One clock: milliseconds from the first shown frame, or from the first sound wher
 `source` has the file's name, size, `fps`, `frames`, `duration`, and `measured`: the analysers that ran. What is not in that list was not looked for.
 `source.track` is the sound track that was measured, counted from 1, when the file has several. `pavfmt VIDEO --sound N` measures another.
 `absent` lists what was looked for and not found. `pictures` lists every picture in the pack: `file`, `kind`, `start`, `end`, `tokens`, and `times` of the frames on it.
-`doubled` lists frames shown again while the picture moves: `[ms, how many]`.
+`hangs` lists moments in which the picture stands still although the same thing moves right before and after: `[ms, for how many ms, how it goes on]`, which is `ahead` (it jumps: pictures were lost), `same` (where it stopped) or empty (not clear).
 `parts` is there for long videos: `[start, end]` of each file in `parts/`. What readers saw is in `findings.jsonl`, one line each: `target`, `start`, `end`, `from`, `text`.
 
 Every event: `id`, `track`, `kind`, `start`, `end`, `conf` (0 to 1), `err` (plus or minus, ms), `by` (what measured it), `data`.

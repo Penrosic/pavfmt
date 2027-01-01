@@ -49,7 +49,7 @@ pavfmt note PACK "what the video is" "S01 what is seen" "S02-S04 ..." "6.1-7.4 .
             FOLDER "a.mp4 S01 ..." ...    several videos at once
             nothing instead               what is still to be looked at; P3 for part 3 of a long video
 pavfmt compare ORIGINAL COPY              what to change in a copy, causes first, or how two edits differ
-pavfmt check VIDEO                        faults of a finished video: stray and doubled frames, holes in the sound
+pavfmt check VIDEO                        faults of a finished video: hangs, stray frames, holes in the sound
 pavfmt export PACK                        subtitles, and the cuts as files for Premiere Pro, DaVinci Resolve and Final Cut Pro
 pavfmt report PACK                        one page for a person: the video with all that was measured, in one file
 pavfmt style PACK PACK ...                what several videos have in common: habits, numbers, ranges
@@ -255,7 +255,7 @@ def finish(timeline: dict, job: Job, folder: Path) -> dict:
     import numpy as np
 
     from . import sheets
-    from .check import doubled
+    from .hangs import hangs
 
     begun = time.time()
     if not job.media.has_picture:
@@ -273,12 +273,15 @@ def finish(timeline: dict, job: Job, folder: Path) -> dict:
         shutil.rmtree(folder / kind, ignore_errors=True)
     try:
         timeline["pictures"] = sheets.draw(timeline, job, folder, samples, rate)
-        timeline["doubled"] = doubled(job.scan.ms, job.scan.diff, brief.shots_of(timeline))
     except Exception as problem:  # a brief without pictures is worth more than none
         timeline["pictures"] = []
         why = f"{type(problem).__name__}: {problem}"[:250]
         if not any(why in w for w in timeline["warnings"]):  # what could not be read cannot be drawn, and that has been said
             timeline["warnings"].append(f"The pictures could not be drawn: {why}")
+    try:
+        timeline["hangs"] = hangs(job.scan, brief.shots_of(timeline))
+    except Exception as problem:  # `check` says that nobody looked for them
+        say(f"  hangs could not be looked for: {problem}"[:200])
     # damage shows only while frames and sound are decoded, so this comes last
     timeline["warnings"] = list(dict.fromkeys([*job.media.warnings, *timeline["warnings"]]))
     say(f"  pictures: {time.time() - begun:.1f} s")

@@ -17,25 +17,6 @@ HOP = 10  # ms, one step of the sound's level
 READ = 5  # words a second that most people can read
 
 
-def doubled(ms: np.ndarray, change: np.ndarray, shots: list[dict]) -> list[list]:
-    """Frames shown again while the picture moves, as [ms, how many]. `change` is how much each frame differs from the one before."""
-    found = []
-    drops = np.flatnonzero(change[1:] < 0.2 * change[:-1]) + 1
-    for s in shots:
-        first, stop = np.searchsorted(ms, [s["start"] + 1, s["end"] - 1])  # the first frame of a shot changes by the cut
-        for i in drops[(drops >= first + 4) & (drops < stop)]:
-            for count in (1, 2, 3):
-                before, after = change[i - 4 : i][::-1], change[i + count : i + count + 4]
-                if i + count + 4 > stop:
-                    break
-                moving = np.concatenate([before, after])
-                coming = min(2 * before[0] - before[1], 2 * after[0] - after[1])  # a swing that turns back slows down first
-                if moving.min() > 1 and coming > 0.5 * np.median(moving) and change[i : i + count].max() < 0.2 * moving.min():
-                    found.append([round(float(ms[i]), 1), count])
-                    break
-    return found
-
-
 def changed(one: np.ndarray, two: np.ndarray) -> float:
     """Share of the picture that is another one, 0 to 1. In cuts most of it is, in cartoons, glares and passing things less than half. 0 when it is too dark to tell."""
     one, two = (cv2.resize(image, (96, 96), interpolation=cv2.INTER_AREA).astype(np.int16).reshape(12, 8, 12, 8, 3) for image in (one, two))
@@ -87,16 +68,16 @@ class Check:
                 self.tell(s["start"], f"{text}: a leftover? Look at it, and take it out if it is.")
         return True
 
-    def stutter(self) -> bool:
-        """Frames shown twice, which were found while the pack was made. Older packs do not say."""
-        if "doubled" not in self.timeline:
+    def hangs(self) -> bool:
+        """Found while the pack was made. Older packs do not say."""
+        if "hangs" not in self.timeline:
             return False
-        spots = self.timeline["doubled"]
-        if len(spots) > 3:
-            self.tell(spots[0][0], f"The picture stops and goes on {len(spots)} times while it moves: {', '.join(clock(t) for t, _ in spots[:8])}. Were frames dropped, or was the frame rate changed?")
-        else:
-            for t, n in spots:
-                self.tell(t, f"The picture stops for {many(n, 'frame')} while it moves: a dropped frame?")
+        spots = sorted(self.timeline["hangs"], key=lambda spot: -spot[1])
+        if spots:
+            hows = {how for *_, how in spots if how}
+            after = {"ahead": ", then jumps ahead: pictures were lost. Record or export it again", "same": ", then goes on where it stopped: what drew it was late"}
+            told = [f"{clock(ms)} for {long / 1000:.2f} s" for ms, long, _ in spots[:8]] + [f"{len(spots) - 8} shorter ones"] * (len(spots) > 8)
+            self.tell(spots[0][0], f"The picture hangs while something moves: {', '.join(told)}{after[hows.pop()] if len(hows) == 1 else ''}.")
         return True
 
     # Text
@@ -183,7 +164,7 @@ class Check:
             self.texts()
             done.append("texts at the edge or too short")
             (done if self.strays() else blind).append("stray and black frames")
-            (done if self.stutter() else blind).append("doubled frames")
+            (done if self.hangs() else blind).append("hangs in what moves")
         if self.source["sound"]:
             try:
                 self.sound()
