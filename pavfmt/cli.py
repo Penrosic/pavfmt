@@ -80,7 +80,9 @@ pavfmt captions VIDEO [--as srt|vtt|ass]  what is said as captions; ass lights u
             [--fix "Joan Doe=Joanne Dow"] as heard=as it should be, everywhere
             [--save NEW.mp4]              the video with them in the picture, word by word lit up
 pavfmt talk VIDEO                         how somebody talks, in numbers: pace, pauses, fillers, melody, questions
-pavfmt chapters VIDEO                     where it goes on to something new, in the form video platforms read; the titles are yours
+pavfmt chapters VIDEO                     where something new may begin, to choose chapters from; the titles are yours
+            "0:00 Why roots matter" ...   these chapters: checked, and written for video platforms and players
+            [--save NEW.mp4]              and into a copy of the video
 pavfmt style PACK PACK ...                what several videos have in common and others do not: habits, numbers, ranges; or a FOLDER
             [--check PACK]                does one more video fit in, and where does it leave that style
 pavfmt mcp setup                          how to give all this to an AI app without a shell
@@ -690,11 +692,16 @@ def spoken(args: list[str]) -> str:
         with signs_of_life():
             return save(Pack.open(a.video), "ass" if a.save else a.kind or "srt", a.fix, a.save)
     if args[0] == "chapters":
-        from .chapters import chapters
+        from .chapters import chapters, titled
 
-        pack = Pack.open(p.parse_args(args).video)
+        p.add_argument("titles", nargs="*")
+        p.add_argument("--save", type=Path)
+        a = p.parse_intermixed_args(args)
+        pack = Pack.open(a.video)
         refuse_parts(pack)
-        return chapters(pack.timeline) or f"{pack.timeline['source']['file']} has no three parts of 10 s or more that differ: video platforms take no fewer. Do without chapters."
+        if a.titles:
+            return titled(pack, a.titles, a.save)
+        return chapters(pack.timeline) or f"{pack.timeline['source']['file']} is too short: video platforms take three chapters or more, each 10 s or longer."
     if args[0] == "talk":
         from .talk import talk
 

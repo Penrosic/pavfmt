@@ -76,6 +76,18 @@ def hdr(media: Media) -> str:
     return "\nThe original is HDR, the new one is not. To keep it, work in an editing program." if bright else ""
 
 
+def with_chapters(video: Path, rows: list[tuple[float, str]], length: float, path: Path) -> None:
+    """A copy of a video or recording with chapters in it, each (ms, title). Nothing is encoded again."""
+    with new(path, {video.suffix.lower()}) as part, av.open(str(video)) as old, av.open(str(part), "w") as box:
+        tracks = {s.index: box.add_stream_from_template(s) for s in old.streams if s.type in ("video", "audio", "subtitle")}
+        ends = [*(at for at, _ in rows[1:]), length]
+        box.set_chapters([{"id": n, "start": round(at), "end": round(end), "time_base": Fraction(1, 1000), "metadata": {"title": title}} for n, ((at, title), end) in enumerate(zip(rows, ends))])
+        for packet in old.demux([old.streams[i] for i in tracks]):
+            if packet.dts is not None:
+                packet.stream = tracks[packet.stream.index]
+                box.mux(packet)
+
+
 class Track:
     """A sound track that is being written."""
 

@@ -1,36 +1,55 @@
-"""Where a video goes on to something new, for its chapters. The places are measured, the titles are for the reader to write."""
+"""Where a video goes on to something new, for its chapters. The places are measured. Which of them are chapters, and their titles, is for the reader to say, who understands the words."""
 
 from __future__ import annotations
 
 import re
 from bisect import bisect_left, bisect_right
 from collections import Counter
-from math import log
+from itertools import pairwise
+from math import log2, sqrt
+from pathlib import Path
 from statistics import median
+from textwrap import shorten
 from typing import NamedTuple
 
-from .brief import UNSURE, shots_of
+from .brief import NO_SPACES, UNSURE, shots_of
+from .find import cells
+from .pack import Pack, write
+from .subtitles import clock as stamp
+from .times import read, told
 from .words import tokens
 
 LEAST, FEWEST = 10_000, 3  # ms a chapter must last, and how many there must be: video platforms take no others
 NEAR = 2500  # ms. A cut or music this close to a new sentence belongs to it
-LONGEST = 400  # sentences in one chapter
-ONWARD = re.compile(
-    r"\W*(now|ok|okay|alright|all right|right|next|first|second|third|finally|lastly|moving on|let's|another|(?:number|step|part|chapter|question|tip|lesson) \w+"
-    r"|jetzt|nun|als nächstes|erstens|zweitens|drittens|kommen wir|ahora|primero|segundo|por último|maintenant|ensuite|enfin|passons)\b",
+AROUND = 60_000  # ms of talk on each side of a place whose words are compared
+MOST, EVERY, APART = 120, 30_000, 12_000  # places that are told, and ms from one to the next, mostly and at least
+TOLD = 170  # letters that are told of each. With them an AI chooses as well as with every word, for a third of the tokens
+# How much each sign speaks for the start of a chapter: learned from public talks whose makers set chapters themselves
+PAUSE, CHANGE, LEADS, OPENS, ASKED, SHORT = 0.2, 1.6, 1.0, 1.0, 1.5, -0.9
+TITLE, MUSIC, JOIN = 8.0, 1.5, 1.0
+OPENER = set("so okay ok now alright all well also jetzt nun gut bueno entonces ahora bien vale alors donc bon maintenant então agora bom तो अब".split())
+LEADING = re.compile(
+    r"\W*(?:(?:so|and|but|okay|ok|now|alright|all right|well|right|great|um|uh|then|also|gut|und|y|bueno|et|alors|bon)\W+)*(?:"
+    r"let's (?:talk|look|move|go|start|begin|turn|switch|get|jump|dive|take|see|do|try)|let me (?:talk|show|tell|start|move|turn|give|begin|ask|switch)|moving on|on to|next\b|(?:what|how) about|as for|finally|lastly"
+    r"|the (?:next|first|second|third|fourth|last|final|other) (?:\w+ )?(?:thing|part|question|topic|point|step|reason|section|chapter|one|tip|lesson|example|idea|issue)|(?:number|step|part|chapter|tip|lesson|question) (?:\d+|one|two|three|four|five|six|seven|eight|nine|ten)\b"
+    r"|(?:i|we) (?:want|wanted|would like|wanna) to (?:talk|speak|start|move|show|turn|begin|finish|end|close|go|ask)|i'd like to|(?:i'm|we're) (?:going to|gonna) (?:talk|start|show|look|move|give|turn|tell|cover)|in (?:conclusion|summary)|to (?:wrap|sum|conclude|summarize)"
+    r"|(?:can|could) you (?:tell|talk|explain)|tell (?:me|us) about|welcome|thank you|any questions|speaking of|another (?:thing|question|topic|example|one)"
+    r"|kommen wir|schauen wir|reden wir|sprechen wir|als nächstes|zum schluss|(?:erstens|zweitens|drittens|schließlich)|der (?:nächste|erste|zweite|dritte|letzte) (?:punkt|teil|schritt|tipp)|willkommen"
+    r"|hablemos|pasemos|vamos a|por último|finalmente|para terminar|(?:primero|segundo|tercero)\b|el (?:siguiente|primer|segundo|último) (?:punto|paso|tema)|bienvenidos"
+    r"|passons|parlons|ensuite|enfin|pour (?:finir|terminer|conclure)|(?:premièrement|deuxièmement)|(?:la|le) (?:prochaine?|première?|deuxième|dernière?) (?:partie|question|étape|point)|bienvenue)",
     re.I,
 )
 
 
 class Item(NamedTuple):
-    """A sentence or a title: a chapter may begin with it. `start` and `end` in ms, `push` is how much else than words speaks for it."""
+    """A sentence, a title, or something in sound or picture with which a chapter may begin. `worth` is how much speaks for it."""
 
     start: float
     end: float
     text: str
-    push: float
-    why: list[str]
+    worth: float
     title: str = ""
+    sign: str = ""
 
 
 def items(timeline: dict) -> list[Item]:
@@ -38,93 +57,106 @@ def items(timeline: dict) -> list[Item]:
     talk = sorted((e for e in events if e["kind"] == "speech"), key=lambda e: e["start"])
     titles = [e for e in events if e["kind"] == "text" and e["data"].get("role") == "title" and e.get("conf", 1) >= UNSURE and sum(len(w) > 2 and w.isalpha() for w in tokens(e["data"]["text"])) > 1]
     shots = [s["start"] for s in shots_of(timeline)]
-    signs = [(0.5, "a join", [e["start"] for e in events if e["kind"] == "transition"]), (1, "music begins", [e["start"] for e in events if e["kind"] == "music"])]
+    signs = [(MUSIC, "music begins", [e["start"] for e in events if e["kind"] == "music"]), (JOIN, "a join", [e["start"] for e in events if e["kind"] == "transition"])]
     gaps = [max(1.0, b["start"] - a["end"]) for a, b in zip(talk, talk[1:])]
-    usual = max(500.0, median(gaps)) if gaps else 500.0
-    found = []
-    for e, gap in zip(talk, [1.0, *gaps]):
-        push, why = [], []
-        if gap > 2 * usual:
-            push.append(min(log(gap / usual, 2) / 3, 1))
-            why.append(f"a pause of {gap / 1000:.1f} s")
-        if ONWARD.match(e["data"]["text"]):
-            push.append(0.5)
-            why.append("the words lead on")
-        for worth, what, times in signs:
-            if bisect_left(times, e["start"] - gap - NEAR) < bisect_right(times, e["start"]):
-                push.append(worth)
-                why.append(what)
-        found.append(Item(e["start"], e["end"], e["data"]["text"], sum(push), why))
+    usual = max(200.0, median(gaps)) if gaps else 200.0
+    change, found = changes(talk), []
+    for n, (e, gap) in enumerate(zip(talk, [1.0, *gaps])):
+        text, who = e["data"]["text"], e["data"].get("speaker")
+        worth = PAUSE * min(max(log2(gap / usual), 0), 4) + CHANGE * change[n]
+        worth += LEADS * bool(LEADING.match(text)) + OPENS * ((tokens(text) or [""])[0] in OPENER) + SHORT * (len(cells(text)) <= 3)
+        if n and who != talk[n - 1]["data"].get("speaker"):  # the next question of an interview
+            worth += ASKED * any("?" in x["data"]["text"] for x in talk[n : n + 4] if x["data"].get("speaker") == who)
+        near = [(w, what) for w, what, times in signs if bisect_left(times, e["start"] - gap - NEAR) < bisect_right(times, e["start"])]
+        found.append(Item(e["start"], e["end"], text, worth + sum(w for w, _ in near), sign=", ".join(what for _, what in near)))
     for e in titles:
         begin = next((s for s in reversed(shots) if e["start"] - 1500 <= s <= e["start"]), e["start"])
-        found.append(Item(begin, e["end"], "", 5, ["a title"], e["data"]["text"]))
-    if len(found) < FEWEST:
-        found += [Item(s["start"], s["end"], "", 0, ["a new shot"]) for s in shots_of(timeline)]
+        found.append(Item(begin, e["end"], "", TITLE, e["data"]["text"]))
+    starts = [e["start"] for e in talk]
+    alone = lambda at: not talk or min(abs(at - s) for s in starts[max(bisect_left(starts, at) - 1, 0) :][:2]) > EVERY  # nobody talks here
+    found += [Item(at, at, "", worth, sign=what) for worth, what, times in [*signs, (0.5, "a new shot", shots)] for at in times if alone(at)]
     return sorted(found)
 
 
-def split(found: list[Item], length: float) -> list[int]:
-    """Which items begin a chapter: the split under which each part says its own words over and over, and few parts are needed.
-
-    Every part is a bag of words, and a word costs the less the more often its bag holds it. A new part costs as much as it must save.
-    """
-    said = [[w[:5] if w.isascii() else w for w in tokens(i.text) if len(w) > 2 or not w.isascii()] for i in found]
+def changes(talk: list[dict]) -> list[float]:
+    """For each sentence how little the words of the minute after it have to do with those of the minute before, from 0 to 1."""
+    said = [[w[:5] if w.isascii() else w for w in cells(e["data"]["text"]) if len(w) > 2 or not w.isascii()] for e in talk]
     spread = Counter(w for words in said for w in set(words))
     said = [[w for w in words if 1 < spread[w] <= max(8, 0.05 * len(said))] for words in said]  # words that are everywhere say nothing
-    kinds, count = len({w for words in said for w in words}), sum(map(len, said))
-    price = 1.5 * log(count + 10)
-    least = min(max(LEAST, length / 25), 60_000)
-    best, via = [0.0] + [float("inf")] * len(found), [0] * (len(found) + 1)
-    for a in range(len(found)):
-        if best[a] == float("inf"):
-            continue
-        begin = found[a].start if a else 0.0
-        bag, size, same = Counter(), 0, 0.0
-        for b in range(a, min(len(found), a + LONGEST)):
-            for w in said[b]:
-                n = bag[w]
-                same += (n + 1) * log(n + 2) - n * log(n + 1)
-                bag[w] = n + 1
-                size += 1
-            stop = found[b + 1].start if b + 1 < len(found) else length
-            if stop - begin < least and (a or b + 1 < len(found)):
-                continue
-            cost = best[a] + size * log(size + kinds + 1) - same + price * (1 - min(found[a].push, 5) * 0.5)
-            if cost < best[b + 1]:
-                best[b + 1], via[b + 1] = cost, a
-    begins, at = [], len(found)
-    while at:
-        at = via[at]
-        begins.append(at)
-    return begins[::-1]
+    starts, found = [e["start"] for e in talk], []
+    for n, at in enumerate(starts):
+        before, after = (Counter(w for words in said[a:b] for w in words) for a, b in ((bisect_left(starts, at - AROUND), n), (n, bisect_right(starts, at + AROUND))))
+        size = sqrt(sum(c * c for c in before.values()) * sum(c * c for c in after.values()))
+        found.append(1 - sum(c * after[w] for w, c in before.items()) / size if size else 0.5)
+    return found
 
 
-def own_words(found: list[Item], begins: list[int]) -> list[list[str]]:
-    """The words by which each chapter stands out from the others, as they were said."""
-    bags = [Counter(w for i in found[a:b] for w in tokens(i.text) if len(w) > 3 or not w.isascii()) for a, b in zip(begins, [*begins[1:], len(found)])]
-    spread = Counter(w for bag in bags for w in bag)
-    return [[w for w, _ in sorted(bag.items(), key=lambda row: -row[1] * log((len(bags) + 1) / spread[row[0]])) if bag[w] > 1][:6] for bag in bags]
+def on_clock(ms: float, length: float) -> str:
+    """As video platforms read times: 2:30, and 1:02:30 all through a video of more than an hour."""
+    seconds = int(ms // 1000)
+    return f"{seconds // 60}:{seconds % 60:02}" if length < 3_600_000 else f"{seconds // 3600}:{seconds // 60 % 60:02}:{seconds % 60:02}"
+
+
+def best(found: list[Item], count: int, apart: float) -> list[int]:
+    """The items that most speaks for, none closer to another than `apart` ms."""
+    taken: list[int] = []
+    for n in sorted(range(len(found)), key=lambda n: -found[n].worth):
+        if len(taken) == count:
+            break
+        if found[n].start >= LEAST and all(abs(found[n].start - found[k].start) >= apart for k in taken):
+            taken.append(n)
+    return sorted(taken)
 
 
 def chapters(timeline: dict) -> str:
-    """The places with what is known of each, or nothing when there are too few."""
+    """The places with what is said from each on, or nothing when the video is too short to have chapters."""
     source, found = timeline["source"], items(timeline)
     length = source["duration"]
-    begins = split(found, length) if found else []
-    if len(begins) < FEWEST:
+    if length < FEWEST * LEAST or not found:
         return ""
-    stamp = (lambda ms: f"{int(ms // 3_600_000)}:{int(ms // 60_000 % 60):02}:{int(ms // 1000 % 60):02}") if length >= 3_600_000 else lambda ms: f"{int(ms // 60_000)}:{int(ms // 1000 % 60):02}"
+    count = max(4, round(2.2 * sqrt(length / 60_000)))  # as many as makers set
+    places = best(found, round(length / max(EVERY, length / MOST)), APART)
+    likely = {n for n in best(found, count, max(LEAST, length / 4 / count))} | {n for n in places if found[n].title}
+    begins = sorted({0, *places, *likely})
     rows = []
-    for n, (at, words) in enumerate(zip(begins, own_words(found, begins))):
-        item, after = found[at], begins[n + 1] if n + 1 < len(begins) else len(found)
-        said = " ".join(" ".join(i.text for i in found[at:after]).split()[:16])
-        facts = [f"shown: “{item.title}”" if item.title else "", f"said: “{said} …”" if said else "", f"often: {', '.join(words)}" if words else "", f"here because of {', '.join(item.why)}" if n and item.why else ""]
-        rows.append(f"{stamp(item.start if n else 0)} TITLE\n    " + " · ".join(filter(None, facts)))
-    return "\n".join(
-        [
-            f"{len(begins)} places where {source['file']} goes on to something new. Write a title for each, and give the user the lines with a time as they stand: platforms read them from the description.",
-            *rows,
-            "The places come from pauses, pictures and words, not from understanding. Take one out where nothing new begins. Put one in, at the start of a sentence, where the brief shows that something does. "
-            "The first stays at 0:00, and there must be at least three, each 10 s or longer.",
-        ]
+    for n, after in zip(begins, [*begins[1:], len(found)]):
+        item, ms = found[n], found[n].start if n else 0
+        said = " ".join(i.text for i in found[n:after] if i.text)
+        said = said[: TOLD // 2] + "…" * (2 * len(said) > TOLD) if NO_SPACES.search(said) else shorten(said, TOLD, placeholder=" …")
+        shown = next((i.title for i in found[n:after] if i.title and i.start - item.start < NEAR), "")
+        facts = [f"shown “{shown}”" if shown else "", item.sign, said]
+        rows.append(f"{'*' if n in likely or not n else ' '} {on_clock(ms, length)}  {' · '.join(filter(None, facts))}")
+    few = "" if sum(len(i.text) for i in found) * 60_000 / length > 100 else "\nLittle is said here: look on the sheets and in the brief what each part shows."
+    return (
+        f"{source['file']} in {len(rows)} pieces, each with its first words. `*`: pause, words, title or music speak most for something new there.\n"
+        f"Choose {max(FEWEST, round(0.7 * count))} to {round(1.2 * count)} where a new subject begins that somebody would jump to, with or without a `*`, and write a title for each. "
+        f"Keep the times as they stand. The first is at 0:00, and each lasts {LEAST // 1000} s or longer: video platforms take no others.{few}\n\n" + "\n".join(rows)
     )
+
+
+def titled(pack: Pack, given: list[str], save: Path | None) -> str:
+    """Checks chapters that have their titles, and writes them down for video platforms, for players, and into a copy of the video itself."""
+    lines = [line.strip() for one in given for line in (Path(one).read_text("utf-8-sig") if Path(one).is_file() else one).splitlines() if line.strip()]
+    found = [re.fullmatch(r"\W*?(\d+(?::\d\d){1,2})\W+(.*\S)", line) for line in lines]
+    if wrong := [line for line, row in zip(lines, found) if not row]:
+        raise SystemExit(f"A chapter is a time and a title, such as “2:30 Choosing the pot”, not “{wrong[0]}”.")
+    source = pack.timeline["source"]
+    length, rows = source["duration"], [(read(row[1])[0], row[2]) for row in found]
+    if rows[0][0]:
+        raise SystemExit(f"The first chapter has to begin at 0:00, not at {told(rows[0][0])}: video platforms take no others.")
+    for (at, title), (after, _) in pairwise([*rows, (length, "")]):
+        if after - at < LEAST:
+            raise SystemExit(f"“{title}” at {told(at)} lasts {told(max(after - at, 0))}{', or the times do not go up' if after <= at else ''}. A chapter has to last {LEAST // 1000} s or longer.")
+    if len(rows) < FEWEST:
+        raise SystemExit(f"Video platforms take no fewer than {FEWEST} chapters.")
+    name, folder = Path(source["file"]).stem, pack.folder / "export"
+    text = "\n".join(f"{on_clock(at, length)} {title}" for at, title in rows)
+    write(folder / f"{name}.chapters.txt", text + "\n")
+    write(folder / f"{name}.chapters.vtt", "WEBVTT\n\n" + "\n".join(f"{stamp(at, '.')} --> {stamp(after, '.')}\n{title}\n" for (at, title), (after, _) in pairwise([*rows, (length, "")])))
+    said = [text, f"In {folder}: {name}.chapters.txt (these lines, for the description on a video platform) and {name}.chapters.vtt (for a player on a web page)."]
+    if save:
+        from .film import with_chapters
+
+        with_chapters(pack.media.path, rows, length, save)
+        said.append(f"{save} is {source['file']} with these chapters in it: picture and sound are the same. {source['file']} is as it was.")
+    return "\n\n".join(said)
