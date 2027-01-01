@@ -29,6 +29,8 @@ pavfmt mcp setup
 
 A chat in the browser or on a phone cannot start programs. Make the pack yourself, drag its `brief.md` and the files of its `sheets/` into the chat, and ask. They hold words and frames of your video, which then go to the company behind that chat.
 
+A program of your own does the same: `brief.md` as text and the files of `sheets/` as pictures, in one message to a model of any maker. `pavfmt help chat` shows the lines.
+
 Now talk to it as you would to an editor who has seen the video:
 
 - "What happens in party.mp4?", "What is said at 0:12?", "Translate what they say."
