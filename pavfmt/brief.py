@@ -548,7 +548,7 @@ class Brief:
             nobody = any(line == "speech" or line.startswith("Voice: no") for line in self.timeline.get("absent", []))
             counts.append(f"{said} by {'about ' * (len(self.speakers) > 2)}{many(len(self.speakers), 'voice')}" if self.speakers else "no spoken words made out" if nobody else "no clear words")
         if "music" in has and s["sound"]:
-            tempos = [f"{e['data']['tempo']:g}" for e in self.of("music") if e["data"].get("tempo")]
+            tempos = [f"{e['data']['tempo']:g}{doubt(e)}" for e in self.of("music") if e["data"].get("tempo")]
             counts.append("no music" if not self.of("music") else "music" + (f" at {' then '.join(tempos[:4])} BPM" if tempos else ""))
         if "sound" in has and s["sound"]:
             counts.append(counted(self.of("effect"), "sound effect"))
@@ -1372,7 +1372,7 @@ def _index(timeline: dict, findings: list[dict], n: int, part: list[float], room
     head = [f"parts/{n + 1:02d}.md {clock(part[0])}-{clock(part[1])}"]
     head += [f"{b.shots[0]['id']}-{b.shots[-1]['id']}"] if b.shots else []
     head += [many(len(b.of("effect")), "sound effect")] if "sound" in b.measured else []
-    head += [", ".join("music" + (f" {d['tempo']:g} BPM" if d.get("tempo") else "") + f" {span(e)}" + (f" (the song of {clock(d['again'])})" if "again" in d else "") for e in map(b.song, b.of("music")[:4]) for d in [e["data"]])] if b.of("music") else []
+    head += [", ".join("music" + (f" {d['tempo']:g} BPM{doubt(e)}" if d.get("tempo") else "") + f" {span(e)}" + (f" (the song of {clock(d['again'])})" if "again" in d else "") for e in map(b.song, b.of("music")[:4]) for d in [e["data"]])] if b.of("music") else []
     pictures = [f"{p['file']} from {clock(p['start'])}" for p in timeline.get("pictures", []) if p.get("part") == n]
     head += [f"pictures {', '.join(pictures)}"] if pictures else []
     lines, shown = [], set()  # rank, time, what sort of thing, what

@@ -92,6 +92,14 @@ def test_brief_never_claims_what_was_not_measured():
     assert "Not measured: camera and motion, words on screen, people and faces, speech, music, sound effects" in text
 
 
+def test_a_doubtful_tempo_is_doubtful_wherever_it_is_told():
+    def told(conf):
+        music = [event("music", 0, 3000, "music", tempo=92) | {"conf": conf}]
+        return re.findall(r"music at (\S+) BPM", brief.render(timeline([*SHOTS, *music]), []))
+
+    assert told(0.5) == ["92?"] and told(0.9) == ["92"]
+
+
 def test_a_long_busy_video_is_split_and_every_brief_fits():
     shots = [event("shot", t, t + 2000, id=f"S{t // 2000 + 1:02d}", n=t // 2000 + 1) for t in range(0, 1_800_000, 2000)]
     talk = [event("speech", t, t + 1900, "voice", id=f"speech{t}", text="words that go on for a while " * 4, speaker="A") for t in range(0, 1_800_000, 2000)]
