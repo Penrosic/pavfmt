@@ -489,13 +489,14 @@ class Clip:
                 **({"optional": True} if shown[0] == 0 else {}),
             )
             if shown[-1] < self.times[-1]:
+                gone = self.snap(shown[-1] + 1)
                 self.event(
                     "picture",
                     "vanish",
-                    self.snap(shown[-1] + 1),
+                    gone,
                     what=layer.what,
                     box=self.box(layer, shown[-1]),
-                    **({"optional": True} if layer.shot else {}),
+                    **({"optional": True} if layer.shot or any(abs(shot.start - gone) < 1 for shot in self.shots) else {}),  # the cut tells it
                 )
         joins = [s.start for s in self.shots] + [self.length]
         for n, (a, b) in enumerate(pairwise(joins), 1):
