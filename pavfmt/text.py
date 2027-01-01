@@ -131,6 +131,7 @@ class Reader:
 
     def __init__(self, kept: Kept | None = None):
         self.kept = kept
+        self.warnings: list[str] = []
         self.glimpsed: list[float] = []  # when there was something like small print that could not be read
         self.asked: list[tuple[float, np.ndarray, np.ndarray, Reading]] = []  # when, where and what the better readers were asked, and their answer
 
@@ -210,6 +211,7 @@ def ahead(job: Job) -> Reader:
 def run(job: Job, read: Callable[[Job, Reader], list[Event]] | None = None) -> None:
     """All the texts of the video, or what `read` finds of them."""
     by, reader = min(job.media.width, job.media.height) / LINES, job.once(ahead)
+    reader.warnings = job.warnings
     try:
         events = (read or texts)(smaller(job, by) if by > 1 else job, reader)
     finally:
@@ -618,7 +620,8 @@ def _fair(reader: Reader, crops: list[np.ndarray]) -> list[Reading]:
     lost = [i for i, (_, conf, _) in enumerate(found) if conf < 0.7 and crops[i].shape[1] > 1.3 * crops[i].shape[0]]
     if reader.vain >= VAIN:
         lost = [i for i in lost if crops[i].shape[0] > 45]
-    for i, other in zip(lost, reader.read([crops[i] for i in lost], READ_HINDI) if lost else []):
+    others = models.unless_missing(reader.warnings, "Lines in Hindi were not read", lambda: reader.read([crops[i] for i in lost], READ_HINDI)) if lost else None
+    for i, other in zip(lost, others or []):
         reader.vain += 1
         if other[1] > max(0.85, found[i][1]):
             found[i], reader.vain = other, 0

@@ -1,6 +1,8 @@
 import subprocess
 import sys
 
+import pytest
+
 from pavfmt import models
 
 
@@ -21,3 +23,17 @@ def test_the_place_looked_at_is_where_the_download_library_puts_files(monkeypatc
     file.parent.mkdir(parents=True)
     file.write_bytes(b"x")
     assert models.Path(try_to_load_from_cache("some/model", "onnx/a.onnx", cache_dir=tmp_path, revision="abc")) == file
+
+
+def test_a_model_that_cannot_be_fetched_is_named_in_plain_words(monkeypatch, tmp_path):
+    def no_way(*_, **__):
+        raise ConnectionError("no route to host\nand a page of advice")
+
+    monkeypatch.setattr(models.constants, "HF_HUB_CACHE", str(tmp_path))
+    monkeypatch.setattr(models, "refused", {})
+    monkeypatch.setattr("huggingface_hub.hf_hub_download", no_way)
+    with pytest.raises(models.Missing, match=r"^the model bells could not be fetched from huggingface.co \(no route to host\)$"):
+        models.fetch("some/bells", "a.onnx", "abc")
+    monkeypatch.setattr("huggingface_hub.hf_hub_download", lambda *_, **__: pytest.fail("asked again, which takes another minute"))
+    with pytest.raises(models.Missing, match="no route to host"):
+        models.fetch("some/bells", "b.onnx", "abc")

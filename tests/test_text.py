@@ -7,7 +7,7 @@ import cv2
 import numpy as np
 import pytest
 
-from pavfmt import text
+from pavfmt import models, text
 from pavfmt.core import Event, Job
 from pavfmt.media import Frame
 from pavfmt.pack import Kept
@@ -169,6 +169,18 @@ def test_the_hindi_reader_gives_up_after_a_few_lines_except_on_large_letters():
     assert asked.count(text.READ_HINDI) == 4
     text._fair(eyes, [large])
     assert asked.count(text.READ_HINDI) == 5
+
+
+def test_without_the_hindi_reader_all_else_is_read():
+    class Eyes(text.Reader):
+        def read(self, crops, model):
+            if model == text.READ_HINDI:
+                raise models.Missing("the model could not be fetched")
+            return [("Sale", 0.6, np.zeros(4))] * len(crops)
+
+    eyes = Eyes()
+    assert [r[0] for r in text._fair(eyes, [np.zeros((30, 200, 3), np.uint8)])] == ["Sale"]
+    assert eyes.warnings == ["Lines in Hindi were not read: the model could not be fetched."]
 
 
 def test_two_numbers_with_none_between_cost_no_more_reading():
@@ -1410,7 +1422,7 @@ def test_the_speed_of_a_running_line_is_in_pixels_of_the_video(monkeypatch):
     told = Event("text", "text", 0, 900, 0.9, 8, "text", {"text": "a", "box": [0, 0, 10, 10], "height": 9, "scrolls": {"to": "left", "per_second": 120, "repeats": False}})
     monkeypatch.setattr(text, "smaller", lambda job, by: job)
     monkeypatch.setattr(text, "texts", lambda job, reader: [told])
-    job = type("J", (), {"media": media, "events": [], "once": lambda self, make: type("R", (), {"kept": None})()})()
+    job = type("J", (), {"media": media, "events": [], "warnings": [], "once": lambda self, make: type("R", (), {"kept": None})()})()
     text.run(job)
     assert told.data["scrolls"]["per_second"] == 240 and told.data["height"] == 18
 

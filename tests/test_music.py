@@ -4,7 +4,7 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
-from pavfmt import hearing, music
+from pavfmt import hearing, models, music
 from pavfmt.core import Event
 
 RATE = 48000
@@ -237,6 +237,24 @@ def test_silence_has_no_beats():
     job.once = lambda work: work(job)
     music.run(job)
     assert not job.events and "music" in job.absent[0]
+
+
+@pytest.mark.parametrize("bars, drums", [(6, True), (4, True), (6, False)])
+def test_without_the_model_for_names_only_a_long_sure_beat_is_music(bars, drums):
+    sound, truth = song(118, bars)
+    if not drums:
+        rng = np.random.default_rng(2)  # as uneven as talk
+        sound = rng.normal(0, 0.1, len(sound)) * np.repeat(rng.random(len(sound) // 6000 + 1) > 0.4, 6000)[: len(sound)]
+
+    def once(work):
+        if work is hearing.over_time:
+            raise models.Missing("the model could not be fetched")
+        return work(job)
+
+    job = SimpleNamespace(audio=np.stack([sound, sound], 1).astype(np.float32), mono16=sound[::3].astype(np.float32), of=lambda *_: [], once=once, events=[], absent=[], warnings=[])
+    music.run(job)
+    assert [(round(e.data["tempo"]), e.conf) for e in job.events if e.kind == "music"] == [(118, 0.5)] * (drums and bars == 6)
+    assert job.warnings == ["Only music with a clear beat for 10 s was looked for: the model could not be fetched."]
 
 
 def test_a_few_booms_are_not_music():

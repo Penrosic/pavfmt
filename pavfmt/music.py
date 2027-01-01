@@ -907,7 +907,10 @@ def ahead(job: Job) -> tuple | None:
     mono = job.audio.mean(1)
     if not len(mono) or np.abs(mono).max() < 1e-4:
         return None
-    spans, scores = music_spans(job)
+    try:
+        spans, scores = music_spans(job)
+    except models.Missing as problem:  # then the beat has to tell
+        spans, scores = [(0.0, len(mono) / RATE)], problem
     return spans, scores, *((*hearing.mel(mono, 2048, 480, 40), *chroma(mono), track_beats(mono, spans)) if spans else ())
 
 
@@ -917,6 +920,9 @@ def run(job: Job) -> None:
         job.absent.append("music: the sound track is silent")
         return
     spans, scores, *more = heard
+    named = not isinstance(scores, models.Missing)
+    if not named:
+        job.warnings.append(f"Only music with a clear beat for 10 s was looked for: {scores}.")
     if not spans:
         job.absent.append("music, and so beats, tempo and key")
         return
@@ -925,14 +931,14 @@ def run(job: Job) -> None:
     for e in job.of("word"):  # a voice sings its own notes
         notes[int(e.start / 100) : int(e.end / 100) + 1] *= 0.1
         alone[max(int(e.start / 10) - 10, 0) : int(e.end / 10) + 15] = False
-    likely = sorted(((float(scores[hearing.names().index(n)]), n) for n in INSTRUMENTS if n in hearing.names()), reverse=True)
+    likely = sorted(((float(scores[hearing.names().index(n)]), n) for n in INSTRUMENTS if n in hearing.names()), reverse=True) if named else []
     names = [[n, round(s, 2)] for s, n in likely[:3] if s > 0.08]
     found = []
     for low, high in spans:
         mine = [p for p in parts if p["span"] == (low, high)]
         beats = [b[0] for p in mine for b in p["beats"]]
         whole = trim((low, high), power)
-        for a, b in [whole, (beats[0], beats[-1])] if beats else [whole]:  # a tone after the music can draw its span out
+        for a, b in [*([whole] if named else []), *([(beats[0], beats[-1])] if beats else [])]:  # a tone after the music can draw its span out
             if is_music(mono[int(a * hearing.RATE) : int(b * hearing.RATE)], [t - a for t in beats]):
                 mine = [p for p in mine if np.mean([b[3] for b in p["beats"]]) > 0.5]
                 sure = [b[0] for p in mine for b in p["beats"] if b[3] > 0.8]
@@ -940,10 +946,11 @@ def run(job: Job) -> None:
                 b = end_under_voice(job, power, alone, a, b)  # the beat model counts on for a moment when the music is out
                 for p in mine:
                     p["beats"] = [row for row in p["beats"] if a <= row[0] <= b]
-                found.append((a, b, [p for p in mine if p["beats"]]))
+                if named or mine and b - a >= 10:  # talk keeps a beat as well, for some seconds
+                    found.append((a, b, [p for p in mine if p["beats"]]))
                 break
     if not found:
-        job.absent.append("music, and so beats, tempo and key")
+        job.absent.append(f"music{'' if named else ' with a clear beat'}, and so beats, tempo and key")
         return
     known: list[tuple[float, np.ndarray, list[Event]]] = []
     for low, high, mine in found:
@@ -976,7 +983,7 @@ def run(job: Job) -> None:
                 data["jumps"] = [round(p["beats"][0][0] * 1000) for p in song[1:]]
             if p["bars_unsure"]:
                 data["bars_unsure"] = True
-            add_music(job, a, b, data, notes, bass, power, centres, alone, names, 0.5 if p["unsure"] else 0.9)
+            add_music(job, a, b, data, notes, bass, power, centres, alone, names, 0.5 if p["unsure"] or not named else 0.9)
             prints = beat_prints(power, np.array([row[0] for p in song for row in p["beats"]]))
             again = next((k[2] for k in known if abs(k[0] / p["tempo"] - 1) < 0.01 and same_song(k[1], prints)), None)
             if again:

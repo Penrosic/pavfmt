@@ -107,6 +107,7 @@ S04 7.50-10.00 · joined by push left 7.50-7.96
 ## Models
 
 They run on your computer and are fetched from Hugging Face on first use. Licences are as their pages state them.
+Without a way to Hugging Face the rest is still measured: cuts, motion, beats, silence, fades, loudness and when somebody speaks. The brief then says what is missing.
 
 | Use | Model | Licence |
 |---|---|---|

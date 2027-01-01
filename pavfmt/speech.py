@@ -58,18 +58,26 @@ def run(job: Job) -> None:
         chance = voice_chance(sound, lambda: loading.append(aside.submit(Recalled, kept) if kept.known else aside.submit(main_recogniser)))
         talk = Talk(sound, chance, PIECE if kept.known else LONGEST)
         curve = aside.submit(prosody.Curve, sound, [span for part in talk.parts for span in talk.spans(*part)])
-        words, unknown = recognise(talk.sound, talk.parts, talk.chance, loading)
+        try:
+            words, unknown = recognise(talk.sound, talk.parts, talk.chance, loading)
+        except models.Missing:
+            heard = [(a * STEP / RATE, b * STEP / RATE) for a, b in runs(hearing.bridged(chance > 0.5, 10)) if b - a > 2]
+            job.warnings.append(f"A voice is heard at {clock(heard, job.media.offset)}. What it says was not read.")
+            kept.close()
+            raise
         curve = curve.result()
     kept.close()
     words = settle(job, talk, chance, words, unknown)
-    for a, b, sure in singing(*job.once(hearing.over_time), words):
+    sounds = models.unless_missing(job.warnings, "Singing was not looked for", lambda: job.once(hearing.over_time))
+    for a, b, sure in singing(*sounds, words) if sounds else ():
         job.events.append(event("singing", a, min(b, len(sound) / RATE), sure, 1000, {}))
     if not words:
         job.absent.append("Voice: no words made out, neither spoken nor sung.")
         return
-    over, doubtful = voices.assign(sound, words)
+    over, doubtful = models.unless_missing(job.warnings, "Voices were not told apart", lambda: voices.assign(sound, words)) or ([], {})
     lines = list(sentences(words))
-    mark_sung(*job.once(hearing.over_time), lines)
+    if sounds:
+        mark_sung(*sounds, lines)
     prosody.describe(words, curve)
     tones = prosody.tones(lines, curve)
     sides = one_sided(job.audio, words)

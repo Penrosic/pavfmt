@@ -650,6 +650,24 @@ def test_a_failing_analyser_leaves_a_warning_and_the_rest_goes_on(tmp_path, monk
     assert [e.kind for e in again.events] == ["shot", "move", "text"] and again.events[0].data == {"n": 1, "faces": 2} and not again.warnings
 
 
+def test_what_was_found_before_a_model_was_missing_is_kept(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    from pavfmt import cli, models
+    from pavfmt.core import Event
+
+    def sound(job):
+        job.events.append(Event("sound", "silence", 1, 2))
+        job.warnings.append("half of it")
+        raise models.Missing("the model bells could not be fetched")
+
+    monkeypatch.setattr(cli, "import_module", lambda *_: SimpleNamespace(run=sound))
+    job, done = SimpleNamespace(events=[], absent=[], warnings=[], alone=False), []
+    cli.run(job, ("sound",), tmp_path, "mark", done)
+    assert [e.kind for e in job.events] == ["silence"] and not done
+    assert job.warnings == ["half of it", "Measuring sound effects stopped: the model bells could not be fetched."]
+
+
 def test_long_work_says_now_and_then_what_it_is_at(tmp_path, monkeypatch, capsys):
     from types import SimpleNamespace
 

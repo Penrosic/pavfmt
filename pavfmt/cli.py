@@ -199,8 +199,13 @@ def run_one(job: Job, name: str, saved: Path, mark: str, done: list[str]) -> boo
     try:
         import_module(f".{name}", __package__).run(job)
     except Exception as problem:
-        job.events, job.absent = before, []
-        job.warnings = [f"Measuring {brief.WORK[name]} failed: {type(problem).__name__}: {problem}"[:300]]
+        from .models import Missing
+
+        if isinstance(problem, Missing):  # what needs no model stands
+            job.warnings.append(f"Measuring {brief.WORK[name]} stopped: {problem}.")
+        else:
+            job.events, job.absent = before, []
+            job.warnings = [f"Measuring {brief.WORK[name]} failed: {type(problem).__name__}: {problem}"[:300]]
         say(f"  {brief.WORK[name]}: failed, {problem}"[:200])
         if isinstance(problem, MemoryError) or "bad alloc" in str(problem):
             starved.append(name)
@@ -228,10 +233,12 @@ def measure(job: Job, video: Path, folder: Path, quick: bool = False) -> dict:
     import cv2
 
     from .links import join
+    from .models import refused
     from .things import sift, soften, tint
 
     # a thread waits this long to go on after every call into cv2 or numpy while another works in Python: with the usual 5 ms small pictures take 70 times longer
     sys.setswitchinterval(0.0002)
+    refused.clear()
     cv2.setNumThreads(1)  # analysers work on several pictures at once, which is faster than several threads on one
     say(f"{video.name}: {job.media.duration_ms / 1000:.1f} s, {f'{len(job.media.times)} frames' if job.media.has_picture else 'sound only'}")
     mark, saved, done = f"{SCHEMA} {tool()} {fingerprint(video)} {job.media.track}", folder / ".work", []
@@ -271,6 +278,8 @@ def measure(job: Job, video: Path, folder: Path, quick: bool = False) -> dict:
     events = number(job.events)
     if "shots" in done:
         tint(events, job.scan, (job.media.width, job.media.height))
+    if any("could not be fetched" in w for w in job.warnings):
+        job.warnings.append("What is missing is measured by `pavfmt VIDEO --again`, once huggingface.co can be reached.")
     start, end = job.media.part
     links, sync = ([], {}) if quick else join(events, end - start, job.media.frame_ms, job.scan if "shots" in done else None)
     if only_part:

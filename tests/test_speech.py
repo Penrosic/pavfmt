@@ -4,7 +4,7 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
-from pavfmt import hearing, languages, prosody, speech, voices
+from pavfmt import hearing, languages, models, prosody, speech, voices
 from pavfmt.speech import Word
 
 RATE = 16000
@@ -340,6 +340,34 @@ def test_a_clip_without_a_voice_never_loads_the_recogniser(monkeypatch, tmp_path
     job = SimpleNamespace(out=tmp_path, media=SimpleNamespace(has_audio=True), mono16=np.zeros(3 * RATE, np.float32), absent=[], events=[], warnings=[], once=lambda _: (np.zeros(1), scores))
     speech.run(job)
     assert job.absent == ["Voice: no words made out, neither spoken nor sung."]
+
+
+def no_model(*_, **__):
+    raise models.Missing("the model could not be fetched")
+
+
+def test_without_the_recogniser_it_is_still_told_when_somebody_speaks(monkeypatch, tmp_path):
+    chance = np.r_[np.zeros(40), np.ones(60), np.zeros(40)]
+    monkeypatch.setattr(speech, "voice_chance", lambda sound, first: first() or chance)
+    monkeypatch.setattr(speech, "main_recogniser", no_model)
+    monkeypatch.setattr(prosody, "Curve", lambda *_: None)
+    job = SimpleNamespace(out=tmp_path, media=SimpleNamespace(has_audio=True, offset=0), mono16=np.zeros(140 * speech.STEP, np.float32), absent=[], events=[], warnings=[])
+    with pytest.raises(models.Missing):
+        speech.run(job)
+    assert job.warnings == ["A voice is heard at 0:01.3 to 0:03.2. What it says was not read."]
+
+
+def test_words_stay_when_only_the_models_for_voices_and_singing_are_missing(monkeypatch, tmp_path):
+    monkeypatch.setattr(speech, "voice_chance", lambda sound, first: np.ones(125))
+    monkeypatch.setattr(speech, "recognise", lambda *_: (words(("All", 0.5, 0.8, 1), ("here.", 0.9, 1.4, 1)), {}))
+    monkeypatch.setattr(prosody, "Curve", lambda *_: None)
+    monkeypatch.setattr(prosody, "describe", lambda *_: None)
+    monkeypatch.setattr(prosody, "tones", lambda lines, _: [None] * len(lines))
+    monkeypatch.setattr(voices, "assign", no_model)
+    job = SimpleNamespace(out=tmp_path, media=SimpleNamespace(has_audio=True, offset=0), mono16=np.zeros(4 * RATE, np.float32), audio=np.zeros((4 * hearing.RATE, 2)), absent=[], events=[], warnings=[], once=no_model)
+    speech.run(job)
+    assert [e.data["text"] for e in job.events if e.kind in ("speech", "word")] == ["All here.", "All", "here."]
+    assert job.warnings == ["Singing was not looked for: the model could not be fetched.", "Voices were not told apart: the model could not be fetched."]
 
 
 def test_nobody_else_keeps_the_early_recogniser(monkeypatch):
