@@ -93,6 +93,16 @@ def fades(level: np.ndarray, job: Job, power: np.ndarray) -> list[tuple[str, flo
     is the most exact and goes first, unless a level that fits very well holds until another moment.
     """
     beats, music = np.array([e.start for e in job.of("beat")]), job.of("music")
+    songs: list[Stretch] = []
+    for m in music:  # a change of tempo starts no other song
+        low = songs.pop().low if songs and m.start - songs[-1].high < 1000 else int(m.start // 10 * 10)
+        songs.append(Stretch(low, int(m.end), low, int(m.end)))
+    if len(songs) > 1:  # each on its own: what follows one may be a room or a voice, and no silence
+        found = [f[:3] for f in level_fades(level) if f[1] > songs[-1].high or f[2] < songs[0].low]
+        for one in songs:
+            own = fades(level[one.low // 10 : one.high // 10], one.of(job), power[one.low // STEP : one.high // STEP])
+            found += [(kind, one.low + a, one.low + b) for kind, a, b in own]
+        return found
     if len(beats) < 8:
         return [f[:3] for f in level_fades(level)]
     alone = db(power[: len(power) // 2 * 2].reshape(-1, 2 * power.shape[1]).sum(1))[: len(level)]

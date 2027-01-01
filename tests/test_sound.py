@@ -91,6 +91,19 @@ def test_a_fade_is_looked_for_only_where_the_sound_ends(monkeypatch):
     assert found > 10 and max(asked) < 800
 
 
+def test_every_song_has_its_own_fades_though_a_room_is_heard_between_them():
+    x = 0.004 * np.random.default_rng(26).standard_normal(36 * RATE)
+    first, second = song(), song()
+    first[-3 * RATE :] *= np.linspace(1, 0, 3 * RATE)
+    x[: 16 * RATE] += first
+    x[20 * RATE :] += second  # this one stops at once
+    songs = [Event("music", "music", a, b, data={"beats_per_bar": 4}) for a, b in ((0, 16000), (20000, 36000))]
+    beats = [Event("music", "beat", e.start, e.start) for e in playing(36).of("beat")]
+    events = SimpleNamespace(of=lambda kind: {"music": songs, "beat": beats}[kind])
+    ((kind, start, end),) = sound.fades(sound.levels(both(x)), events, hearing.mel(x)[0])
+    assert kind == "fade_out" and abs(start - 13000) < 500 and abs(end - 16000) < 500
+
+
 def test_a_song_that_fades_before_a_last_sound_is_told():
     x = np.zeros(20 * RATE)
     x[: 16 * RATE] = song()
