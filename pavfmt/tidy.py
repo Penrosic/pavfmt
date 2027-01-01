@@ -284,6 +284,9 @@ class Tidy:
         inner = self.words[cut.before + 1 : cut.after]
         if any(e["kind"] in kinds and (e["kind"] in SHOWN or not self.faces(e["start"])) for e in inside):
             return PICTURE  # the silence after a click is the useful part of a screen recording
+        stirs = [at for e in self.events if e["kind"] == "shot" for at in e["data"].get("stirs", ())]
+        if STIRS <= kinds and any(cut.start + 50 < at < cut.end - 50 and not self.faces(at) for at in stirs):
+            return PICTURE  # hands at work
         if inner and all(self.noise(w["start"], w["end"]) < 40 for w in inner):  # the recogniser heard it, but not then
             near = self.words[min(cut.after, len(self.words) - 1)]
             return f"nothing is heard at that time. It may come right before or within “{near['data']['text']}” at {clock(near['start'])}: if so, take it out there with --also FROM-TO"

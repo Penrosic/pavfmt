@@ -8,13 +8,18 @@ from typing import TYPE_CHECKING
 import cv2
 import numpy as np
 
+from .core import Event
+
 if TYPE_CHECKING:
-    from .core import Event, Job
+    from .core import Job
     from .scan import Scan
 
 KINDS = ("move", "appear", "vanish", "change")
 SLOW_MS = 1300
 LIVING = 0.2  # share of a shot that is hardly ever at rest
+LARGE = 0.005  # share of the picture that something laid over film must cover
+REST_MS, SOON_MS = 150, 400  # so long it must stand without a stir, and so soon
+STIRS, CLEAR = 0.7, 30  # grey levels: no filmed thing stands so still, and a viewer sees at once that this is there
 SAME = 40  # how far from its main colour a pixel of the thing may be, summed over red, green and blue
 
 
@@ -22,13 +27,21 @@ def sift(job: Job) -> None:
     """Leave out what nobody would see as a thing of its own.
 
     Where the picture around it moves as well, only a text that was laid on it is sure to be one. On a drawn page the rest stays as a guess.
+    What was filmed lives everywhere, and no measurement says whether a change is a thing: there only what was laid over the film is told.
     """
     lights = [e.data["light"] for e in job.of("cut") if "light" in e.data]  # told with the cut
     shots, moves, laid = job.of("shot"), job.of("camera"), {f"“{e.data['text']}”" for e in job.of("text") if e.data.get("role") != "scene"}
     leaving = [(j.start - 100, j.end) for j in job.of("transition") if j.data["type"] == "fade_out"]
     typed = [(e.start, e.start + e.data.get("enter_ms", 0), e.data["box"]) for e in job.of("text") if e.data.get("enter") == "type"]
-    loose, kept, scratches = {id(e) for e in job.events if e.data.pop("loose", False)}, [], _scratches(job)
+    loose, kept, scratches, untold = {id(e) for e in job.events if e.data.pop("loose", False)}, [], _scratches(job), False
     for e in job.events:
+        shot = next((s for s in shots if s.start <= e.start < s.end), None)
+        if e.kind in KINDS and e.by == "motion" and shot and shot.data.get("made") not in ("graphics", "page") and e.data.get("what") not in laid and not laid_over(job.scan, e, shot):
+            shot.data.setdefault("stirs", []).append(round(e.start))  # no word of it, but a pause in which something happens is none to cut
+            if shot.data.get("movement") == "still":
+                shot.data["movement"] = "some"  # too little to change the measure, and yet somebody moved
+            untold = True
+            continue
         if id(e) in scratches:
             continue
         if e.kind == "change" and "what" not in e.data and any(a - 100 <= e.start <= b + 100 for a, b in lights):
@@ -38,18 +51,43 @@ def sift(job: Job) -> None:
         if e.kind in ("move", "appear") and "what" not in e.data and any(min(e.end, b) - max(e.start, a) > (e.end - e.start) / 2 and _holds(e.data.get("box_to") or e.data["box"], box) for a, b, box in typed):
             continue  # letters that are typed there
         if e.kind in KINDS and "times" not in e.data and "light" not in e.data:
-            shot = next((s.data for s in shots if s.start <= e.start < s.end), {})
+            about = shot.data if shot else {}
             middle = (e.start + e.end) / 2
-            lives = shot.get("living", 0) > LIVING
+            lives = about.get("living", 0) > LIVING
             slow = e.end - e.start > SLOW_MS and (lives or any(c.start < middle < c.end for c in moves))  # drawn things arrive quickly: this is somebody, or the view, going by
             doubtful = id(e) in loose or slow
             if e.data.get("what") not in laid:
-                if doubtful and shot.get("made") not in ("graphics", "page"):
+                if doubtful and about.get("made") not in ("graphics", "page"):
                     continue
                 if doubtful or lives:
                     e.conf = min(e.conf, 0.5)
         kept.append(e)
+    if untold:
+        what = "small movements in what was filmed (somebody comes, turns, puts something down): not told"
+        kept.append(Event("picture", "gap", 0, job.media.duration_ms, by="motion", data={"what": what}))
     job.events[:] = kept
+
+
+def laid_over(scan: Scan, e: Event, shot: Event) -> bool:
+    """Whether a thing was laid over a film in the edit: it is large and clear, and for a moment beside its move not a pixel of it stirs."""
+    frames = scan.luma if scan.small is None else scan.small
+    x, y, w, h = e.data.get("box_to") or e.data["box"]
+    if w * h < LARGE * scan.media.width * scan.media.height:
+        return False
+    first, last, came, went = np.searchsorted(scan.ms, (shot.start - 0.01, shot.end - 0.01, e.start - 0.01, e.end + 0.01))
+    rest, soon = (max(3, round(ms / scan.media.frame_ms)) for ms in (REST_MS, SOON_MS))
+    there, gone = (slice(max(first, came - soon), came), went) if e.kind == "vanish" else (slice(went, min(went + soon, last)), came - 1)
+    if there.stop - there.start < rest or not first <= gone < last:
+        return False
+    size = frames.shape[2] / scan.media.width
+    place = slice(max(0, round(y * size)), round((y + h) * size)), slice(max(0, round(x * size)), round((x + w) * size))
+    shown = frames[there][:, *place].astype(np.int16)
+    if not shown.size:
+        return False
+    stirs = np.abs(np.diff(shown, axis=0)).mean((1, 2))
+    calm = np.lib.stride_tricks.sliding_window_view(stirs, rest - 1).max(1).min()
+    beside = shown[-1 if e.kind == "vanish" else 0]
+    return bool(calm <= STIRS and np.percentile(np.abs(beside - frames[gone][place]), 75) >= CLEAR)
 
 
 def _scratches(job: Job) -> set[int]:

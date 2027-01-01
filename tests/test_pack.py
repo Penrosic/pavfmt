@@ -1290,12 +1290,15 @@ def test_over_a_picture_that_moves_only_texts_laid_on_it_and_drawn_pages_keep_th
 
     shots = [event("shot", 0, 5000), event("shot", 5000, 5000, made="page"), event("shot", 10000, 9000, living=0.6)]
     texts = [Event("text", "text", 0, 900, 1, 0, "text", {"text": "SALE", "role": "title"}), Event("text", "text", 0, 900, 1, 0, "text", {"text": "EXIT", "role": "scene"})]
-    flare, sign, title, still = event("appear", 100, loose=True), event("move", 200, loose=True, what="“EXIT”"), event("move", 300, loose=True, what="“SALE”"), event("appear", 400)
-    passing, page, somebody, perhaps = event("move", 2000, 2500), event("appear", 6000, loose=True), event("move", 11000, 2500), event("appear", 12000)
-    job = SimpleNamespace(media=SimpleNamespace(width=1920, height=1080), events=[*shots, *texts, event("camera", 1900, 2800, move="zoom_out"), flare, sign, title, still, passing, page, somebody, perhaps])
+    place = {"box": [200, 200, 600, 400]}
+    flare, sign, title, still = event("appear", 100, loose=True, **place), event("move", 200, loose=True, what="“EXIT”", **place), event("move", 300, loose=True, what="“SALE”"), event("appear", 400, **place)
+    passing, page, somebody, perhaps = event("move", 2000, 2500, **place), event("appear", 6000, loose=True), event("move", 11000, 2500, **place), event("appear", 12000, **place)
+    media = SimpleNamespace(width=1920, height=1080, frame_ms=100.0, duration_ms=19000)
+    scan = SimpleNamespace(ms=np.arange(190) * 100.0, small=np.zeros((190, 27, 48), np.uint8), media=media)  # nothing can be seen of them
+    job = SimpleNamespace(media=media, scan=scan, events=[*shots, *texts, event("camera", 1900, 2800, move="zoom_out"), flare, sign, title, still, passing, page, somebody, perhaps])
     job.of = lambda *kinds: [e for e in job.events if e.kind in kinds]
     sift(job)
-    assert job.events[6:] == [title, still, page, perhaps] and [e.conf for e in job.events[6:]] == [0.95, 0.95, 0.5, 0.5]
+    assert job.events[6:-1] == [title, page] and [e.conf for e in job.events[6:-1]] == [0.95, 0.5] and job.events[-1].kind == "gap"
     assert not any("loose" in e.data for e in job.events)
 
 

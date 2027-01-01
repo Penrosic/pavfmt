@@ -102,6 +102,9 @@ def test_silence_stays_while_something_happens_and_goes_when_asked(talk):
     assert "Silence that stays, because something happens in the picture: 5.76-7.24" in listing(Tidy(made(talk, click)))
     assert (5.76, 7.24, ("silence",)) in times(Tidy(made(talk, click), also=["6"]))
     assert all(why == ("silence",) for *_, why in times(Tidy(made(talk, event("music", -1, 12001, "music")), only=["silence"]), sure=False))
+    hands = made(talk)
+    hands.timeline["events"][0]["data"]["stirs"] = [6500]  # filmed, so nobody is told what it was
+    assert (5.76, 7.24, ("silence",)) in times(Tidy(hands), sure=False)
 
 
 def test_a_slip_beside_something_that_happens_goes_alone(talk):

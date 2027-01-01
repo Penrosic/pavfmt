@@ -73,6 +73,36 @@ def test_what_goes_with_the_whole_scene_or_is_being_typed_is_no_thing_of_its_own
     assert gone not in job.events and typing not in job.events and other in job.events
 
 
+def film(*events, made=None) -> SimpleNamespace:
+    """A crowd of 3 s that never rests. A card lies over it from 1 s on, and somebody in a light coat walks about."""
+    rng = np.random.default_rng(3)
+    crowd = textured(61)[:270, :480].astype(np.int16)
+    small = np.stack([np.clip(crowd + rng.integers(-9, 10, crowd.shape) + 6 * np.sin(k / 3), 0, 255) for k in range(90)]).astype(np.uint8)
+    for k, frame in enumerate(small):
+        frame[150:250, 300 + k : 360 + k] = np.clip(frame[150:250, 300 + k : 360 + k].astype(int) + 70, 0, 255)
+    small[30:, 30:90, 40:200] = 245
+    media = SimpleNamespace(width=1920, height=1080, frame_ms=1000 / 30, duration_ms=3000)
+    job = SimpleNamespace(media=media, scan=SimpleNamespace(ms=np.arange(90) * 1000 / 30, small=small, luma=None, media=media), events=[event("shot", 0, 3000, made=made, movement="still"), *events])
+    job.of = lambda *kinds: [e for e in job.events if e.kind in kinds]
+    return job
+
+
+def test_in_film_only_what_was_laid_over_it_is_told_and_the_gap_is_named():
+    def found():
+        return event("appear", 1000, 1000, box=[160, 120, 640, 240], style="cut"), event("move", 1000, 1600, box_from=[1320, 600, 240, 400], box_to=[1392, 600, 240, 400]), event("change", 2000, 2000, box=[0, 0, 1920, 1080], light=0.5)
+
+    card, coat, darker = found()
+    job = film(card, coat, darker)
+    sift(job)
+    assert card in job.events and coat not in job.events and darker not in job.events
+    assert job.of("shot")[0].data == {"made": None, "movement": "some", "stirs": [1000, 2000]}
+    (gap,) = job.of("gap")
+    assert (gap.start, gap.end) == (0, 3000) and "filmed" in gap.data["what"]
+    drawn = film(*found(), made="graphics")
+    sift(drawn)
+    assert len(drawn.events) == 4 and not drawn.of("gap")
+
+
 def test_the_scratches_of_an_old_film_are_no_things():
     job = SimpleNamespace(media=SimpleNamespace(width=960, height=720), events=[event("shot", 0, 9000, made="graphics")])
     job.of = lambda *kinds: [e for e in job.events if e.kind in kinds]
