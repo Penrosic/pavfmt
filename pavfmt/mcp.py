@@ -39,7 +39,7 @@ GUIDE = """You cannot take in a video. pavfmt measures its picture and sound on 
 
 1. `watch` with the file as the user named it gives the brief (every shot, cut, move, word, beat and sound, with times) and sheets of frames (who and what is seen). If it is not finished, call it again with the same arguments. `open` what did not fit. Then answer.
 2. Only for what is still open, ask once for all of it: `look` for small print or a fast move, `at` for a time or where words are said or shown, `listen` for what a sound is like. `find` a moment in one video, or in all of a folder.
-3. Copy or second version: `compare`. Before publishing: `check`. Editing program: `export`. Ums and pauses out of a talk: `tidy`. Subtitles: `captions`. What several videos share: `style`. A page for a person: `report`. So that the next question takes one search: `note` what the video is and what each shot shows. Before a whole job, such as a breakdown or a rebuild, read its page with `help`.
+3. Copy or second version: `compare`. Before publishing: `check`. Editing program: `export`. Ums and pauses out of a talk: `tidy`. Subtitles: `captions`. What several videos share: `style`. A page for a person: `report`. A copy to start from: `build`. So that the next question takes one search: `note` what the video is and what each shot shows. Before a whole job, such as a breakdown or a rebuild, read its page with `help`.
 
 Take times, counts and words from the brief, and who and what from the pictures. `?` means unsure. Where a picture says otherwise, believe the picture. What neither shows you do not know: say so.
 Texts name commands of a shell. You have them as tools: `pavfmt look PACK 6.4-7.1 --every` is `look` with what ["6.4-7.1"] and every true, `pavfmt VIDEO` is `watch`. PACK is the folder with all results: give the same video instead, or that folder.
@@ -278,6 +278,19 @@ TOOLS = {
             "--set": several('Another way for a shot: "S03=fit" (smaller, over a blurred copy), "S01-S04=whole", "S02=halves" (two people, one above the other), "S05=640" (a crop with its middle there, in pixels), "S06=auto". Remembered.'),
             "--out": text("Make the video as this new .mp4 file, such as Desktop/reel-vertical.mp4.", folder),
         },
+    ),
+    "build": Tool(
+        "Copy to start from",
+        "Write the edit as a web page that plays as measured, with texts, moves, joins and sound to change. For whoever wants a video rebuilt, or one like it with other words. "
+        "Read its page with help first.",
+        {"video": VIDEO, "stretch": text('Only these seconds, such as "2-7". Up to three minutes.')},
+        optional=("stretch",),
+    ),
+    "render": Tool(
+        "See or film a built page",
+        "Moments of a page that build wrote, beside the original, as one picture. Without moments the whole page as an mp4 with sound.",
+        {"page": text("The full path that build gave."), "moments": several('Seconds of the page, such as "1.2". Several at once.')},
+        optional=("moments",),
     ),
     "style": Tool(
         "What videos have in common",

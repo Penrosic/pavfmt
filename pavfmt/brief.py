@@ -1569,13 +1569,34 @@ def bezier(d: dict) -> tuple[float, ...] | None:
     return (round(1 - x2, 2), round(1 - y2, 2), round(1 - x1, 2), round(1 - y1, 2)) if d["ease"] == "out" else (x1, y1, x2, y2)
 
 
+def spring(d: dict) -> tuple[float, float]:
+    """How far past its end a spring goes, in percent, and how often it swings, as they were measured."""
+    swings = [float(name.split()[0]) for name in d.get("curve") or [] if name.endswith("swings")] or [2.0]
+    return min(max(d.get("overshoot", 20), 1), 90), swings[(len(swings) - 1) // 2]
+
+
+@cache
+def _fading(over: float, swings: float) -> float:
+    """How fast a spring must come to rest to go this far past its end, and no further."""
+    turn = 2 * math.pi * swings
+    reach = lambda fade: math.exp(-fade * (math.pi - math.atan(fade / turn)) / turn) * math.cos(math.atan(fade / turn))
+    low, high = 0.0, 100.0
+    for _ in range(40):
+        low, high = (middle, high) if reach(middle := (low + high) / 2) > over / 100 else (low, middle)
+    return low
+
+
+def swung(over: float, swings: float, p: float) -> float:
+    """How far a spring has come when the share p of its time is over."""
+    return 1 - math.exp(-_fading(over, swings) * p) * math.cos(2 * math.pi * swings * p) if p < 1 else 1.0
+
+
 def css(d: dict) -> str:
     """The curve of a move as a style sheet has it. A spring swings too often for four numbers: it is drawn in steps."""
     if d.get("ease") == "spring":
-        fade = 5.3
-        swing = fade * math.pi / -math.log(min(max(d.get("overshoot", 10), 1), 90) / 100)
-        steps = [1 - math.exp(-fade * t) * (math.cos(swing * t) + fade / swing * math.sin(swing * t)) for t in (n / 24 for n in range(24))]
-        return f"linear({', '.join(f'{round(v, 2):g}' for v in [*steps, 1])})"
+        over, swings = spring(d)
+        count = round(12 * max(swings, 2))
+        return f"linear({', '.join(f'{round(swung(over, swings, n / count), 2):g}' for n in range(count + 1))})"
     return f"cubic-bezier({', '.join(f'{v:g}' for v in curve)})" if (curve := bezier(d)) else ""
 
 

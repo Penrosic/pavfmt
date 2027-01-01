@@ -37,7 +37,8 @@ Run the line as it stands. It first prints how to do that job well.
 | audio description, captions that name the sounds | `pavfmt describe VIDEO` |
 | it vertical, square or wide, "will it work on TikTok?" | `pavfmt help reframe; pavfmt reframe VIDEO --to 9:16` |
 | ums, pauses and mistakes out, a shorter version | `pavfmt help tidy; pavfmt tidy VIDEO` |
-| it rebuilt, its easing as CSS, a spec | `pavfmt rebuild VIDEO` |
+| it rebuilt, one like it with other words, as a web page or mp4 | `pavfmt help build; pavfmt build VIDEO 2-7` |
+| its easing as CSS, a spec | `pavfmt rebuild VIDEO` |
 
 Every command first measures a new video, which takes one to two times its length, and keeps all in the folder `VIDEO.pavfmt`, called PACK. Give it ten minutes for up to five of video. Longer: run it in the background and answer once it has ended. Over two minutes, PACK soon holds a first brief, and it says so: read that while you wait. Cut off, it goes on where it was. For a link, ask for the file, or fetch it if the user may have it.
 

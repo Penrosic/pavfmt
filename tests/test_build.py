@@ -1,0 +1,180 @@
+"""A project that plays the edit, from tiny videos drawn here."""
+
+from __future__ import annotations
+
+import base64
+import io
+import json
+import re
+import shutil
+import subprocess
+
+import av
+import cv2
+import numpy as np
+import pytest
+from PIL import Image, ImageDraw
+from test_pack import event, timeline
+
+from pavfmt import layers, lettering
+from pavfmt.browser import render
+from pavfmt.build import PLAYER, build
+from pavfmt.cli import main
+from pavfmt.media import Media
+from pavfmt.pack import Pack
+
+W, H, FPS = 240, 160, 20
+GROUND = cv2.GaussianBlur(np.random.default_rng(3).integers(0, 255, (H, W, 3), np.uint8), (0, 0), 3) // 2 + 60
+CARD = (70, 50, 60, 40)
+
+
+def made(tmp_path, draw, events, count=30):
+    """A pack of a video whose frame n is what `draw` makes of the ground."""
+    path = tmp_path / "clip.mp4"
+    with av.open(str(path), "w") as box:
+        v = box.add_stream("libx264", rate=FPS, width=W, height=H, pix_fmt="yuv444p", options={"crf": "4", "preset": "ultrafast"})
+        for n in range(count):
+            box.mux(v.encode(av.VideoFrame.from_ndarray(np.asarray(draw(Image.fromarray(GROUND.copy()), n)), "rgb24")))
+        box.mux(v.encode())
+    media = Media(path)
+    line = timeline([event("shot", 0, media.duration_ms, id="S01", n=1), *events])
+    line["source"] |= {"file": path.name, "path": "../clip.mp4", "width": W, "height": H, "fps": FPS, "duration": media.duration_ms}
+    pack = Pack(tmp_path / "clip.mp4.pavfmt", line)
+    pack.save()
+    return pack
+
+
+def read(pack, folder="html"):
+    """The scene, and the frames of the stand-in."""
+    page = (pack.folder / "build" / folder / "index.html").read_text("utf-8")
+    text = re.sub(r"^\s*//.*$", "", re.search(r"const scene = (\{.*?\n\});", page, re.S)[1], flags=re.M)
+    scene = json.loads(re.sub(r",(\s*[}\]])", r"\1", re.sub(r"(?<=[{,\s])(\w+): ", r'"\1": ', text)))
+    with av.open(io.BytesIO(base64.b64decode(re.search(r'"film\.mp4": "data:video/mp4;base64,(.+?)"', page)[1]))) as box:
+        return scene, [f.to_ndarray(format="rgb24") for f in box.decode(video=0)]
+
+
+def sliding(image, n, start=5, last=15):
+    """A red card that comes in from the left at a steady pace."""
+    x, y, w, h = CARD
+    if n >= start:
+        x = round(x - (x + w) * (1 - min(1, (n - start) / (last - start))))
+        ImageDraw.Draw(image).rectangle([x, y, x + w - 1, y + h - 1], fill=(220, 40, 40))
+    return image
+
+
+def slide(to=CARD, **more):
+    return event("move", 250, 750, id="move1", box_from=[-60, 50, 60, 40], box_to=list(to), ease="linear", curve=["linear"], colour="#dc2828", **more)
+
+
+def test_a_card_is_cut_out_with_its_move_and_gone_from_the_stand_in(tmp_path):
+    pack = made(tmp_path, sliding, [slide(), event("appear", 250, 750, id="appear1", box=list(CARD), style="slide")])
+    said = build(str(pack.folder))
+    scene, film = read(pack)
+    (card,) = scene["things"]
+    assert card["moves"] == [{"start": 0.25, "end": 0.75, "from": {"x": -130.0}, "to": {}, "ease": "linear"}] and "inFilm" not in card
+    assert np.abs(np.subtract(card["box"], (CARD[0] - 6, CARD[1] - 6, CARD[2] + 12, CARD[3] + 12))).max() <= 1
+    assert all(np.abs(f.astype(int) - GROUND).mean() < 6 for f in film)
+    assert "0 texts, 1 thing" in said and "lines 10 to" in said
+
+
+def test_what_does_not_come_out_like_the_original_stays_in_the_picture(tmp_path):
+    pack = made(tmp_path, sliding, [slide(to=[150, 100, 60, 40])])
+    build(str(pack.folder))
+    scene, film = read(pack)
+    assert [t.get("inFilm") for t in scene["things"]] == [True]
+    x, y, w, h = CARD
+    assert film[20][y + 5 : y + h - 5, x + 5 : x + w - 5, 0].mean() > 190
+
+
+FONT = next((f for f in lettering.faces() if lettering.face(*f).getname() in (("Arial", "Bold"), ("DejaVu Sans", "Bold"), ("Helvetica", "Bold"))), None)
+FEW = [FONT, *lettering.faces()[:20]]
+needs_font = pytest.mark.skipif(not FONT, reason="none of the fonts it is drawn with is installed")
+
+
+def written(size_of):
+    """White words in the middle, as large as `size_of` says for each frame."""
+
+    def draw(image, n):
+        if size := size_of(n):
+            ImageDraw.Draw(image).text((120, 80), "Say more", font=lettering.face(*FONT, size), fill=(255, 255, 255), anchor="mm")
+        return image
+
+    return draw
+
+
+def words(start, **more):
+    return event("text", start, 1500, "text", id="text1", text="Say more", box=[36, 62, 168, 42], height=34, colour="white", role="title", **{"enter": "cut", "exit": "cut"} | more)
+
+
+@needs_font
+def test_a_text_is_live_in_its_font_size_and_place(tmp_path, monkeypatch):
+    monkeypatch.setattr(lettering, "faces", lambda: FEW)  # all of them take seconds
+    pack = made(tmp_path, written(lambda n: 40 if n >= 8 else 0), [words(400)])
+    build(str(pack.folder))
+    scene, film = read(pack)
+    (text,) = scene["texts"]
+    assert (text["text"], text["font"], text["weight"], text["align"]) == ("Say more", lettering.face(*FONT).getname()[0], 700, "center")
+    assert abs(text["size"] - 40) < 0.5 and abs(text["x"] - 120) < 1 and text["start"] == 0.4
+    assert np.abs(film[20].astype(int) - GROUND).mean() < 6
+
+
+@needs_font
+def test_how_a_text_pops_in_is_measured(tmp_path, monkeypatch):
+    monkeypatch.setattr(lettering, "faces", lambda: FEW)
+    grow = lambda n: 0 if n < 8 else 40 * (0.4 + 0.6 * min(1, (n - 8) / 6))
+    pack = made(tmp_path, written(grow), [words(400, enter="pop", enter_ms=300)])
+    build(str(pack.folder))
+    (text,) = read(pack)[0]["texts"]
+    (move,) = text["moves"]
+    assert "enter" not in text and abs(move["from"]["scale"] - 0.4) < 0.08 and move["ease"] == "linear" and abs(move["end"] - 0.7) < 0.04
+
+
+def test_a_stretch_begins_at_zero_and_an_earlier_project_is_kept(tmp_path):
+    pack = made(tmp_path, sliding, [slide(), event("appear", 250, 750, id="appear1", box=list(CARD), style="slide")])
+    main(["build", str(pack.folder), "0.5-1"])
+    kept = (pack.folder / "build/html/index.html").read_bytes()
+    main(["build", str(pack.folder), "0.9-1.4"])
+    (first, film), (second, _) = read(pack), read(pack, "html-2")
+    assert (first["from"], first["length"], len(film)) == (0.5, 0.5, 10) and first["things"][0]["moves"][0]["start"] == -0.25
+    assert "moves" not in second["things"][0]  # it came before the stretch and stands still in it
+    assert (pack.folder / "build/html/index.html").read_bytes() == kept
+
+
+def test_joins_fades_and_camera_are_told_for_a_picture_of_ones_own(tmp_path):
+    shots = [event("shot", 750, 1500, id="S02", n=2), event("transition", 750, 1000, type="push", direction="left"), event("flash", 300, 400, colour="white")]
+    zoom = event("camera", 100, 600, move="zoom_in", amount=1.2, ease="in", curve=["quad", "cubic"], centre=[120, 80])
+    pack = made(tmp_path, lambda image, n: image, [*shots, zoom])
+    build(str(pack.folder))
+    text = (pack.folder / "build/html/index.html").read_text("utf-8")
+    assert 'join: {type: "push", way: "left", start: 0.75, end: 1.0}' in text and 'colour: "white", from: 1.0, to: 0.0' in text
+    assert 'from: {}, to: {scale: 1.2}, ease: "in cubic", at: [120, 80]' in text
+
+
+def test_words_on_screen_cannot_end_the_script():
+    from pavfmt.build import script
+
+    assert "</script>" not in script({"texts": ("", [{"text": "</script><b>"}])})
+
+
+def test_too_long_or_no_page_is_said_in_plain_words(tmp_path):
+    pack = made(tmp_path, lambda image, n: image, [])
+    with pytest.raises(SystemExit, match="at least 0.2 s"):
+        build(str(pack.folder), "0.1-0.2")
+    with pytest.raises(SystemExit, match="is no page"):
+        render(str(pack.folder), [])
+
+
+def test_lines_are_broken_where_their_widths_say():
+    assert lettering.broken("across seven real edits", [130, 100]) == ["across seven", "real edits"]
+    assert lettering.broken("one / two", [30, 30]) == ["one", "two"]
+
+
+@pytest.mark.skipif(not shutil.which("node"), reason="the player runs in a browser, and node stands in for one")
+def test_the_player_moves_things_as_they_were_tried_out():
+    curves = ["linear", "in sine", "out quart", "in-out cubic", "overshoot 10", "overshoot 25", "spring 25 2", "spring 39 3"]
+    steps = [n / 20 for n in range(21)]
+    code = f"import {{ ease }} from {json.dumps((PLAYER / 'motion.js').as_uri())}; console.log(JSON.stringify({json.dumps(curves)}.map((c) => {json.dumps(steps)}.map((p) => ease(c, p)))))"
+    run = subprocess.run(["node", "--input-type=module", "-e", code], capture_output=True, text=True, check=True)
+    for curve, path in zip(curves, json.loads(run.stdout)):
+        assert path == pytest.approx([layers.ease(curve, p) for p in steps], abs=1e-3)
+    assert max(layers.ease("spring 25 2", p) for p in np.linspace(0, 1, 401)) == pytest.approx(1.25, abs=0.001)

@@ -28,7 +28,7 @@ QUICK = {"shots": ("glimpse",)}, {"glimpse": "shots"}  # the same two for a quic
 NEEDS = {"heard": ("mono16", "sound"), "shots": ("scan", "pictures"), "speech": ("mono16", "sound")}  # what they all read first
 
 GUIDE = Path(__file__).parent / "guide"  # a page for each job, which an AI reads before it does it
-SAME = {"at": "find", "export": "captions"}  # commands that share the page of another
+SAME = {"at": "find", "export": "captions", "render": "build"}  # commands that share the page of another
 HELP = f"""pavfmt VIDEO [--out DIR] [--again]        make the pack and print its brief
             [--part 30:00-32:00]          only this part of a long video, in a pack of its own, with the times of the whole video
             [--words FILE]                with the user's own words from the start, as `pavfmt words`
@@ -59,6 +59,8 @@ pavfmt compare ORIGINAL COPY              what to change in a copy, causes first
             [--show N]                    fault N as a picture: the original above, the copy below
 pavfmt check VIDEO                        before you publish: private things and how to blur them, hangs, stray frames, holes in the sound
 pavfmt export PACK                        the cuts as files for Premiere Pro, DaVinci Resolve and Final Cut Pro, with subtitles
+pavfmt build PACK [2-7]                   a web page that plays the edit as measured, to start a copy from
+pavfmt render PAGE [1.2 3.4]              that page as an mp4, or moments of it beside the original
 pavfmt report PACK                        one page for a person: the video with all that was measured, in one file
 pavfmt reframe PACK [--to 9:16]           a vertical version that keeps people and words in the picture: where each shot is cropped; also 1:1, 4:5, 16:9
             [--out FILE.mp4]              and make it
@@ -570,6 +572,22 @@ def reshaped(args: list[str]) -> str:
         return reframe(pack, a.to, a.set, a.out)
 
 
+def started(args: list[str]) -> str:
+    """A project to start a copy from, and what it looks like."""
+    p = argparse.ArgumentParser(prog="pavfmt", usage=HELP, add_help=False)
+    p.add_argument("command")
+    p.add_argument("given")
+    p.add_argument("what", nargs="*")
+    a = p.parse_args(args)
+    if a.command == "render":
+        from .browser import render
+
+        return render(a.given, a.what)
+    from .build import build
+
+    return build(a.given, a.what[0] if a.what else None)
+
+
 def main(args: list[str] | None = None) -> None:
     for stream in (sys.stdout, sys.stderr):
         stream.reconfigure(encoding="utf-8", errors="replace")
@@ -588,6 +606,7 @@ def main(args: list[str] | None = None) -> None:
 
     does = {"find": lambda args: find(args[1:]), "words": given, "reframe": reshaped} | dict.fromkeys(("at", "listen", "look", "note"), closer) | dict.fromkeys(("export", "style"), whole) | dict.fromkeys(("compare", "check", "report"), finished)
     does |= dict.fromkeys(("tidy", "captions", "chapters", "talk"), spoken)
+    does |= dict.fromkeys(("build", "render"), started)
     if args[0] not in does and args[1:] and (job := GUIDE / f"{args[0]}.md").is_file():  # a job that begins with the brief
         print(job.read_text("utf-8"))
         args = args[1:] + ["--quick"] * (args[0] == "quick")

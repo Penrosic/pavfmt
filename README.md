@@ -65,6 +65,8 @@ pavfmt tidy talk.mp4                 a talk without its pauses, "um"s and false 
 pavfmt captions talk.mp4             what is said as captions: srt, vtt, or ass with the spoken word lit up
 pavfmt talk pitch.mp4                how somebody talks, in numbers: pace, pauses, fillers, melody, questions
 pavfmt chapters talk.mp4             where something new begins, in the form video platforms read
+pavfmt build reel.mp4 2-7            those seconds as a web page that plays as measured, to start a copy from
+pavfmt render reel.mp4.pavfmt/build/html   that page as an mp4
 pavfmt style a.mp4 b.mp4 c.mp4       what several videos have in common
 pavfmt help check                    how to do a whole job well; `pavfmt help` lists the jobs
 pavfmt mcp setup                     all of this as tools for an AI app without a shell

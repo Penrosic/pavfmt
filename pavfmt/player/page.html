@@ -1,0 +1,160 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width">
+<title>{{title}}</title>
+<!--
+{{intro}}
+-->
+<script>
+const scene = {{scene}};
+</script>
+
+<style>
+  body { margin: 0; background: #17171a; color: #ddd; font: 15px/1.5 system-ui, sans-serif; }
+  #room { position: relative; margin: 0 auto; overflow: hidden; }
+  #stage { position: absolute; transform-origin: 0 0; overflow: hidden; background: #000; isolation: isolate; }
+  #stage > *, #stage .shot > * { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
+  #bar { display: flex; gap: 12px; align-items: center; max-width: 900px; margin: 0 auto; padding: 10px 16px; }
+  #bar input { flex: 1; }
+  #note { max-width: 868px; margin: 0 auto; padding: 0 16px 16px; color: #aaa; }
+  .film #bar, .film #note { display: none; }
+</style>
+<div id="room"><div id="stage"></div></div>
+<div id="bar"><button id="play">Play</button><input id="place" type="range" min="0" step="0.001" aria-label="Time"><output id="clock"></output></div>
+<p id="note"></p>
+
+<script>
+// The player. It draws `scene` at any time t and needs no change.
+{{motion}}
+const get = (id) => document.getElementById(id);
+const put = (parent, tag, css = {}, more = {}) => {
+  const made = Object.assign(document.createElement(tag), more);
+  Object.assign(made.style, css);
+  parent.append(made);
+  return made;
+};
+const isFilm = (src) => /\.(mp4|webm|mov)$/i.test(src);
+
+async function start(media) {
+  const stage = get("stage");
+  const { width, height, length, fps } = scene;
+  Object.assign(stage.style, { width: `${width}px`, height: `${height}px` });
+  const files = Object.fromEntries(await Promise.all(Object.entries(media).map(async ([name, data]) => [name, URL.createObjectURL(await (await fetch(data)).blob())])));
+  const own = scene.sound.src && put(document.body, "audio", {}, { src: scene.sound.src });
+  // The stand-in holds the picture of every shot that has no `src` of its own, and the sound unless `sound` has one.
+  const film = files["film.mp4"] && put(stage, "video", {}, { src: files["film.mp4"], playsInline: true, muted: Boolean(own) });
+
+  const shots = scene.shots.map((shot, i) => {
+    const next = scene.shots[i + 1];
+    const live = [shot, scene.shots[i - 1], next].some((s) => s?.src);
+    const box = live && put(stage, "div", {}, { className: "shot" });
+    const view = box && put(box, "div");
+    const still = (when) => files[`${shot.id}-${when}.webp`] && put(view, "img", {}, { src: files[`${shot.id}-${when}.webp`] });
+    const picture = box && shot.src ? put(view, isFilm(shot.src) ? "video" : "img", { width: "100%", height: "100%", objectFit: "cover" }, { src: shot.src, muted: true }) : null;
+    return { shot, next, box, view, picture, first: box && !shot.src && still("first"), last: box && !shot.src && still("last") };
+  });
+  const layers = [...scene.things, ...scene.texts].map((layer) => {
+    const carrier = put(stage, "div", { transformOrigin: "0 0" });
+    let node;
+    if (layer.text !== undefined) node = put(carrier, "div", type(layer));
+    else {
+      const [left, top, w, h] = layer.box;
+      const css = { position: "absolute", left: `${left}px`, top: `${top}px`, width: `${w}px`, height: `${h}px` };
+      const src = files[layer.picture] || layer.picture;
+      node = src.startsWith("#") ? put(carrier, "div", { ...css, background: src }) : put(carrier, "img", css, { src });
+    }
+    return { layer, carrier, node };
+  });
+  const veils = scene.veils.map((v) => ({ v, node: put(stage, "div", { background: v.colour }) }));
+  let since = 0, at = 0, playing = false; // the clock where there is neither film nor sound
+  const shotAt = (t) => scene.shots.findLast((s) => t > s.start - 0.001) || scene.shots[0];
+
+  function draw(t) {
+    const now = shotAt(t);
+    for (const { shot, next, box, view, picture, first, last } of shots) {
+      if (!box) continue;
+      const coming = shot.join && t < shot.join.end && t > shot.join.start - 0.001 ? shot.join : null;
+      const going = next?.join && t < next.join.end && t > next.join.start - 0.001 ? next.join : null;
+      const here = shot === now || coming || going;
+      // A stand-in shows its own film again as soon as no join needs it.
+      box.style.display = here && (picture || coming || going) ? "" : "none";
+      if (picture?.play) playing && !box.style.display ? picture.play() : picture.pause();
+      if (box.style.display) continue;
+      Object.assign(box.style, { transform: "none", filter: "none", opacity: 1, clipPath: "none", zIndex: coming ? 1 : "auto" }, coming ? join(coming, t).into : going ? join(going, t).out : {});
+      if (first) first.style.display = coming ? "" : "none";
+      if (last) last.style.display = going ? "" : "none";
+      if (picture) Object.assign(view.style, { transformOrigin: `0 0`, width: `${width}px`, height: `${height}px`, transform: camera(shot, t) || "none" });
+      if (picture?.tagName === "VIDEO" && Math.abs(picture.currentTime - (t - shot.start)) > 0.1) picture.currentTime = Math.max(0, t - shot.start);
+    }
+    for (const { layer, carrier, node } of layers) {
+      const on = shown(layer, t) && (!layer.inFilm || now.src);
+      carrier.style.display = on ? "" : "none";
+      if (!on) continue;
+      carrier.style.transform = layer.withCamera ? camera(now, t) || "none" : "none";
+      Object.assign(node.style, style(layer, t));
+      if (layer.text === undefined) continue;
+      node.replaceChildren(...pieces(layer, t).map(([words, css]) => Object.assign(document.createElement("span"), { textContent: words, style: Object.entries(css).map(([k, v]) => `${k}:${v}`).join(";") })));
+      if (layer.ground) put(node, "div", ground(layer));
+    }
+    for (const { v, node } of veils) node.style.opacity = now.src ? veil(v, t) : 0;
+    get("place").value = t;
+    get("clock").textContent = `${t.toFixed(2)} / ${length.toFixed(2)} s`;
+    get("note").textContent = `${now.id}: ${now.src ? "your picture" : files["film.mp4"] ? "stand-in from the original, yours to replace" : "no picture"}. ${scene.rights}`;
+  }
+
+  const master = own || film;
+  const time = () => (master ? master.currentTime : at + (performance.now() - since) / 1000);
+
+  window.seek = async (t) => {
+    at = t;
+    since = performance.now();
+    await Promise.all([film, own].filter(Boolean).map((m) => new Promise((done) => {
+      const to = Math.min(t + 0.5 / fps, m.duration - 0.001); // the middle of a frame: its edge may round to the one before
+      if (Math.abs(m.currentTime - to) < 0.001) return done();
+      m.addEventListener("seeked", done, { once: true });
+      m.currentTime = to;
+    })));
+    draw(t);
+    await Promise.all(shots.filter((s) => s.picture?.seeking).map((s) => new Promise((done) => s.picture.addEventListener("seeked", done, { once: true }))));
+  };
+  window.sound = () => scene.sound.src || media["film.mp4"] || null;
+  const turn = (on) => {
+    playing = on;
+    since = performance.now();
+    for (const m of [film, own].filter(Boolean)) on ? m.play() : m.pause();
+    for (const { picture } of shots) if (picture?.play && !on) picture.pause();
+    get("play").textContent = on ? "Pause" : "Play";
+    if (on) tick();
+  };
+  function tick() {
+    if (!playing) return;
+    const t = time();
+    if (t >= length || master?.ended) return turn(false), seek(0);
+    draw(t);
+    film && !own ? film.requestVideoFrameCallback(tick) : requestAnimationFrame(tick);
+  }
+
+  const fit = () => {
+    const whole = document.body.className === "film";
+    const size = whole ? 1 : Math.min(innerWidth / width, (innerHeight - 110) / height);
+    stage.style.transform = `scale(${size})`;
+    Object.assign(get("room").style, { width: `${width * size}px`, height: `${height * size}px` });
+  };
+  document.body.className = location.hash === "#film" ? "film" : "";
+  addEventListener("resize", fit);
+  fit();
+  get("place").max = length;
+  get("place").oninput = (e) => seek(Number(e.target.value));
+  get("play").onclick = () => turn(!playing);
+  addEventListener("keydown", (e) => e.key === " " && e.target === document.body && (e.preventDefault(), turn(!playing)));
+  await document.fonts.ready;
+  await Promise.all([film, own].filter(Boolean).map((m) => m.readyState > 1 || new Promise((done) => m.addEventListener("loadeddata", done, { once: true }))));
+  await seek(Number(location.hash.slice(1)) || 0); // page.html#3.2 stands at 3.2 s
+}
+</script>
+
+<!-- The stand-ins, as base64. Nothing to read from here on. Without them the page still plays: `start({})`. -->
+<script>
+window.ready = start({{media}});
+</script>
