@@ -103,6 +103,7 @@ def test_a_remark_to_himself_that_repeats_nothing_is_a_question():
     "text, words",
     [
         ("See how small you have to be to be carried.", "to be"),
+        ("See how small you have to be |0.9| to be carried.", "to be"),
         ("What you see is what you see.", "What you see is"),
         ("I know where you went and |0.8| I know where you slept.", "I know where you went and"),
         ("I hope we can, I hope we can.", "I hope we can,"),

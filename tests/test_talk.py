@@ -15,7 +15,7 @@ def told(events: list[dict], length=200_000) -> dict[str, str]:
 def test_pace_counts_the_pauses_and_once_more_without_them():
     rows = told(said("one two three four five six seven eight nine ten", 0) + said("one two three four five six seven eight nine ten", 6000))
     assert rows["Pace"] == "134 words a minute, 203 without the pauses."
-    assert rows["Pauses"] == "1 of half a second or more, half of them over 3.0 s. The longest: 3.0 s at 2.95. Longest stretch without a pause of half a second: 3.0 s, 6.00-8.95."
+    assert rows["Pauses"] == "1 of half a second or more: 3.0 s at 2.95. Longest stretch without a pause of half a second: 3.0 s, 6.00-8.95."
 
 
 def test_a_minute_that_is_rushed_stands_out():
@@ -25,7 +25,7 @@ def test_a_minute_that_is_rushed_stands_out():
 
 def test_fillers_and_words_said_often_are_counted():
     rows = told(said("so um, it is basically done um, and basically basically fine", 1000))
-    assert rows["Fillers"] == "2, 4.0 a minute: um 2. At 1.30, 2.80. Said often, meant or not: “basically” 3."
+    assert rows["Fillers"] == "2 in 3 s: um 2. At 1.30, 2.80. Said often, meant or not: “basically” 3."
 
 
 def test_an_even_voice_is_found_where_it_is_even():
@@ -42,3 +42,30 @@ def test_who_asks_and_who_answers():
 def test_another_voice_between_is_no_pause():
     rows = told(said("one two three four five six seven eight nine ten eleven", 0) + said("yes", 4000, speaker="V2") + said("one two three four five six seven eight nine ten eleven", 9000))
     assert rows["Pauses"].startswith("none of half a second")
+
+
+def test_many_who_say_little_are_told_together_and_each_with_its_share():
+    events = [e for n in range(5) for e in said("one two three four five six", 2000 * n, speaker=f"V{n + 1}")] + [event("name", 0, 0, name="Nora", sure=True, speaker="V2")]
+    rows = told(events)
+    assert rows["Pace"].startswith("185 words a minute") and rows["Too few words to judge"].startswith("V1, 20% of the words; Nora, V2, 20%")
+
+
+def test_a_word_or_two_have_no_pace():
+    assert talk(timeline(said("Well, hello", 0), 9000)).splitlines()[2] == "Too few words to judge how anybody talks."
+
+
+def test_who_sings_is_not_judged_as_a_speaker():
+    events = said("la la la we go home", 0)
+    for e in events[2:]:
+        e["data"]["sung"] = True
+    assert list(told(events)) == ["Sung"]
+
+
+def test_a_new_start_is_quoted():
+    assert told(said("Well I want to I want to go there now", 0))["Begins again"] == "1 time: 0.30 “I want to” broken start."
+
+
+def test_a_part_says_that_it_is_one():
+    made = timeline(said("We went there by boat", 1_800_000), 3_600_000)
+    made["source"]["part"] = [1_800_000, 1_920_000]
+    assert talk(made).startswith("ONLY 30:00 to 32:00 was measured")

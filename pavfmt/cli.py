@@ -639,7 +639,7 @@ def spoken(args: list[str]) -> str:
     if args[0] == "talk":
         from .talk import talk
 
-        return talk(Pack.open(p.parse_args(args).video).timeline)
+        return talk(Pack.open(complete(p.parse_args(args).video)).timeline)
     for name in ("--also", "--skip", "--only"):
         p.add_argument(name, nargs="+", action="extend", default=[])
     p.add_argument("--pause", type=float, default=0.5)
@@ -649,7 +649,7 @@ def spoken(args: list[str]) -> str:
 
     at_work.add(f"writing {a.save}" if a.save else "looking for what can go")
     with signs_of_life():
-        pack = Pack.open(a.video)
+        pack = Pack.open(complete(a.video))
         refuse_parts(pack)
         return tidy(pack, a.pause, *([part for g in given for part in re.split(",(?! )", g) if part] for given in (a.only, a.skip, a.also)), a.save)
 

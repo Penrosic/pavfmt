@@ -142,7 +142,7 @@ class Line:
             return None
         if same == size:
             if first[-1] in SELDOM and mark != "?":
-                return "start", halted or first[-1] in NEVER or mark.isalnum() and self.begins(at)  # how small you have to be to be carried
+                return "start", first[-1] in NEVER or (size > 2 or self.begins(at)) and (halted or mark.isalnum())  # how small you have to be to be carried
             if size < 3:
                 return None
             if not self.begins(at) or size < 4 and not self.begins(again):

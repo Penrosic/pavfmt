@@ -6,9 +6,11 @@ import re
 from collections import Counter
 from itertools import pairwise
 from statistics import median, quantiles
+from textwrap import shorten
 
 from .brief import NO_SPACES, clock, listed, many
 from .slips import KINDS, slips
+from .times import on_clock, told
 from .words import tokens
 
 MINUTE = 60_000
@@ -33,17 +35,19 @@ class Voice:
             last = w if w["data"].get("speaker") == who else None
         self.gaps = [(a["end"], b["start"] - a["end"]) for turn in self.turns for a, b in pairwise(turn)]
         self.length = sum(t[-1]["end"] - t[0]["start"] for t in self.turns)
-        self.minutes = max(self.length / MINUTE, 0.5)
+        self.minutes = self.length / MINUTE
         self.lines, self.everybody = [e for e in lines if e["data"].get("speaker") == who], words
 
     def told(self) -> list[str]:
+        if sung := sum(bool(w["data"].get("sung")) for w in self.words):
+            if 2 * sung > len(self.words):
+                return [f"Sung: {sung} of {many(len(self.words), 'word')}. Pace and pauses of a song say nothing about how somebody talks."]
         return [line for line in (self.pace(), self.pauses(), self.fillers(), self.restarts(), self.melody(), self.questions()) if line]
 
     def pace(self) -> str:
         """Words a minute, with the pauses in them as a listener hears it, and without."""
         talking = self.length - sum(g for _, g in self.gaps if g >= PAUSE)
-        unit = "signs" if sum(NO_SPACES.search(w["data"]["text"]) is not None for w in self.words) > len(self.words) / 2 else "words"
-        told = f"Pace: {len(self.words) * MINUTE / self.length:.0f} {unit} a minute" + (f", {len(self.words) * MINUTE / talking:.0f} without the pauses." if talking < self.length else ", without a pause.")
+        told = f"Pace: {len(self.words) * MINUTE / self.length:.0f} {unit(self.words)}s a minute" + (f", {len(self.words) * MINUTE / talking:.0f} without the pauses." if talking < self.length else ", without a pause.")
         by = []
         for k in range(int(self.words[-1]["end"] // MINUTE) + 1):
             inside = [[w for w in t if w["start"] // MINUTE == k] for t in self.turns]
@@ -62,25 +66,28 @@ class Voice:
                     start = b["start"]
             runs.append((turn[-1]["end"] - start, start))
         best, at = max(runs)
-        breathless = f"Longest stretch without a pause of half a second: {best / 1000:.1f} s, {clock(at)}-{clock(at + best)}."
+        breathless = f"Longest stretch without a pause of half a second: {best / 1000:.1f} s, {clock(at)}-{clock(at + best)}{on_clock(at)}."
         long = [(g, end) for end, g in self.gaps if g >= PAUSE]
         if not long:
             return f"Pauses: none of half a second. {breathless}"
-        top = listed([f"{g / 1000:.1f} s at {clock(end)}" for g, end in sorted(long, reverse=True)[:3]])
-        return f"Pauses: {len(long)} of half a second or more, half of them over {median(g for g, _ in long) / 1000:.1f} s. The longest: {top}. {breathless}"
+        top = listed([f"{g / 1000:.1f} s at {clock(end)}{on_clock(end)}" for g, end in sorted(long, reverse=True)[:3]])
+        half = f", half of them over {median(g for g, _ in long) / 1000:.1f} s. The longest" if len(long) > 3 else ""
+        return f"Pauses: {len(long)} of half a second or more{half}: {top}. {breathless}"
 
     def fillers(self) -> str:
         found = [w for w in self.words if w["data"].get("filler")]
         kinds = Counter(" ".join(tokens(w["data"]["text"])) for w in found)
         at = ", ".join(clock(w["start"]) for w in found[:20]) + (" …" if len(found) > 20 else "")
-        told = f"Fillers: {len(found)}, {len(found) / self.minutes:.1f} a minute: {', '.join(f'{w} {n}' for w, n in kinds.most_common())}. At {at}." if found else "Fillers: none heard."
+        often = f", {len(found) / self.minutes:.1f} a minute" if self.minutes > 0.5 else f" in {self.length / 1000:.0f} s"
+        told = f"Fillers: {len(found)}{often}: {', '.join(f'{w} {n}' for w, n in kinds.most_common())}. At {at}." if found else "Fillers: none heard."
         said = " ".join(t for w in self.words for t in tokens(w["data"]["text"]))
         often = {c: n for c in OFTEN if (n := len(re.findall(rf"\b{c}\b", said))) > max(2, self.minutes)}
         return told + (f" Said often, meant or not: {', '.join(f'“{c}” {n}' for c, n in sorted(often.items(), key=lambda row: -row[1]))}." if often else "")
 
     def restarts(self) -> str:
-        found = [f"{clock(self.words[s.first]['start'])} {KINDS[s.kind]}" for s in slips(self.words) if s.sure and s.kind != "filler"]
-        return f"Begins again: {many(len(found), 'time')}, {', '.join(found[:12])}." if found else ""
+        said = lambda s: " ".join(w["data"]["text"] for w in self.words[s.first : s.stop])
+        found = [f"{clock(self.words[s.first]['start'])} “{shorten(said(s), 60, placeholder=' …')}” {KINDS[s.kind]}" for s in slips(self.words) if s.sure and s.kind != "filler"]
+        return f"Begins again: {many(len(found), 'time')}: {', '.join(found[:12])}{' …' if len(found) > 12 else ''}." if found else ""
 
     def melody(self) -> str:
         """How far the pitch of the words spreads, and where it hardly does."""
@@ -113,15 +120,29 @@ def spread(words: list[dict]) -> float:
     return high - low
 
 
+def unit(words: list[dict]) -> str:
+    return "sign" if 2 * sum(NO_SPACES.search(w["data"]["text"]) is not None for w in words) > len(words) else "word"
+
+
 def talk(timeline: dict) -> str:
-    events, name = timeline["events"], timeline["source"]["file"]
+    source, events = timeline["source"], timeline["events"]
     words, lines = (sorted((e for e in events if e["kind"] == kind), key=lambda e: e["start"]) for kind in ("word", "speech"))
     if not words:
-        raise SystemExit(f"Nobody talks in {name}, as measured.")
+        raise SystemExit(f"Nobody talks in {source['file']}, as measured.")
     share = Counter(w["data"].get("speaker") for w in words)
-    found = [f"{name}: {many(len(words), 'word')} from {clock(words[0]['start'])} to {clock(words[-1]['end'])}, by {many(len(share), 'voice')}."]
-    for who, count in share.most_common():
-        if count >= max(FEW, MINOR * len(words)) or len(share) == 1:
-            title = [f"## {who}, {100 * count / len(words):.0f}% of the words"] if len(share) > 1 else []
-            found.append("\n".join(title + Voice(who, words, lines).told()))
+    names = {e["data"]["speaker"]: f"{e['data']['name']}{'' if e['data'].get('sure') else '?'}, " for e in events if e["kind"] == "name" and e["data"].get("speaker")}
+    title = lambda who: f"{names.get(who, '')}{who}, {100 * share[who] / len(words):.0f}% of the words"
+    found = [f"ONLY {' to '.join(map(told, source['part']))} was measured, so this is about that part."] if "part" in source else []
+    found.append(f"{source['file']}: {many(len(words), unit(words))} from {clock(words[0]['start'])} to {clock(words[-1]['end'])}, by {many(len(share), 'voice')}.")
+    judged = [who for who, count in share.most_common() if count >= max(FEW, MINOR * len(words))]
+    if len(words) < 5:
+        found.append("Too few words to judge how anybody talks.")
+    elif len(share) == 1:
+        found.append("\n".join(Voice(*share, words, lines).told()))
+    elif not judged:
+        everybody = Voice(None, [w | {"data": {k: v for k, v in w["data"].items() if k != "speaker"}} for w in words], [])
+        found.append("\n".join(["## All together", everybody.pace(), everybody.pauses(), everybody.fillers()]))
+    found += ["\n".join([f"## {title(who)}", *Voice(who, words, lines).told()]) for who in judged if len(share) > 1]
+    if few := [title(who) for who, _ in share.most_common() if who not in judged] if len(share) > 1 else []:
+        found.append(f"Too few words to judge: {'; '.join(few)}.")
     return "\n\n".join([*found, "All of it is measured. Whether it is good or bad depends on who listens."])
