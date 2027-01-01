@@ -528,6 +528,17 @@ def test_a_change_of_tone_early_in_a_shot_is_told(at):
     assert one.start == pytest.approx(33.3 * at)
 
 
+@pytest.mark.parametrize(("fit", "after", "told"), [((0.01, 119), 121.0, []), ((0.5, 0), 60.0, [0.5]), ((0.5, 60), 120.0, [])])
+def test_how_bright_a_picture_gets_is_no_matter_of_its_contrast(fit, after, told):
+    """Another pattern on the same ground has nothing to do with the one before, yet it is as bright."""
+
+    class Shot:
+        level, ms, frame_ms, h, w, ratio, size = np.where(np.arange(20) < 8, 120.0, after), np.arange(20) * 33.3, 33.3, 9, 16, 1.0, (16, 9)
+        light, moved, __len__ = lambda _, i, j: fit if j - i > 1 else None, lambda *_: 0.0, lambda _: 20
+
+    assert [e.data["light"] for e in motion._light(Shot(), np.arange(20) == 8)] == told
+
+
 def test_a_change_of_the_whole_picture_has_the_size_of_the_video(tmp_path):
     path, page = tmp_path / "a.mp4", np.full((946, 438), 230, np.uint8)
     page[100:140, 60:300] = page[300:330, 60:360] = 40

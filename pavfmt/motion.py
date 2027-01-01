@@ -1333,8 +1333,10 @@ def _light(s: Stretch, whole: np.ndarray) -> list[Event]:
         light = s.light(a - 1, b + 2)
         if not light and b - a > 3:
             continue
-        if abs(light[0] - 1) > 0.1 if light else abs(np.median(level[b : b + 6]) - np.median(level[max(0, a - 6) : a])) > 2:
-            more = {"light": round(light[0], 2)} if light else {}
+        was = max(np.median(level[max(0, a - 6) : a]), 1)
+        times = (light[0] * was + light[1]) / was if light else None  # the slope alone is contrast: near 0 when another pattern is there
+        if abs(times - 1) > 0.1 if light else abs(np.median(level[b : b + 6]) - was) > 2:
+            more = {"light": round(float(times), 2)} if light else {}
             out.append(_event("change", s.ms[a], s.ms[b - 1], 0.7, s.frame_ms / 2, box=box, style="cut" if b - a < 4 else "fade", **more))
     return out
 
