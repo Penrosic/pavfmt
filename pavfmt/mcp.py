@@ -19,6 +19,7 @@ from pathlib import Path
 from threading import Event, Lock, Semaphore, Thread
 from typing import TYPE_CHECKING, NamedTuple
 
+from .cli import SAME
 from .pack import Pack, folder_for, tool
 from .times import when
 
@@ -55,8 +56,8 @@ class Takes(NamedTuple):
     means: Callable[[list[str]], list[str]] = list  # what the command gets for it
 
 
-def text(about: str, means: Callable = list) -> Takes:
-    return Takes({"type": "string", "description": about}, means)
+def text(about: str, means: Callable = list, *choices: str) -> Takes:
+    return Takes({"type": "string", "description": about} | ({"enum": list(choices)} if choices else {}), means)
 
 
 def several(about: str, means: Callable = list) -> Takes:
@@ -116,6 +117,12 @@ def wording(given: list[str]) -> list[str]:
     return [locate(one) if re.search(r"\.(txt|srt|vtt|md)$", one, re.I) else one for one in given]
 
 
+def moments(given: list[str]) -> list[str]:
+    if early := [one for one in given if re.fullmatch(r"\s*-\s*[\d.:]+\s*", one)]:
+        raise SystemExit(f"{early[0].strip()} lies before the start. Times count from 0, the first frame. The end of the video stands in the first lines of its brief.")
+    return given
+
+
 def folder(given: list[str]) -> list[str]:
     return [str(Path.home() / Path(one).expanduser()) for one in given]  # the app stands in a folder that no user knows
 
@@ -147,14 +154,14 @@ class Tool(NamedTuple):
 
 
 VIDEO = text("The video: its full path, or only its name when it lies on the Desktop or in Downloads, Videos or Documents. Its .pavfmt folder works too.", located)
-MOMENTS = several('Times in seconds such as "6.75", stretches such as "6.4-7.1", or words as they are said or shown such as "free shipping". Several at once.')
+MOMENTS = several('Times in seconds such as "6.75", stretches such as "6.4-7.1", or words as they are said or shown such as "free shipping". Several at once.', moments)
 
 TOOLS = {
     "watch": Tool(
         "Watch a video",
         "Watch and listen to a video file. Start here for anything about a video. Gives the brief (every shot, cut, camera move, word said or shown, beat, sound effect and silence, with times) and "
-        "sheets of its frames, so that you can describe, sum up, check, copy or rebuild it. Measuring a new video takes one to two times its length: when the answer says that it is not finished, "
-        "call this again with the same arguments. A measured video answers at once.",
+        "sheets of its frames, so that you can describe, sum up, check, copy or rebuild it. Measuring a new video takes about a minute and then one to two times its length: when the answer says that it is not finished, "
+        "call this again with the same arguments. A measured video answers at once. Given a folder it measures all videos in it.",
         {
             "video": VIDEO,
             "--part": text('Only this part of a long video, such as "30:00-32:00": takes minutes, not hours. All times stay those of the whole video. Afterwards give the .pavfmt folder it names as the video.'),
@@ -196,12 +203,12 @@ TOOLS = {
     "find": Tool(
         "Find a moment",
         "Find what is said, shown as text or heard, people by name, music, colours, camera moves and notes, in one video or in all measured videos of a folder, best first, also when misheard or misspelt. "
-        "Without words: a line on what each video is. With a picture: when it comes.",
+        "Without words: a line on what each video is, so this also tells which videos of a folder are measured. With a picture: when it comes.",
         {
             "where": text("A video, or a folder: its full path or its name.", located),
             "words": several('Two or three words that carry the meaning, such as "blue kettles", "whoosh" or "96 bpm". Several are several wordings of one thing.'),
             "--by": text("Only what this person or voice says, such as Sara or V2."),
-            "--kind": text("Only said, shown, sound, music, person, picture or note."),
+            "--kind": text("Only what is said, shown and so on.", list, "said", "shown", "sound", "music", "person", "picture", "note"),
             "--from": text("From this time on, such as 1:15."),
             "--to": text("Up to this time."),
             "--image": text("Instead of words: a screenshot or a part of one, its full path or its name. When does it come?", located),
@@ -248,7 +255,7 @@ TOOLS = {
         "Write what is said as a caption file and say where it is: srt for most uses, vtt for web pages, ass with the spoken word lit up.",
         {
             "video": VIDEO,
-            "--as": text("srt, vtt or ass. srt if not given."),
+            "--as": text("srt if not given.", list, "srt", "vtt", "ass"),
             "--fix": several('Names and words that were misheard, each as heard=as it should be, such as "Joan Doe=Joanne Dow".'),
             "--save": text("A new .mp4 with the captions in the picture, such as Desktop/talk-captions.mp4.", folder),
         },
@@ -320,7 +327,7 @@ TOOLS = {
     "help": Tool(
         "Read how it is done",
         f"How to do a whole job well: what to run, how to read it, what to tell the user. There are pages on: {', '.join(sorted(p.stem for p in PAGES.glob('*.md')))}.",
-        {"page": text("Its name.")},
+        {"page": text("Its name.", list, *sorted({p.stem for p in PAGES.glob("*.md")} | SAME.keys()))},
         reads=True,
     ),
 }
@@ -377,7 +384,11 @@ def command(name: str, given: dict) -> tuple[list[str], list[str]]:
         elif schema["type"] == "number" and not re.fullmatch(r"-?\d+(\.\d+)?", found[0]):
             raise SystemExit(f"{plain} takes a number, not {found[0]!r}.")
         elif schema["type"] == "boolean":
-            options += [key] if found[0].lower() == "true" else []
+            if (said := found[0].strip().lower()) not in ("true", "yes", "1", "false", "no", "0"):
+                raise SystemExit(f"{plain} is true or false, not {found[0]!r}.")
+            options += [key] if said in ("true", "yes", "1") else []
+        elif (choices := schema.get("enum")) and (found := [found[0].strip().lower()])[0] not in choices:
+            raise SystemExit(f"{plain} is one of {', '.join(choices)}, not {found[0]!r}.")
         elif key.startswith("--"):
             options.append(f"{key}={','.join(means(found))}")
         else:
@@ -393,6 +404,7 @@ class Job:
 
     def __init__(self, args: list[str], turn, measures: bool):
         self.args, self.turn, self.measures, self.begun = args, turn, measures, time.monotonic()
+        self.waits, self.ended = True, 0.0  # for its turn; on the clock of files
         self.said: list[str] = []
         self.told = 0  # lines of `said` that an app has heard
         self.text, self.good, self.over = "", False, Event()
@@ -401,14 +413,16 @@ class Job:
     def run(self) -> None:
         try:
             with self.turn:
+                self.waits = False
                 self.work()
         except Exception as problem:
             self.text = f"pavfmt could not be started: {problem}"
         finally:
+            self.ended = time.time()
             self.over.set()
 
     def work(self) -> None:
-        here = os.environ | {"PYTHONPATH": str(Path(__file__).parents[1])}
+        here = os.environ | {"PYTHONPATH": str(Path(__file__).parents[1]), "PYTHONWARNINGS": "ignore"}  # what Python warns of is not for the reader
         pipes = dict.fromkeys(("stdin", "stdout", "stderr"), subprocess.PIPE)
         hidden = getattr(subprocess, "CREATE_NO_WINDOW", 0)
         with subprocess.Popen([*COMMAND, *self.args], **pipes, env=here, encoding="utf-8", errors="replace", creationflags=hidden) as process:
@@ -418,6 +432,9 @@ class Job:
         self.good = process.returncode == 0
         if not self.text:
             last = self.said[-1].strip() if self.said else "none"
+            if process.returncode == 2:  # the command did not understand its options
+                self.text = f"{last.partition('error: ')[2] or last}. Call it again with that put right."
+                return
             self.text = f"pavfmt stopped without an answer (code {process.returncode}). Its last words: {last}\nCall it once more: finished steps are kept. If it stops again, tell the user."
 
     def hear(self, stream) -> None:
@@ -440,8 +457,9 @@ def taken_input() -> int:
 
 def work(args: list[str]) -> None:
     """In the process of a command: its answer, or what is wrong in words. It ends when the server does."""
-    from . import cli
+    from . import cli, library
 
+    library.RELATIVE = False
     line = taken_input()
 
     def end_with_the_server() -> None:
@@ -475,9 +493,9 @@ def shown(told: str, folder: Path, files: list[Path]) -> list[dict]:
     content, left = [{"type": "text", "text": told}] if told else [], []
     letters, room = LETTERS - len(told), BYTES - len(told.encode())
     for file in files:
-        name = file.relative_to(folder).as_posix()
-        if file.suffix == ".webp":
-            shows = {"type": "image", "data": b64encode(file.read_bytes()).decode(), "mimeType": "image/webp"}
+        name = (file.relative_to(folder) if file.is_relative_to(folder) else file).as_posix()
+        if file.suffix in (".webp", ".png"):
+            shows = {"type": "image", "data": b64encode(picture(file)).decode(), "mimeType": "image/webp"}
         else:
             shows = {"type": "text", "text": file.read_text("utf-8")}
             letters -= len(shows["text"])
@@ -491,6 +509,20 @@ def shown(told: str, folder: Path, files: list[Path]) -> list[dict]:
     return content
 
 
+def picture(file: Path) -> bytes:
+    """A picture as an app takes it. The full-size PNG of a step is for a guide, so it is made smaller here."""
+    if file.suffix == ".webp":
+        return file.read_bytes()
+    import numpy as np
+    from PIL import Image
+
+    from .sheets import full, save
+
+    with Image.open(file) as large:
+        save(full(np.asarray(large.convert("RGB"))), small := Path(scratch().name, "step.webp"))
+    return small.read_bytes()
+
+
 def opened(video: str, names: list[str]) -> list[dict]:
     folder, files = folder_of(video).resolve(), []
     if not Path(folder, "timeline.json").is_file():
@@ -501,16 +533,14 @@ def opened(video: str, names: list[str]) -> list[dict]:
             raise SystemExit(f"{name} is not in the pack {folder}. This tool opens only what pavfmt made.")
         if not file.is_file():
             raise SystemExit(f"There is no {name} in {folder}. The brief names the files there are.")
-        if file.suffix not in (".webp", ".md"):
+        if file.suffix not in (".webp", ".md", ".png"):
             raise SystemExit(f"{name} is for programs, not for reading. It lies at {file}. The tool at tells what was measured in words.")
         files.append(file)
     return shown("", folder, files)
 
 
 def page(name: str) -> str:
-    if (file := PAGES / f"{name}.md") not in PAGES.glob("*.md"):
-        raise SystemExit(f"There is no page {name}. There are {', '.join(sorted(p.stem for p in PAGES.glob('*.md')))}.")
-    return file.read_text("utf-8")
+    return (PAGES / f"{SAME.get(name, name)}.md").read_text("utf-8")
 
 
 # The server
@@ -538,7 +568,7 @@ class Server:
             except ValueError as problem:
                 self.send(error={"code": -32700, "message": f"This line is not JSON: {problem}"})
                 continue
-            for message in found if isinstance(found, list) else [found]:
+            for message in found if isinstance(found, list) and found else [found]:
                 try:
                     self.take(message)
                 except (AttributeError, TypeError) as problem:  # a part of it has the wrong shape
@@ -553,6 +583,8 @@ class Server:
     def take(self, message) -> None:
         """One message of the app."""
         method, asked, params = message.get("method"), message.get("id"), message.get("params") or {}
+        if asked is None and "id" in message and method:
+            raise TypeError("its id is null")
         if asked is None or "result" in message or "error" in message:
             if method == "notifications/cancelled" and (stop := self.asked.get(params.get("requestId"))):
                 stop.set()
@@ -564,6 +596,7 @@ class Server:
             if method == "tools/call":
                 if params.get("name") not in TOOLS:
                     raise Refused(-32602, f"Unknown tool: {params.get('name')}. There are {', '.join(TOOLS)}.")
+                params["arguments"] = arguments(params.get("arguments"))
                 self.asked[asked] = Event()
                 Thread(target=self.call, args=(asked, params, version), daemon=True).start()
             elif method == "subscriptions/listen":  # it stays open, and nothing here ever changes
@@ -606,7 +639,7 @@ class Server:
     def call(self, asked: str | int, params: dict, version: str | None) -> None:
         stop, token, good = self.asked[asked], (params.get("_meta") or {}).get("progressToken"), False
         try:
-            content, good = self.use(params["name"], params.get("arguments") or {}, stop, token)
+            content, good = self.use(params["name"], params["arguments"], stop, token)
         except SystemExit as said:
             content = shown(str(said), Path(), [])
         except Exception as problem:
@@ -621,10 +654,13 @@ class Server:
             return opened(rest[0], rest[1:]), True
         if name == "help":
             return shown(page(rest[0]), PAGES, []), True
+        gone = name == "watch" and not os.path.exists(rest[0])
+        if gone:  # what was measured of it is still there
+            rest = [str(folder_for(Path(rest[0])))]
         args = [*([] if name == "watch" else [name]), *options, *rest]
         key = (*args, *(Path(v).stat().st_mtime_ns for v in rest if os.path.isfile(v)))  # a new version of a file is another job
         with self.finding:
-            if not (job := self.jobs.get(key)):
+            if not (job := self.jobs.get(key)) or job.over.is_set() and any(changed(v) > job.ended for v in rest):
                 new = not TOOLS[name].reads and ("--again" in options or not all(map(measured, rest)))
                 job = self.jobs[key] = Job(args, self.measuring if new else self.working, new)  # two videos at once would need twice the memory
         if not self.wait(job, stop, token):
@@ -638,12 +674,14 @@ class Server:
             folder = folder_for(Path(rest[0]), out, part)
             if not folder.is_dir():  # a pack was given, or the whole video is measured already
                 folder = folder_for(Path(rest[0]), out) if out else folder_of(rest[0])
-            return shown(job.text + f"\n\nPACK is {folder}" * folder.is_dir(), folder, sorted(folder.glob("sheets/*.webp"))), True
+            lost = f"\n\nThe video itself is gone from {folder.parent}: only what was measured and drawn is left." * gone
+            return shown(job.text + lost + f"\n\nPACK is {folder}" * folder.is_dir(), folder, sorted(folder.glob("sheets/*.webp"))), True
         folder, told = folder_of(rest[0]), job.text
         if not job.measures:  # else these are its steps
             told = "\n".join([*job.said, told])
         pictures = [Path(line) for line in re.findall(r"^(.+?\.webp) · ", job.text, re.M)]
-        return shown(told, folder, [p for p in pictures if p.is_relative_to(folder) and p.is_file()]), True
+        ours = lambda p: p.is_relative_to(folder) or any(up.suffix == ".pavfmt" for up in p.parents)
+        return shown(told, folder, [p for p in pictures if ours(p) and p.is_file()]), True
 
     def wait(self, job: Job, stop: Event, token) -> bool:
         """Wait for a job as long as an app waits for an answer, with signs of life. Is it done?"""
@@ -657,12 +695,33 @@ class Server:
         return True
 
 
+def arguments(given) -> dict:
+    """What a tool is called with. Some models write it down as a text."""
+    if isinstance(given, str):
+        try:
+            given = json.loads(given or "{}")
+        except ValueError:
+            pass
+    if not isinstance(given or {}, dict):
+        raise Refused(-32602, 'arguments must be an object, such as {"video": "reel.mp4"}')
+    return given or {}
+
+
+def changed(given: str) -> float:
+    """When a video, its pack, or what lies in a folder was last written to."""
+    path = Path(given)
+    pack = folder_of(given)
+    return max((p.stat().st_mtime for p in (path, pack / "timeline.json", pack / "findings.jsonl") if p.exists()), default=0)
+
+
 def unfinished(name: str, job: Job) -> str:
-    steps = job.news() or ([] if job.said else ["  It waits until another video is measured, or has just begun."])
+    steps = job.news() or (["  It waits until another call is done: one video is measured at a time."] if job.waits else [] if job.said else ["  At work."])
     return "\n".join([
         f"This is not finished yet: {time.monotonic() - job.begun:.0f} s so far. It goes on by itself.",
         *steps,
-        f"Call {name} again with the same arguments: it waits once more and answers as soon as it is done. A new video takes one to two times its own length, and the first one ever longer, because models are downloaded.",
+        f"Call {name} again with the same arguments: it waits once more and answers as soon as it is done."
+        + ' Meanwhile open with files ["brief.md"] gives a first brief: cuts and what is said.' * any("brief.md" in line for line in job.said)
+        + " A new video takes about a minute and then one to two times its own length, and the first one ever longer, because models are downloaded." * job.measures,
         "If that is long for the user, say so and ask again when they come back.",
     ])  # fmt: skip
 

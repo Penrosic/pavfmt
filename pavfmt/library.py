@@ -13,6 +13,7 @@ from .brief import FULL, LIMIT, Brief, called, doubt, listed, many
 from .pack import Pack, folder_for, typed
 
 VIDEO = "mp4|mov|webm|mkv|gif|avi|m4v|mpg|mpeg|wmv|flv|ts|mts|m2ts|3gp|ogv"
+RELATIVE = True  # not for an app: nobody knows in which folder it stands
 SHEETS = 10  # pictures an agent takes in at once
 
 
@@ -24,7 +25,7 @@ def path(of: Path) -> str:
     """As it can be pasted into a command, from where the reader is."""
     near = of.resolve().as_posix()
     try:
-        near = min(near, Path(os.path.relpath(of)).as_posix(), key=len)
+        near = min(near, Path(os.path.relpath(of)).as_posix(), key=len) if RELATIVE else near
     except ValueError:  # another drive
         pass
     return typed(near)

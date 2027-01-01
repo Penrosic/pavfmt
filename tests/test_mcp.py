@@ -9,7 +9,7 @@ import sys
 import time
 from contextlib import redirect_stdout
 from pathlib import Path
-from threading import Event
+from threading import Event, Lock
 from types import SimpleNamespace
 
 import pytest
@@ -132,7 +132,7 @@ def test_requests_without_a_handshake(app):
     assert app.heard()[-1]["method"] == "notifications/subscriptions/acknowledged" and app.heard()[-1]["params"]["notifications"] == {}
 
 
-@pytest.mark.parametrize("line, code", [(b"{not json", -32700), (b"7", -32600), (b'{"jsonrpc": "2.0", "id": 1}', -32600), (b'{"jsonrpc": "2.0", "id": [1], "method": "ping"}', -32600), (b'{"id": 1, "method": "ping", "params": [1]}', -32600)])
+@pytest.mark.parametrize("line, code", [(b"[]", -32600), (b'{"id": null, "method": "ping"}', -32600), (b"{not json", -32700), (b"7", -32600), (b'{"jsonrpc": "2.0", "id": 1}', -32600), (b'{"jsonrpc": "2.0", "id": [1], "method": "ping"}', -32600), (b'{"id": 1, "method": "ping", "params": [1]}', -32600)])
 def test_a_broken_line_gets_an_error_and_stops_nothing(line, code):
     out = io.BytesIO()
     mcp.Server(out).serve(io.BytesIO(line + b'\n\n{"jsonrpc": "2.0", "id": 2, "method": "ping"}\n'))
@@ -146,6 +146,9 @@ def test_a_broken_line_gets_an_error_and_stops_nothing(line, code):
 def test_long_work_answers_in_time_goes_on_and_is_found_again(app, slow):
     first = app.call("watch", _sign="t", video=slow.reel)
     assert not first["isError"] and "not finished" in said(first) and "speech: 1.0 s" in said(first) and "Call watch again" in said(first)
+    assert "first brief" not in said(first)
+    next(iter(app.server.jobs.values())).said.append("A first brief is in reel.mp4.pavfmt: read brief.md there")
+    assert 'open with files ["brief.md"]' in said(app.call("watch", video=slow.reel))
     steps = [m["params"] for m in app.heard() if m.get("method") == "notifications/progress"]
     assert {s["progressToken"] for s in steps} == {"t"} and "speech" in steps[-1]["message"]
     assert all(a["progress"] < b["progress"] for a, b in zip(steps, steps[1:])) and len(steps) > 2
@@ -176,7 +179,7 @@ def test_a_cancelled_request_gets_no_answer_and_its_work_is_kept(app, slow):
 def test_two_videos_are_measured_one_after_the_other(app, slow):
     asked = [app.ask("tools/call", name="watch", arguments={"video": video}, **NEW) for video in (slow.reel, slow.other)]
     told = [said(app.answer(n)["result"]) for n in asked]
-    assert slow.begun == 1 and "another video" in told[1]
+    assert slow.begun == 1 and "another call" in told[1] and "about a minute" in told[0]
     slow.go.set()
     assert all("# done" in said(app.call("watch", video=video)) for video in (slow.reel, slow.other))
 
@@ -203,6 +206,32 @@ def test_a_library_that_asks_about_the_standard_input_does_not_hang():
         assert worker.wait(20) == 0 and worker.stdout.read().strip() == b"b''"
     finally:
         worker.kill()
+
+
+def test_an_old_answer_is_not_told_after_something_changed(app, slow):
+    """A call that was stopped goes on, and its answer waits. By then a note may have been written."""
+    app.call("watch", video=slow.reel)
+    slow.go.set()
+    job = next(iter(app.server.jobs.values()))
+    assert job.over.wait(10)
+    note = folder_for(Path(slow.reel)) / "findings.jsonl"
+    note.parent.mkdir()
+    note.write_text("{}", "utf-8")
+    os.utime(note, (job.ended + 5, job.ended + 5))
+    app.call("watch", video=slow.reel)
+    assert slow.begun == 2
+
+
+def test_a_command_that_measures_nothing_does_not_speak_of_a_new_video(app, slow):
+    told = said(app.call("find", where=slow.reel, words=["kettle"]))
+    assert "not finished" in told and "new video" not in told and "another" not in told
+
+
+def test_an_app_is_told_full_paths(tmp_path, monkeypatch):
+    (tmp_path / "empty").mkdir()
+    monkeypatch.chdir(tmp_path)
+    job = mcp.Job([str(tmp_path / "empty")], Lock(), False)
+    assert job.over.wait(20) and (tmp_path / "empty").as_posix() in job.text and not job.good
 
 
 # Files
@@ -238,6 +267,35 @@ def test_only_the_pack_is_opened(app, pack, tmp_path):  # noqa: F811
     assert "not measured yet" in said(app.call("open", video=str(tmp_path / "new.mp4"), files=["brief.md"]))
 
 
+def test_the_pictures_of_steps_can_be_seen(app, pack):  # noqa: F811
+    from PIL import Image
+
+    (pack.folder / "steps").mkdir()
+    Image.new("RGB", (2600, 1400), "teal").save(pack.folder / "steps/01_0.50.png")
+    shown = app.call("open", video=str(pack.folder), files=["steps/01_0.50.png"])
+    seen = Image.open(io.BytesIO(base64.b64decode(shown["content"][-1]["data"])))
+    assert shown["content"][-1]["mimeType"] == "image/webp" and seen.size[0] < 2100
+
+
+def test_every_picture_a_command_names_is_handed_over(app, pack, tmp_path, monkeypatch):  # noqa: F811
+    """`compare` draws into the pack of the copy, and `render` takes a page and no video."""
+    shutil.copytree(pack.folder, other := tmp_path / "copy.mp4.pavfmt")
+    (tmp_path / "secret.webp").write_bytes((other / "stills/S01.webp").read_bytes())
+
+    def work(job):
+        job.text, job.good = f"{other / 'stills/S01.webp'} · 9 tokens\n{tmp_path / 'secret.webp'} · 9 tokens", True
+
+    monkeypatch.setattr(mcp.Job, "work", work)
+    for name, given in (("compare", {"original": str(pack.folder), "copy": str(other), "show": 1}), ("render", {"page": str(other / "build/html/index.html"), "moments": "0.2"})):
+        assert [c["type"] for c in app.call(name, **given)["content"]] == ["text", "text", "image"]
+
+
+def test_a_video_that_is_gone_is_still_told(app, here, pack, tmp_path):  # noqa: F811
+    shutil.copytree(pack.folder, tmp_path / "gone.mp4.pavfmt")
+    told = app.call("watch", video=str(tmp_path / "gone.mp4"))
+    assert not told["isError"] and "The video itself is gone" in said(told) and told["content"][-1]["type"] == "image"
+
+
 def test_what_does_not_fit_into_one_answer_is_named(app, pack, monkeypatch):  # noqa: F811
     size = len(base64.b64encode((pack.folder / "stills/S01.webp").read_bytes()))
     monkeypatch.setattr(mcp, "BYTES", size + 10)
@@ -258,6 +316,9 @@ def test_the_brief_comes_with_its_sheets_and_what_is_wrong_in_words(app, here, p
         ("look", {"video": str(pack.folder), "when": "1"}, "look has no when"),
         ("look", {"video": str(pack.folder), "what": {"a": 1}}, "what takes"),
         ("look", {"video": str(pack.folder), "what": "1", "fps": "ten"}, "fps takes a number"),
+        ("look", {"video": str(pack.folder), "what": "1", "every": "often"}, "every is true or false"),
+        ("look", {"video": str(pack.folder), "what": ["-5"]}, "before the start"),
+        ("captions", {"video": str(pack.folder), "as": "banana"}, "one of srt, vtt, ass"),
         ("at", {"video": "nowhere.mp4", "what": ["1"]}, "There is no file nowhere.mp4"),
     ):  # fmt: skip
         result = app.call(name, **given)
@@ -287,11 +348,26 @@ def test_arguments_become_a_command(tmp_path):
         ("compare", {"copy": a, "original": a, "show": 1}, ["--show=1"], [a, a]),
         ("style", {"videos": [a, a], "check": a}, [f"--check={a}"], [a, a]),
         ("note", {"video": a, "lines": ["P3"]}, [], [a, "P3"]),
+        ("look", {"video": a, "what": "1", "every": "yes"}, ["--every"], [a, "1"]),
+        ("captions", {"video": a, "as": "VTT"}, ["--as=vtt"], [a]),
         ("look", {"video": a, "what": "1", "save": "Desktop/guide"}, [f"--save={Path.home() / 'Desktop/guide'}"], [a, "1"]),
         ("watch", {"video": a, "out": str(tmp_path)}, [f"--out={tmp_path}"], [a]),
         ("reframe", {"video": a, "to": "1:1", "set": ["S01=fit", "S02=640"]}, ["--to=1:1", "--set=S01=fit,S02=640"], [a]),
     ):  # fmt: skip
         assert mcp.command(name, given) == (options, rest)
+
+
+def test_arguments_may_come_as_a_text(app, here, pack):  # noqa: F811
+    asked = lambda given: app.answer(app.ask("tools/call", name="at", arguments=given, **NEW))
+    assert not asked(json.dumps({"video": str(pack.folder), "what": "1.2"}))["result"]["isError"]
+    for wrong in ("watch it", [1], "[1]"):
+        assert "must be an object" in asked(wrong)["error"]["message"]
+
+
+def test_a_command_that_refuses_an_option_is_no_crash(app, pack, monkeypatch):  # noqa: F811
+    monkeypatch.setattr(mcp, "COMMAND", [sys.executable, "-c", "import argparse; argparse.ArgumentParser(prog='pavfmt').error('argument --to: bad')"])
+    result = app.call("reframe", video=str(pack.folder), to="tall")
+    assert result["isError"] and said(result).startswith("argument --to: bad") and "once more" not in said(result)
 
 
 def test_every_tool_that_reads_a_pack_runs(app, here, pack):  # noqa: F811
@@ -328,8 +404,9 @@ def test_the_pages_of_the_commands_are_served(app):
     assert "pages on: " in next(t["description"] for t in mcp.listed() if t["name"] == "help")
     for file in Path(mcp.__file__).with_name("guide").iterdir():
         assert said(app.call("help", page=file.stem)) == file.read_text("utf-8")
+    assert said(app.call("help", page="export")) == said(app.call("help", page="captions"))
     lost = app.call("help", page="../../README")
-    assert lost["isError"] and "There are " in said(lost)
+    assert lost["isError"] and " breakdown, " in said(lost)
 
 
 def test_what_an_ai_reads_first_is_short_enough():
