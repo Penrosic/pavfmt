@@ -40,18 +40,42 @@ def music_spans(job: Job) -> tuple[list[tuple[float, float]], np.ndarray]:
     second = np.array([np.max(score[(starts <= t) & (t < starts + 3)], initial=0) for t in np.arange(0, total, 0.5)])
     likely = second > 0.12  # a voice on top lowers the score
     for a, b in hearing.runs(likely):
-        likely[a:b] = second[a:b].max() > 0.3
+        likely[a:b] = second[a:b].max() > 0.5
     likely = hearing.bridged(likely, 10)
     spans = [(a / 2, min(b / 2, total)) for a, b in hearing.runs(likely) if b - a >= 6]
     clear = score > 0.3
     return spans, scores[clear].mean(0) if clear.any() else scores.mean(0)
 
 
-def trim(span: tuple[float, float], sound: np.ndarray) -> tuple[float, float]:
-    """Pull the ends in to where the sound starts and stops: the names only know it to a second or two."""
-    level = hearing.levels(sound[int(span[0] * hearing.RATE) : int(span[1] * hearing.RATE)])
-    loud = np.flatnonzero(level > np.percentile(level, 95) - 45)
-    return span[0] + loud[0] / 100, span[0] + (loud[-1] + 1) / 100
+def trim(span: tuple[float, float], power: np.ndarray) -> tuple[float, float]:
+    """Pull the ends in to where the music can be told from what is beside it: the names only know it to a few seconds. `power` has a row every 10 ms.
+
+    What holds on counts, the lower fifth of each second, so a word or a hit beside the music does not.
+    """
+    rows = hearing.db(power[: len(power) // 5 * 5].reshape(-1, 5, power.shape[1]).mean(1))
+    low, high = int(span[0] * 20), min(int(span[1] * 20), len(rows))
+    top = np.percentile(rows[low:high], 95, axis=0)
+    for a, b in hearing.runs((rows[low:high] < top - 45).all(1)):
+        if b - a > 15 and high - low - b < 60:  # a chime after 0.8 s of silence is not the music any more
+            span, high = (span[0], (low + a) / 20), low + a
+            break
+
+    def holds(a: int, b: int) -> np.ndarray:
+        around = np.clip(np.arange(a, b)[:, None] + np.arange(-10, 11), 0, len(rows) - 1)
+        return np.quantile(rows[around], 0.2, 1)
+
+    def apart(a: int, b: int, beside: np.ndarray, under: float) -> np.ndarray:
+        ground = np.maximum(top - under, np.median(beside, 0)) if len(beside) > 10 else top - under
+        return np.flatnonzero(np.sort(holds(a, b) - ground, 1)[:, -3:].mean(1) > 6)  # in the bands where it stands out most
+
+    first = apart(low, min(low + 240, high), holds(max(low - 60, 0), low) if low else rows[:0], 40)
+    last = apart(max(high - 240, low), high, holds(high, high + 60) if high < len(rows) else rows[:0], 30)
+    end = (max(high - 240, low) + last[-1] + 1) / 20 + 0.3 if len(last) else span[1]
+    start = (low + first[0]) / 20 - 0.3 if len(first) else 0.0  # four fifths of the second must be music before it counts, 0.3 s in
+    if low > 60 and len(first) and not first[0]:  # the music is there already: it starts where most comes in, near by
+        rise = [np.sort(np.median(rows[i : i + 20], 0) - np.median(rows[i - 20 : i], 0))[-3:].mean() for i in range(low - 40, min(low + 120, high - 20))]
+        return (low - 40 + int(np.argmax(rise))) / 20 if max(rise, default=0) > 6 else span[0], min(end, span[1])
+    return max(start, span[0]), min(end, span[1])
 
 
 def is_music(part: np.ndarray, beats: list[float]) -> bool:
@@ -559,7 +583,7 @@ def add_sections(job: Job, power: np.ndarray, voice: np.ndarray, centres: np.nda
         job.absent.append("changes of section in the music")
 
 
-def describe(power: np.ndarray, centres: np.ndarray) -> str:
+def describe(power: np.ndarray, centres: np.ndarray, beat: bool) -> str:
     """What the music is made of, in words that were measured."""
     level = hearing.db(power.sum(1))
     share = power.mean(0) / power.mean()  # per band
@@ -567,7 +591,7 @@ def describe(power: np.ndarray, centres: np.ndarray) -> str:
     per_second = len(hearing.peaks(hits, max(3.0, 4 * np.median(hits)), 8)) / (len(power) / 100)
     bass = hearing.db(power[:, centres < 130].sum() / power.sum())
     bright = float((np.log2(centres) * np.sqrt(share)).sum() / np.sqrt(share).sum())
-    words = ["no clear hits" if per_second < 0.7 else f"{per_second:.0f} hits a second"]
+    words = [f"{per_second:.0f} hits a second"] if per_second >= 0.7 else [] if beat else ["no clear hits"]
     words += ["strong bass" if bass > -4 else "light bass" if bass < -14 else "bass"]
     words += ["bright"] if bright > 10.6 else ["dark"] if bright < 9.4 else []
     words += ["even level"] if np.percentile(level, 90) - np.percentile(level, 20) < 8 else []
@@ -580,7 +604,6 @@ def ahead(job: Job) -> tuple | None:
     if not len(mono) or np.abs(mono).max() < 1e-4:
         return None
     spans, scores = music_spans(job)
-    spans = [trim(s, job.audio) for s in spans]
     return spans, scores, *((*hearing.mel(mono, 2048, 480, 40), *chroma(mono), track_beats(mono, spans)) if spans else ())
 
 
@@ -603,9 +626,15 @@ def run(job: Job) -> None:
     for low, high in spans:
         mine = [p for p in parts if p["span"] == (low, high)]
         beats = [b[0] for p in mine for b in p["beats"]]
-        for a, b in [(low, high), (beats[0], beats[-1])] if beats else [(low, high)]:  # a tone after the music can draw its span out
+        whole = trim((low, high), power)
+        for a, b in [whole, (beats[0], beats[-1])] if beats else [whole]:  # a tone after the music can draw its span out
             if is_music(mono[int(a * hearing.RATE) : int(b * hearing.RATE)], [t - a for t in beats]):
-                found.append((a, b, [p for p in mine if np.mean([b[3] for b in p["beats"]]) > 0.5]))
+                mine = [p for p in mine if np.mean([b[3] for b in p["beats"]]) > 0.5]
+                sure = [b[0] for p in mine for b in p["beats"] if b[3] > 0.8]
+                a, b = min([a, *sure[:1]]), max([b, *sure[-1:]])
+                for p in mine:
+                    p["beats"] = [row for row in p["beats"] if a <= row[0] <= b]
+                found.append((a, b, [p for p in mine if p["beats"]]))
                 break
     if not found:
         job.absent.append("music, and so beats, tempo and key")
@@ -650,5 +679,5 @@ def run(job: Job) -> None:
 
 def add_music(job: Job, low: float, high: float, data: dict, mono, notes, bass, power, centres, names, conf: float) -> None:
     data |= find_key(notes[int(low * 10) : int(high * 10)], bass[int(low * 10) : int(high * 10)], first_note(mono[int(low * hearing.RATE) : int(high * hearing.RATE)]))
-    data |= {"character": describe(power[int(low * 100) : int(high * 100)], centres), "labels": names}
+    data |= {"character": describe(power[int(low * 100) : int(high * 100)], centres, bool(data.get("tempo"))), "labels": names}
     job.events.append(Event("music", "music", low * 1000, high * 1000, conf, 1000, "sound names, beat model", {k: v for k, v in data.items() if v is not None}))

@@ -275,3 +275,39 @@ def test_a_tone_after_the_music_does_not_hide_it(monkeypatch):
     music.run(job)
     (found,) = [e for e in job.events if e.kind == "music"]
     assert found.data["tempo"] == 120 and 7000 < found.end < 8500
+
+
+def test_faint_likeness_to_music_is_no_music(monkeypatch):
+    score = np.zeros((38, 1))
+    score[10:22] = 0.35  # a busy street now and then sounds a little like it
+    monkeypatch.setattr(hearing, "names", lambda: ["Music"])
+    monkeypatch.setattr(hearing, "name_sounds", lambda clips: score)
+    street = lambda: SimpleNamespace(mono16=np.zeros(40 * 16000, np.float32), once=lambda make: make(street()))
+    assert music.music_spans(street())[0] == []
+    score[14] = 0.6
+    assert music.music_spans(street())[0] == [(10.0, 24.0)]
+
+
+def test_music_with_a_beat_is_not_told_to_have_no_hits():
+    power = np.full((1000, 40), 1e-3)
+    centres = hearing.mel_bank(RATE, 2048, 40, 40, 16000)[1]
+    assert "no clear hits" in music.describe(power, centres, False) and "hits" not in music.describe(power, centres, True)
+
+
+def test_music_ends_where_it_sinks_into_what_is_left():
+    rng, rows = np.random.default_rng(3), 3600  # of 10 ms
+    street = 10 ** rng.normal(-5, 0.3, (rows, 40))
+    song = np.zeros((rows, 40))
+    song[800:3000] = 1e-2
+    song[2700:3000] *= np.geomspace(1, 1e-6, 300)[:, None]  # fades into the street noise
+    low, high = music.trim((5.0, 32.0), street + song)
+    assert abs(low - 8) < 0.3 and 27.8 < high < 29.2
+    words = np.zeros((rows, 40))
+    words[3000:3600, 5:25] = np.where(np.arange(600) % 60 < 40, 1e-2, 0)[:, None]  # talk goes on after it
+    assert abs(music.trim((5.0, 32.0), street + song + words)[1] - high) < 0.7
+    assert music.trim((5.0, 32.0), street) == (5.0, 32.0)
+    alone = song + 1e-12
+    alone[3000:3100], alone[3100:3200, 20] = 1e-12, 1e-2  # silence, then a chime
+    assert 28 < music.trim((5.0, 32.0), alone)[1] <= 30
+    song[300:800] = 1e-4  # quiet strokes lead into it
+    assert abs(music.trim((6.0, 32.0), street + song)[0] - 8) < 0.3
