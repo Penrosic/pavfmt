@@ -181,6 +181,22 @@ def sheet(cells: list[Cell | None], w: int, h: int, cols: int, track: Track | No
     return page
 
 
+def plan(ratio: float, said: bool) -> tuple[int, int, int, int]:
+    """Width and height of a cell on the sheets of a pack, and how many stand beside and below each other."""
+    w, h = slot(ratio, 144)
+    return w, h, *grid(w, h + TILE * (2 if said else 1))
+
+
+def cell(page: Image.Image, i: int, size: tuple[int, int], said: bool) -> Image.Image:
+    """The picture in a cell of a pack's sheet, without what is written around it. `size` is that of the video."""
+    w, h, cols, _ = plan(size[0] / size[1], said)
+    scale = min((w - 2) / size[0], h / size[1])
+    wide, high = (int(side * (scale if scale < 1 else int(scale))) for side in size)
+    x = i % cols * w + (w - 2 - wide) // 2
+    y = i // cols * (h + TILE * (2 if said else 1)) + TILE + (h - high) // 2
+    return page.crop((x + 1, y + 1, x + wide - 1, y + high - 1))  # a pixel less, because of rounding
+
+
 ROW = 18 * TILE
 RULER, STRIP, SPECTRUM = TILE, 3 * TILE, 12 * TILE
 LOW, HIGH = 60, 12_000
@@ -413,10 +429,9 @@ def draw(timeline: dict, job: Job, folder: Path, samples: np.ndarray, rate: int)
         work.append(pool.submit(lambda: row.update(tokens=save(image(), folder / file))))
 
     # What goes where: (file, end, part, frame indexes) for every page
-    w, h = slot(ratio, 144)
     track = Track(timeline, samples, rate) if heard else None
     said = bool(track and track.words)
-    cols, rows = grid(w, h + TILE * (2 if said else 1))
+    w, h, cols, rows = plan(ratio, said)
     looks = features(job.scan)
     pages, stills = [], {}
     per = cols * rows

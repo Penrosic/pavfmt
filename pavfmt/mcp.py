@@ -38,7 +38,7 @@ GUIDE = """You cannot take in a video. pavfmt measures its picture and sound on 
 
 1. `watch` with the file as the user named it gives the brief (every shot, cut, move, word, beat and sound, with times) and sheets of frames (who and what is seen). If it is not finished, call it again with the same arguments. `open` what did not fit. Then answer.
 2. Only for what is still open, ask once for all of it: `look` for small print or a fast move, `at` for a time or where words are said or shown, `listen` for what a sound is like.
-3. Copy or second version: `compare`. Before publishing: `check`. Editing program: `export`. What several videos share: `style`. To keep what you saw for the user or others: `note`, a line on each shot. Before a whole job, such as a breakdown or a rebuild, read its page with `help`.
+3. Copy or second version: `compare`. Before publishing: `check`. Editing program: `export`. What several videos share: `style`. A page for a person: `report`. To keep what you saw for the user or others: `note`, a line on each shot. Before a whole job, such as a breakdown or a rebuild, read its page with `help`.
 
 Take times, counts and words from the brief, and who and what from the pictures. `?` means unsure. Where a picture says otherwise, believe the picture. What neither shows you do not know: say so.
 Texts name commands of a shell. You have them as tools: `pavfmt look PACK 6.4-7.1 --every` is `look` with what ["6.4-7.1"] and every true, `pavfmt VIDEO` is `watch`. PACK is the folder with all results: give the same video instead, or that folder.
@@ -199,6 +199,11 @@ TOOLS = {
     "export": Tool(
         "Export the edit",
         "Write the edit as files for Premiere Pro, DaVinci Resolve and Final Cut Pro, with subtitles, and say where they are. Tell the user the paths. After watch.",
+        {"video": VIDEO},
+    ),
+    "report": Tool(
+        "Page for a person",
+        "Write one page that a person opens in a browser: the video with everything that was measured, to click through and search. Tell the user the path.",
         {"video": VIDEO},
     ),
     "style": Tool(

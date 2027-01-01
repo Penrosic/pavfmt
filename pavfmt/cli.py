@@ -44,6 +44,7 @@ pavfmt note PACK FILE                     add what you saw to the brief: lines o
 pavfmt compare ORIGINAL COPY              what to change in a copy, causes first, or how two edits differ
 pavfmt check VIDEO                        faults of a finished video: stray and doubled frames, holes in the sound
 pavfmt export PACK                        subtitles, and the cuts as files for Premiere Pro, DaVinci Resolve and Final Cut Pro
+pavfmt report PACK                        one page for a person: the video with all that was measured, in one file
 pavfmt style PACK PACK ...                what several videos have in common: habits, numbers, ranges
             [--check PACK]                where one more video leaves that style, and by how much
 pavfmt mcp setup                          how to give all this to an AI app without a shell
@@ -382,15 +383,19 @@ def ready(given: str) -> Pack:
 
 
 def finished(args: list[str]) -> str:
-    """The commands that judge videos."""
+    """The commands that judge or show finished videos."""
     command, *given = args
-    if len(given) != {"compare": 2, "check": 1}[command]:
-        raise SystemExit("Give two videos or packs: pavfmt compare ORIGINAL COPY" if command == "compare" else "Give one video or pack: pavfmt check VIDEO")
+    if len(given) != (2 if command == "compare" else 1):
+        raise SystemExit("Give two videos or packs: pavfmt compare ORIGINAL COPY" if command == "compare" else f"Give one video or pack: pavfmt {command} VIDEO")
     packs = [ready(video) for video in given]
     if command == "compare":
         from .compare import compare
 
         return compare(*packs)
+    if command == "report":
+        from .report import report
+
+        return report(*packs)
     from .check import Check
 
     return Check(*packs).run()
@@ -410,7 +415,7 @@ def main(args: list[str] | None = None) -> None:
         return print(serve(args[1:]))
     if args[0] == "--version":
         return print(tool())
-    does = dict.fromkeys(("at", "listen", "look", "note"), closer) | dict.fromkeys(("export", "style"), whole) | dict.fromkeys(("compare", "check"), finished)
+    does = dict.fromkeys(("at", "listen", "look", "note"), closer) | dict.fromkeys(("export", "style"), whole) | dict.fromkeys(("compare", "check", "report"), finished)
     if args[0] not in does and args[1:] and (job := GUIDE / f"{args[0]}.md").is_file():  # a job that begins with the brief
         print(job.read_text("utf-8"))
         args = args[1:]

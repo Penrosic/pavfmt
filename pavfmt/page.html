@@ -1,0 +1,714 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; media-src 'self' file:; style-src 'unsafe-inline'; script-src 'sha256-{{SCRIPT}}'">
+<title>{{TITLE}}</title>
+<style>
+:root {
+  color-scheme: light dark;
+  --page: light-dark(#ffffff, #121212);
+  --raised: light-dark(#f4f4f3, #1d1d1c);
+  --line: light-dark(#e3e3e1, #31312f);
+  --ink: light-dark(#171716, #ededeb);
+  --soft: light-dark(#5e5e5a, #a8a8a3);
+  --hit: light-dark(#ffe27a, #6b5500);
+  --found: light-dark(#d19a00, #ffd23f);
+  --move: light-dark(#8b8b86, #8b8b86);
+  --text: light-dark(#f47230, #e76624);
+  --said: light-dark(#257de0, #338ced);
+  --sound: light-dark(#00b894, #00a888);
+  --music: light-dark(#6a4ce2, #9887ef);
+  --saw: var(--ink);
+  --other: var(--soft);
+  --side: clamp(16px, 2.4vw, 32px);
+}
+* { box-sizing: border-box; min-width: 0; }
+[hidden] { display: none !important; }
+body { margin: 0; background: var(--page); color: var(--ink); font: 15px/1.45 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; overflow-wrap: anywhere; }
+h1, h2, p, ul, ol { margin: 0; padding: 0; }
+ul, ol { list-style: none; }
+button, input { font: inherit; color: inherit; }
+button { background: none; border: 0; padding: 0; text-align: start; cursor: pointer; touch-action: manipulation; }
+:focus-visible { outline: 2px solid var(--said); outline-offset: 2px; border-radius: 4px; }
+::highlight(hit) { background: var(--hit); color: var(--ink); }
+.time { font-variant-numeric: tabular-nums; white-space: nowrap; }
+
+header { padding: 14px var(--side) 12px; display: grid; gap: 2px 18px; grid-template-columns: auto 1fr auto; align-items: baseline; }
+h1 { font-size: 22px; line-height: 1.25; font-weight: 620; letter-spacing: -.01em; }
+#about { color: var(--soft); font-size: 14px; }
+#sum { grid-column: 1 / -1; max-width: 110ch; font-size: 16px; margin-top: 6px; }
+#facts { grid-column: 1 / -1; display: flex; flex-wrap: wrap; gap: 2px 26px; align-items: baseline; margin-top: 4px; color: var(--soft); font-size: 14px; }
+#facts b { color: var(--ink); font-size: 19px; font-weight: 600; margin-inline-end: 3px; font-variant-numeric: tabular-nums; }
+.tool { height: 36px; padding: 0 12px; border-radius: 8px; background: var(--raised); font-size: 14px; text-align: center; white-space: nowrap; }
+.tool:hover, .tool[aria-pressed=true] { background: var(--line); }
+.link { text-decoration: underline; text-decoration-color: var(--move); text-underline-offset: 3px; font-variant-numeric: tabular-nums; }
+.link:hover { text-decoration-color: currentColor; }
+
+#stage { container-type: size; display: grid; place-items: start; }
+#view { position: relative; width: min(100cqw, 100cqh * var(--ratio)); aspect-ratio: var(--ratio); background: #000; border-radius: 10px; overflow: hidden; }
+#view video, #view img, #view svg { position: absolute; inset: 0; width: 100%; height: 100%; display: block; object-fit: contain; }
+#view svg { pointer-events: none; }
+#view rect, #view line { fill: none; stroke-width: 2; vector-effect: non-scaling-stroke; }
+#view:fullscreen { width: 100%; border-radius: 0; }
+#over { position: absolute; z-index: 1; inset: auto 8px 8px auto; display: flex; gap: 6px; opacity: 0; transition: opacity .15s; }
+#view:hover #over, #over:focus-within { opacity: 1; }
+#over button { height: 32px; min-width: 40px; padding: 0 10px; border-radius: 8px; background: rgb(0 0 0 / .68); color: #fff; font-size: 13px; text-align: center; }
+#which { position: absolute; inset: auto auto 8px 8px; padding: 5px 10px; border-radius: 8px; background: rgb(0 0 0 / .68); color: #fff; font-size: 13px; }
+#gone { color: var(--soft); font-size: 14px; padding-bottom: 8px; }
+
+#find { display: flex; flex-direction: column; }
+#bar { display: grid; gap: 8px; padding-bottom: 10px; }
+#query { width: 100%; height: 42px; padding: 0 14px; border: 1px solid var(--line); border-radius: 10px; background: var(--page); font-size: 16px; }
+#query::placeholder { color: var(--soft); opacity: 1; }
+#kinds { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+#kinds .tool { height: 32px; }
+#count { color: var(--soft); font-size: 13px; margin-inline-start: auto; }
+#shots { flex: 1; overflow-y: auto; scrollbar-width: thin; }
+.shot { padding: 10px 0 12px; border-top: 1px solid var(--line); }
+.head { display: grid; grid-template-columns: calc(min(1, var(--ratio)) * 88px) 1fr; gap: 0 12px; width: 100%; align-items: center; border-radius: 6px; }
+.head.bare { grid-template-columns: 1fr; }
+.head img { width: 100%; aspect-ratio: var(--ratio); object-fit: cover; border-radius: 5px; display: block; }
+.head b { font-weight: 620; margin-inline-end: 8px; }
+.head .time, .how, .like { color: var(--soft); font-size: 13px; }
+.how { display: block; }
+.saw { margin: 8px 0 2px; }
+.like { margin: 6px 0 2px; }
+.row { display: grid; grid-template-columns: 9px var(--clock) 1fr; gap: 0 10px; width: 100%; padding: 5px 6px 5px 4px; border-radius: 6px; align-items: baseline; }
+.row::before { content: ""; width: 9px; height: 9px; border-radius: 3px; background: var(--hue); }
+.row.unsure::before { background: none; border: 1.5px dashed var(--hue); }
+.row > .time { color: var(--soft); font-size: 13px; }
+.row small { font-size: 13px; color: var(--soft); }
+.row:hover, .head:hover, .shot.on .head { background: var(--raised); }
+.row.on { background: color-mix(in srgb, var(--hue) 15%, var(--page)); }
+.row [data-t]:hover { text-decoration: underline; text-underline-offset: 3px; }
+.row .now { background: color-mix(in srgb, var(--said) 38%, var(--page)); border-radius: 3px; box-shadow: 0 0 0 2px color-mix(in srgb, var(--said) 38%, var(--page)); }
+.row em { font-style: normal; font-weight: 640; }
+.row i { font-style: normal; text-decoration: underline dashed var(--move); text-underline-offset: 3px; }
+.more { margin: 6px 0 0 24px; color: var(--soft); font-size: 13px; }
+#none { padding: 18px 0; color: var(--soft); }
+
+#tools { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; padding-bottom: 8px; }
+#side { display: flex; gap: 8px; margin-inline-start: auto; }
+#play { width: 72px; background: var(--ink); color: var(--page); }
+#now { font-size: 20px; font-weight: 600; margin-inline-start: 4px; }
+#here, #whole { color: var(--soft); font-size: 14px; white-space: nowrap; }
+#lanes { display: grid; grid-template-columns: 78px 1fr; }
+#names { position: relative; font-size: 12.5px; color: var(--soft); }
+#names span { position: absolute; inset-inline: 0 8px; }
+#scroll { overflow-x: auto; overflow-y: hidden; position: relative; border-radius: 6px; cursor: pointer; scrollbar-width: thin; }
+#wide { position: relative; }
+#wide canvas { position: sticky; left: 0; display: block; }
+#head { position: absolute; top: 0; bottom: 0; left: -1px; width: 2px; background: var(--ink); pointer-events: none; will-change: transform; }
+#head::before { content: ""; position: absolute; top: 0; left: -5px; width: 12px; height: 12px; border-radius: 3px 3px 6px 6px; background: var(--ink); }
+#tip { position: fixed; z-index: 9; pointer-events: none; max-width: min(340px, 90vw); padding: 7px 10px; border-radius: 8px; background: var(--ink); color: var(--page); font-size: 13px; line-height: 1.35; }
+#tip p + p { margin-top: 4px; }
+#keys { color: var(--soft); font-size: 12.5px; padding-top: 4px; }
+kbd { font: inherit; padding: 0 5px; border: 1px solid var(--line); border-radius: 4px; background: var(--raised); }
+
+#more { padding: 28px var(--side) 48px; border-top: 1px solid var(--line); margin-top: 22px; columns: 3 340px; column-gap: 44px; font-size: 14px; }
+#more section { padding-bottom: 24px; }
+#more h2 { font-size: 15px; font-weight: 620; padding-bottom: 6px; break-after: avoid; }
+#more li { padding: 3px 0; break-inside: avoid; }
+#more p { color: var(--soft); max-width: 75ch; }
+
+@media (min-width: 1000px) {
+  #screen { display: grid; grid-template-rows: auto minmax(0, 1fr); height: 100dvh; min-height: 820px; }
+  main { display: grid; gap: 16px 24px; padding: 0 var(--side) 12px; grid-template: minmax(0, 1fr) auto / clamp(260px, (max(100dvh, 820px) - var(--rest)) * var(--ratio), 62%) 1fr; }
+  #lines { grid-column: 1 / -1; }
+}
+@media (max-width: 999.9px) {
+  main { display: flex; flex-direction: column; }
+  #find { order: 1; }
+  #stage { container-type: inline-size; justify-items: center; position: sticky; top: 0; z-index: 5; background: var(--page); }
+  #view { width: min(100cqw, 42dvh * var(--ratio)); border-radius: 0; }
+  #lines { padding: 12px var(--side) 18px; }
+  #find { padding: 0 var(--side); }
+  #shots { overflow: visible; }
+  #more { columns: 1; }
+}
+@media (max-width: 999.9px) and (max-height: 500px) { #stage { position: static; } }
+@media (max-width: 600px) {
+  header { grid-template-columns: 1fr auto; }
+  #about { grid-area: 2 / 1 / auto / -1; }
+  h1 { font-size: 19px; }
+  #facts { gap: 0 18px; }
+  #facts b { font-size: 17px; }
+  #lanes { grid-template-columns: 1fr; }
+  #whole, #fit:disabled { display: none; }
+  #tools, #side { gap: 6px; }
+  #play { width: 64px; }
+  #names { z-index: 1; height: 0; pointer-events: none; }
+  #names span { inset-inline: 0 auto; font-size: 11.5px; line-height: 15px; }
+}
+@media (hover: none) { #keys { display: none; } #view:not(.plays) #over { opacity: 1; } }
+@media (prefers-reduced-motion: reduce) { * { transition: none !important; } }
+</style>
+</head>
+<body>
+<div id="screen">
+<header>
+  <h1 id="name" dir="auto"></h1>
+  <p id="about"></p>
+  <button id="theme" class="tool"></button>
+  <div id="sum"></div>
+  <ul id="facts" aria-label="What was counted"></ul>
+</header>
+<main>
+  <section id="stage" aria-label="The video"><div id="view"><video id="video" playsinline preload="metadata"></video><div id="over"><button id="pace" aria-label="Playing speed">1×</button><button id="mute">Mute</button><button id="full">Full screen</button></div></div></section>
+  <section id="find" aria-label="What happens, shot by shot">
+    <div id="bar">
+      <input id="query" type="search" placeholder="Search words, texts and sounds" aria-label="Search words, texts and sounds" autocomplete="off" spellcheck="false">
+      <div id="kinds" role="group" aria-label="Show only"><span id="count" role="status"></span></div>
+    </div>
+    <ol id="shots" tabindex="-1"></ol>
+  </section>
+  <section id="lines" aria-label="Timeline">
+    <div id="tools">
+      <button id="play" class="tool">Play</button>
+      <span id="now" class="time"></span><span id="here"></span><span id="whole"></span>
+      <span id="side">
+      <button id="boxes" class="tool" aria-pressed="false" title="Draw on the picture where texts and moving things were measured">Boxes</button>
+      <button id="out" class="tool" aria-label="Show more of the timeline">−</button>
+      <button id="fit" class="tool">Whole</button>
+      <button id="in" class="tool" aria-label="Show less of the timeline, larger">+</button>
+      </span>
+    </div>
+    <div id="lanes">
+      <div id="names" aria-hidden="true"></div>
+      <div id="scroll" role="slider" tabindex="0" aria-label="Moment" aria-valuemin="0"><div id="wide"><canvas id="canvas" aria-hidden="true"></canvas><div id="head"></div></div></div>
+    </div>
+    <p id="keys"><kbd>Space</kbd> plays and stops. <kbd>←</kbd> <kbd>→</kbd> go a second, with <kbd>Shift</kbd> a frame. <kbd>↑</kbd> <kbd>↓</kbd> go from one thing to the next, in the list and on the timeline. What is unsure is dashed and has a question mark.</p>
+  </section>
+</main>
+</div>
+<section id="more" aria-label="What else was measured"></section>
+<div id="tip" role="tooltip" hidden></div>
+<noscript><p>This page needs JavaScript, which is inside it. Nothing is fetched.</p></noscript>
+<script type="application/json" id="data">{{DATA}}</script>
+<script>
+{
+const $ = id => document.getElementById(id)
+const make = (tag, set = {}, ...inside) => { const e = Object.assign(document.createElement(tag), set); e.append(...inside); return e }
+const D = JSON.parse($('data').textContent)
+const KINDS = { said: 'Said', text: 'On screen', sound: 'Sounds', music: 'Music', move: 'Movement', other: 'Other', saw: 'Seen' }
+const ratio = D.size[0] / D.size[1], length = D.length, origin = D.origin || 0, video = $('video'), scroll = $('scroll')
+document.documentElement.style.setProperty('--ratio', ratio)
+document.documentElement.style.setProperty('--clock', `${length < 60000 ? 5 : length < 600000 ? 7 : 8}ch`)
+
+const clock = ms => {
+  const hundredths = Math.round(ms / 10), minutes = Math.floor(hundredths / 6000), rest = ((hundredths - minutes * 6000) / 100).toFixed(2)
+  return length < 60000 ? (hundredths / 100).toFixed(2) : `${minutes}:${rest.padStart(5, '0')}`
+}
+/* the last item that starts no later than a moment */
+const last = (list, ms, start = x => x) => {
+  let a = 0, b = list.length
+  while (a < b) { const m = (a + b) >> 1; start(list[m]) <= ms ? a = m + 1 : b = m }
+  return a - 1
+}
+const cutAt = ms => D.cuts[Math.max(0, last(D.cuts, ms + 1, c => c[1]))]
+const picture = i => `data:image/webp;base64,${D.frames[i][1]}`
+/* the kept frame that stands for a moment: of the same shot if there is one */
+const frameAt = (ms, [, from, to] = cutAt(ms)) => {
+  const i = last(D.frames, ms + 1, f => f[0])
+  return i >= 0 && D.frames[i][0] >= from - 1 || i + 1 >= D.frames.length || D.frames[i + 1][0] >= to - 1 ? i : i + 1
+}
+const voice = v => D.voices[v] || ''
+const shown = r => (r.k === 'text' ? `“${r.s}”` : r.s) + (r.q ? '?' : '')
+
+/* the clock: the video if it plays here, or a moment that stands still */
+let moment = 0, plays = true
+const now = () => plays ? Math.max(0, Math.min(length, video.currentTime * 1000 - origin)) : moment
+const seek = ms => {
+  moment = Math.max(0, Math.min(length, ms))
+  if (plays) video.currentTime = (moment + origin) / 1000 + 0.001 /* just inside the frame, whatever was rounded */
+  paint(moment)
+}
+
+/* head */
+$('name').textContent = D.name
+$('about').textContent = D.about
+$('whole').textContent = `of ${clock(length)}`
+$('sum').append(...D.saw.map(text => make('p', { dir: 'auto', textContent: text })))
+/* times and shots named in a text lead there */
+const LEADS = /(?<![\w.×~+−-])(\d+\.\d\d)(?:-(\d+\.\d\d))?(?!\.?\d| ?(?:s\b|dB|x\b|%|BPM|to \d))|\bS\d\d+\b/g
+const span = (a, b) => clock(a * 1000) + (b ? `–${clock(b * 1000)}` : '')
+const timed = text => text.replace(LEADS, (all, a, b) => a ? span(a, b) : all)
+const linked = text => {
+  const out = []
+  let from = 0
+  for (const m of text.matchAll(LEADS)) {
+    const ms = m[1] ? m[1] * 1000 : D.cuts.find(c => c[0] === m[0])?.[1]
+    if (ms === undefined || ms > length) continue
+    const name = m[1] ? span(m[1], m[2]) : m[0]
+    out.push(text.slice(from, m.index), make('button', { className: 'link', textContent: name, onclick: () => seek(ms) }))
+    from = m.index + m[0].length
+  }
+  return [...out, text.slice(from)]
+}
+$('facts').append(...D.counted.map(fact => {
+  const [, number, rest] = fact.match(/^(\d[\d,]*)?(.*)$/)
+  return make('li', {}, ...number ? [make('b', { textContent: number })] : [], ...linked(rest))
+}))
+$('more').append(...D.notes.map(([title, lines]) => make('section', {}, make('h2', { textContent: title }),
+  make('ul', {}, ...lines.map(line => make('li', {}, ...linked(line.replace(/^- /, '').replaceAll('`', '').replace(/\bV(\d+)\b/g, (v, n) => voice(v) || `Voice ${n}`))))))))
+
+/* light and dark */
+const night = matchMedia('(prefers-color-scheme: dark)')
+const store = (...pair) => { try { return pair.length > 1 ? localStorage.setItem(...pair) : localStorage.getItem(...pair) } catch { } }
+let dark = { dark: true, light: false }[store('pavfmt')] ?? night.matches
+const light = () => {
+  document.documentElement.style.colorScheme = dark ? 'dark' : 'light'
+  $('theme').textContent = dark ? 'Light' : 'Dark'
+  $('theme').ariaLabel = `Make the page ${dark ? 'light' : 'dark'}`
+}
+$('theme').onclick = () => { dark = !dark; store('pavfmt', dark ? 'dark' : 'light'); light(); inks(); draw() }
+night.onchange = e => { if (!store('pavfmt')) { dark = e.matches; light(); inks(); draw() } }
+
+/* the list */
+const list = $('shots'), at = (ms, set = {}) => { const e = make('button', set); e.dataset.t = ms; return e }
+for (const r of D.rows) if (r.m) r.m = timed(r.m)
+const cards = D.shots.map(s => {
+  const head = at(s.t, { className: 'head' }), i = D.frames.length ? frameAt(s.t, [0, s.t, s.e]) : -1
+  if (i >= 0) head.append(make('img', { src: picture(i), alt: '', loading: 'lazy', decoding: 'async' }))
+  else head.classList.add('bare')
+  head.append(make('span', {}, make('b', { textContent: s.id }), make('span', { className: 'time', textContent: `${clock(s.t)}–${clock(s.e)}` }), make('span', { className: 'how', textContent: timed(s.how) })))
+  const card = make('li', { className: 'shot' }, head)
+  if (s.saw) card.append(make('p', { className: 'saw', dir: 'auto', textContent: s.saw }))
+  if (s.like) card.append(make('p', { className: 'like', textContent: s.like }))
+  list.append(card)
+  return { card, saw: s.saw, text: plain(`${s.id} ${s.how} ${s.saw} ${s.like}`), rows: [] }
+})
+const CJK = /[぀-ヿ㐀-鿿]/
+for (const r of D.rows) {
+  const b = r.button = at(r.t, { className: `row${r.q ? ' unsure' : ''}` }), body = make('span', { dir: 'auto' })
+  b.style.setProperty('--hue', `var(--${r.k})`)
+  if (r.k === 'said' && voice(r.v)) body.append(make('small', { textContent: `${voice(r.v)} ` }))
+  if (r.w?.length) r.w.forEach(([ms, text, stressed, unsure], n) => {
+    const word = make(unsure ? 'i' : stressed ? 'em' : 'span', { textContent: text + (unsure ? '?' : '') })
+    word.dataset.t = ms
+    body.append(n && !(CJK.test(text) && CJK.test(r.w[n - 1][1])) ? ' ' : '', word)
+  })
+  else body.append(shown(r))
+  if (r.m) body.append(make('small', { textContent: ` ${r.m}` }))
+  b.append(make('span', { className: 'time', textContent: clock(r.t) }), body)
+  b.ariaLabel = `${clock(r.t)}, ${KINDS[r.k]}: ${voice(r.v)} ${shown(r)} ${r.m || ''}`
+  r.text = plain(`${voice(r.v)} ${r.s} ${r.m || ''}`)
+  r.card = cards[Math.max(0, last(D.shots, r.t + 1, s => s.t))]
+  r.card.rows.push(r)
+  r.card.card.append(b)
+}
+/* of a page full of print the largest lines are told, the rest on demand */
+for (const c of cards) {
+  const print = c.rows.filter(r => r.k === 'text' && !r.c), rest = print.sort((a, b) => (b.b?.[3] || 0) - (a.b?.[3] || 0)).slice(8)
+  if (rest.length < 3) continue
+  for (const r of rest) r.c = 1
+  c.more = make('button', { className: 'link more', textContent: `${rest.length} more texts on screen`, onclick: () => { for (const r of rest) r.c = 0; c.more.remove(); search() } })
+  c.card.append(c.more)
+}
+list.append(make('li', { id: 'none', hidden: true, textContent: 'Nothing like that was measured. Names are often misheard: try a part of the word.' }))
+document.addEventListener('click', e => { const to = e.target.closest('[data-t]'); if (to) seek(+to.dataset.t) })
+
+/* searching. Letters count without their accents, one for one, so that a place in the plain text is a place in the real one */
+function plain(text) { return text.replace(/[^]/gu, c => c.length > 1 ? c : (c.normalize('NFD').toLowerCase()[0] ?? c)) }
+let only = '', found = []
+const filters = ['', ...Object.keys(KINDS).filter(k => D.rows.some(r => r.k === k) || k === 'saw' && D.shots.some(s => s.saw))].map(k => {
+  const b = make('button', { className: 'tool', textContent: KINDS[k] || 'All', onclick: () => { only = k; search() } })
+  $('count').before(b)
+  return [k, b]
+})
+function search() {
+  const want = plain($('query').value.trim())
+  for (const [k, b] of filters) b.ariaPressed = String(k === only)
+  found = []
+  for (const c of cards) {
+    const head = want && !only && c.text.includes(want)
+    let any = !want && (!only || only === 'saw' && c.saw) || head
+    for (const r of c.rows) {
+      /* a caption that repeats the voice, or a silence, stands in the list only when asked for */
+      const fits = (!only || r.k === only) && (want ? r.text.includes(want) : !r.c || only)
+      r.button.hidden = !fits
+      r.hit = Boolean(want && fits)
+      if (r.hit) found.push(r)
+      any ||= fits
+    }
+    c.card.hidden = !any
+    if (c.more) c.more.hidden = only || want
+  }
+  const some = cards.some(c => !c.card.hidden)
+  $('none').hidden = some
+  $('count').textContent = want ? `${found.length} found` : ''
+  mark(want)
+  draw()
+}
+function mark(want) {
+  if (!window.CSS?.highlights) return
+  const ranges = []
+  for (const part of want ? list.querySelectorAll('.shot:not([hidden]) :is(.head > span, .saw, .like, .row:not([hidden]) > [dir])') : []) {
+    const walk = document.createTreeWalker(part, NodeFilter.SHOW_TEXT), nodes = []
+    let text = ''
+    while (walk.nextNode()) { nodes.push([text.length, walk.currentNode]); text += walk.currentNode.data }
+    const bare = plain(text)
+    for (let i = bare.indexOf(want); i >= 0; i = bare.indexOf(want, i + want.length)) {
+      const range = new Range(), from = nodes[last(nodes, i, n => n[0])], to = nodes[last(nodes, i + want.length - 1, n => n[0])]
+      range.setStart(from[1], i - from[0])
+      range.setEnd(to[1], i + want.length - to[0])
+      ranges.push(range)
+    }
+  }
+  CSS.highlights.set('hit', new Highlight(...ranges))
+}
+$('query').oninput = search
+$('query').onkeydown = e => {
+  if (e.key !== 'Enter' || !found.length) return
+  const next = found.find(r => r.t > now() + 1) || found[0], before = found.findLast(r => r.t < now() - 20) || found.at(-1)
+  reveal(e.shiftKey ? before : next)
+}
+function reveal(r) { seek(r.t); r.button.scrollIntoView({ block: 'nearest' }) }
+
+/* the timeline */
+const canvas = $('canvas'), g = canvas.getContext('2d'), FONT = '12px system-ui, -apple-system, "Segoe UI", Roboto, sans-serif'
+const GAP = 6, BAR = 18, RULER = 18, thumb = ratio < 1 ? 72 : 50, small = matchMedia('(max-width: 600px)')
+const wave = D.wave && Uint8Array.from(atob(D.wave), c => c.charCodeAt())
+/* things at the same time stand below each other. Those for which there is no room, signs in the scene first, are thin lines under the rest */
+const stack = (rows, most) => {
+  const taken = []
+  for (const r of [...rows].sort((a, b) => (a.z || 0) - (b.z || 0))) {
+    let y = taken.findIndex(some => some.every(o => o.e <= r.t + 1 || o.t >= r.e - 1))
+    if (y < 0 && taken.length < most) y = taken.push([]) - 1
+    if (y >= 0) taken[y].push(r)
+    r.y = y
+  }
+  return taken.length
+}
+const lanes = [{ name: 'Shots', k: 'film', h: thumb }]
+for (const [k, most] of [['saw', 2], ['move', 2], ['text', 3], ['said', 2], ['wave'], ['sound', 2], ['music', 2], ['other', 2]]) {
+  const rows = D.rows.filter(r => r.k === k)
+  if (k === 'saw') { /* what was seen in the shots, and below it what was seen at moments */
+    for (const r of rows) r.z = 1
+    rows.push(...D.shots.filter(s => s.saw).map(s => ({ k, t: s.t, e: s.e, s: s.saw })))
+    rows.sort((a, b) => a.t - b.t)
+  }
+  const n = k === 'wave' ? 0 : stack(rows, most)
+  if (k === 'wave' ? wave?.length : n) lanes.push({ name: KINDS[k] || 'Loudness', k, rows, h: k === 'wave' ? 34 : n * (BAR + 2) - 2 + (k === 'music' && D.beats.length ? 12 : 0) + (rows.some(r => r.y < 0) ? 5 : 0) })
+}
+let high, px, whole = true, ink = {}
+function place() {
+  let y = RULER
+  const above = small.matches ? 15 : 0 /* on a phone the names stand over the lanes, not beside them */
+  $('names').replaceChildren(...lanes.map(lane => {
+    lane.y = y + above
+    const name = make('span', { textContent: lane.name })
+    name.style.top = `${y + (above ? 0 : 1)}px`
+    y += above + lane.h + GAP
+    return name
+  }))
+  high = y
+  $('wide').style.height = canvas.style.height = `${high}px`
+}
+function inks() {
+  for (const k of ['page', 'line', 'ink', 'soft', 'hit', 'move', 'text', 'said', 'sound', 'music', 'other', 'saw', 'found']) {
+    $('tip').style.color = `var(--${k})`
+    ink[k] = getComputedStyle($('tip')).color
+  }
+  $('tip').style.color = ''
+}
+const broad = () => scroll.clientWidth - 1 /* which is rounded, and may be more than there is */
+const fitting = () => broad() / length
+function zoom(to, ms = now(), x = (ms * px - scroll.scrollLeft)) {
+  px = Math.min(Math.max(to, fitting()), Math.max(fitting(), 1))
+  document.documentElement.style.setProperty('--rest', `${document.querySelector('header').offsetHeight + $('lines').offsetHeight + 28}px`)
+  $('wide').style.width = `${Math.floor(length * px)}px`
+  scroll.scrollLeft = ms * px - x
+  whole = $('out').disabled = $('fit').disabled = px <= fitting() * 1.001
+  draw()
+  paint()
+}
+const images = new Map()
+function image(i) {
+  if (!images.has(i)) images.set(i, Object.assign(new Image(), { onload: draw, src: picture(i) }))
+  const found = images.get(i)
+  return found.complete && found.naturalWidth ? found : null
+}
+let waiting
+function draw() { waiting ||= requestAnimationFrame(() => { waiting = 0; lay() }) }
+function lay() {
+  if (!px) return
+  const w = broad(), sharp = window.devicePixelRatio || 1, from = scroll.scrollLeft, X = ms => ms * px - from
+  const left = from / px, right = (from + w) / px
+  if (canvas.width !== Math.round(w * sharp) || canvas.height !== Math.round(high * sharp)) {
+    canvas.width = Math.round(w * sharp); canvas.height = Math.round(high * sharp); canvas.style.width = `${w}px`
+  }
+  g.setTransform(sharp, 0, 0, sharp, 0, 0)
+  g.clearRect(0, 0, w, high)
+  g.font = FONT
+  g.textBaseline = 'middle'
+
+  const step = [100, 200, 500, 1000, 2000, 5000, 10000, 15000, 30000, 60000, 120000, 300000, 600000, 1800000, 3600000].find(s => s * px >= 64) || 7200000
+  g.fillStyle = ink.soft
+  for (let ms = Math.floor(left / step) * step; ms <= right; ms += step) {
+    const name = step < 1000 ? clock(ms).slice(0, -1) : clock(ms).slice(0, -3)
+    g.fillRect(X(ms), RULER - 5, 1, 3)
+    if (X(ms) + g.measureText(name).width + 4 < w + 1) g.fillText(name, X(ms) + 4, 8)
+  }
+
+  const cuts = D.cuts.slice(Math.max(0, last(D.cuts, left, c => c[1])), last(D.cuts, right, c => c[1]) + 1), film = lanes[0]
+  let before = -9
+  for (const [id, a, b] of cuts) {
+    const x = Math.max(X(a), -thumb * ratio * 2 + (X(a) % 1)), end = X(b) - (X(b) - X(a) > 8 ? 1.5 : 0), wide = film.h * ratio
+    if (a > 0 && x - before > 5) { g.fillStyle = ink.line; g.fillRect(Math.round(X(a)) - 1, film.y + film.h, 1, high); before = x }
+    g.fillStyle = ink.line
+    g.fillRect(X(a), film.y, end - X(a), film.h)
+    let same = -1
+    for (let at = X(a) + Math.max(0, Math.floor(-X(a) / wide)) * wide; at < Math.min(end, w) && D.frames.length; at += wide) {
+      const take = Math.min(wide, end - at), i = frameAt((at + take / 2 + from) / px, [id, a, b]), one = image(i)
+      g.globalAlpha = i === same ? .4 : 1 /* the same kept frame again is pale: nobody should take it for a still picture */
+      same = i
+      if (one) g.drawImage(one, (1 - take / wide) / 2 * one.naturalWidth, 0, take / wide * one.naturalWidth, one.naturalHeight, at, film.y, take, film.h)
+    }
+    g.globalAlpha = 1
+    g.strokeStyle = ink.line; g.lineWidth = 1 /* a white shot on a white page */
+    if (end - X(a) > 3) g.strokeRect(X(a) + .5, film.y + .5, end - X(a) - 1, film.h - 1)
+    const name = g.measureText(id).width
+    if (end - Math.max(0, X(a)) > name + 14) {
+      const at = Math.max(0, X(a)) + 4
+      g.fillStyle = 'rgb(0 0 0 / .66)'
+      g.beginPath(); g.roundRect(at, film.y + film.h - 20, name + 10, 16, 4); g.fill()
+      g.fillStyle = '#fff'
+      g.fillText(id, at + 5, film.y + film.h - 11.5)
+    }
+  }
+  /* a join that takes time: both shots are in it */
+  for (const [a, b] of D.joins) if (b > left && a < right && (b - a) * px > 3) {
+    g.fillStyle = 'rgb(0 0 0 / .35)'; g.fillRect(X(a), film.y, X(b) - X(a), film.h)
+    g.strokeStyle = '#fff'; g.lineWidth = 1.5
+    g.beginPath(); g.moveTo(X(a), film.y + film.h); g.lineTo(X(b), film.y); g.stroke()
+  }
+
+  for (const r of found) {
+    g.fillStyle = ink.found
+    g.beginPath(); g.roundRect(X(r.t) - 2, RULER - 7, 4, 7, 2); g.fill()
+  }
+  for (const lane of lanes) {
+    if (lane.k === 'wave') {
+      const each = length / wave.length, middle = lane.y + lane.h / 2
+      g.fillStyle = ink.move
+      for (let x = 0; x < w; x++) {
+        let top = 0
+        for (let i = Math.floor((x + from) / px / each); i <= ((x + 1 + from) / px) / each; i++) top = Math.max(top, wave[i] || 0)
+        if (X(length) > x) g.fillRect(x, middle - top / 255 * lane.h / 2, 1, Math.max(1, top / 255 * lane.h))
+      }
+    }
+    if (!lane.rows) continue
+    const after = []
+    for (let n = lane.rows.length - 1; n >= 0; n--) { /* from the end, so that each knows how much room there is until the next */
+      const r = lane.rows[n]
+      if (r.t > right) { after[r.y] = X(r.t); continue }
+      if (r.e < left - 400 / px) continue
+      if (r.y < 0) { g.fillStyle = ink[lane.k]; g.fillRect(X(r.t), lane.y + lane.h - 3, Math.max(2, (r.e - r.t) * px - 1), 3); continue }
+      bar(r, lane, X(r.t), Math.max(3, (r.e - r.t) * px - 1), (after[r.y] ?? w + 999) - X(r.t) - 4, w, X)
+      after[r.y] = X(r.t)
+    }
+    if (lane.k === 'music' && D.beats.length) {
+      const gap = length / D.beats.length * px, floor = lane.y + lane.h
+      for (let i = Math.max(0, last(D.beats, left, b => b[0])); i < D.beats.length && D.beats[i][0] <= right; i++) {
+        const [ms, first] = D.beats[i]
+        if (!first && gap < 4 || gap < 1) continue
+        g.fillStyle = ink.music
+        g.globalAlpha = first ? 1 : .5
+        g.fillRect(X(ms), floor - (first ? 9 : 5), first ? 1.5 : 1, first ? 9 : 5)
+      }
+      g.globalAlpha = 1
+    }
+  }
+}
+function bar(r, lane, x, wide, room, w, X) {
+  const y = lane.y + r.y * (BAR + 2), hue = ink[lane.k]
+  g.beginPath(); g.roundRect(x, y, wide, BAR, Math.min(4, wide / 2))
+  if (r.hit) { g.fillStyle = ink.hit; g.fill() }
+  if (r.q) { g.setLineDash([3, 3]); g.strokeStyle = hue; g.lineWidth = 1.2; g.stroke(); g.setLineDash([]) }
+  else {
+    g.fillStyle = hue
+    if (!r.hit) { g.globalAlpha = .2; g.fill(); g.globalAlpha = 1 }
+    g.fillRect(x, y, Math.min(2.5, wide), BAR)
+  }
+  const start = Math.max(x, 0) + 7, space = Math.min(['sound', 'move', 'other'].includes(lane.k) ? Math.max(wide, room) : wide, room + 4) - (start - x) - 3
+  if (space < 18) return
+  g.save()
+  g.beginPath(); g.rect(start, y, space, BAR); g.clip()
+  g.fillStyle = ink.ink
+  /* words stand where they are said, once there is room for it */
+  const words = r.w, roomy = words?.length && words.every(([ms, text], i) => g.measureText(text).width + 3 < ((words[i + 1]?.[0] ?? r.e + 400) - ms) * px)
+  if (roomy) { g.beginPath(); for (const [ms, text] of words) g.fillText(text, Math.max(X(ms), x + 6), y + BAR / 2 + .5) }
+  else {
+    const name = lane.k === 'said' && voice(r.v) && space > 180 ? `${voice(r.v)}: ` : ''
+    g.fillText(shorten(name + shown(r), space), start, y + BAR / 2 + .5)
+  }
+  g.restore()
+}
+function shorten(text, room) {
+  if (g.measureText(text).width <= room) return text
+  let a = 0, b = Math.min(text.length, Math.ceil(room / 3))
+  while (a < b) { const m = (a + b + 1) >> 1; g.measureText(text.slice(0, m) + '…').width <= room ? a = m : b = m - 1 }
+  return a > 1 ? text.slice(0, a).trimEnd() + '…' : ''
+}
+
+const spot = e => { const at = scroll.getBoundingClientRect(); return [(e.clientX - at.left + scroll.scrollLeft) / px, e.clientY - at.top] }
+const under = e => {
+  const [ms, y] = spot(e), lane = lanes.find(l => y >= l.y - 2 && y < l.y + l.h + 3)
+  return lane?.rows?.filter(r => r.t - 4 / px <= ms && ms <= Math.max(r.e, r.t + 3 / px) + 4 / px && Math.floor((y - lane.y) / (BAR + 2)) === (r.y < 0 ? Math.floor((lane.h - 3) / (BAR + 2)) : r.y)) || []
+}
+/* near the start of something, or of a shot, its start is meant */
+const meant = e => {
+  const [ms] = spot(e), near = [...under(e).map(r => r.t), cutAt(ms)[1], cutAt(ms + 5 / px)[1]].filter(t => Math.abs(t - ms) < 6 / px)
+  return near.length ? near.reduce((a, b) => Math.abs(a - ms) < Math.abs(b - ms) ? a : b) : ms
+}
+let drag = false
+scroll.onpointerdown = e => { if (e.pointerType === 'mouse' && !e.button && e.offsetY < high) { drag = true; scroll.setPointerCapture(e.pointerId); seek(meant(e)) } }
+scroll.onpointerup = scroll.onpointercancel = () => { drag = false }
+scroll.onclick = e => { if (e.pointerType !== 'mouse') seek(meant(e)) }
+scroll.onpointermove = e => {
+  if (drag) seek(spot(e)[0])
+  if (e.pointerType !== 'mouse') return
+  const [ms] = spot(e), tip = $('tip'), cut = cutAt(ms)
+  tip.replaceChildren(make('p', { className: 'time', textContent: `${clock(Math.min(length, ms))} · ${cut[0]}` }), ...under(e).slice(0, 6).map(r =>
+    make('p', { dir: 'auto', textContent: `${clock(r.t)}–${clock(r.e)} ${voice(r.v)} ${shown(r)}${r.m ? `, ${r.m}` : ''}` })))
+  tip.hidden = false
+  tip.style.left = `${Math.min(e.clientX + 14, innerWidth - tip.offsetWidth - 8)}px`
+  tip.style.top = `${Math.max(8, e.clientY - tip.offsetHeight - 14)}px`
+}
+scroll.onpointerleave = () => { $('tip').hidden = true }
+scroll.addEventListener('scroll', draw, { passive: true })
+scroll.addEventListener('wheel', e => { /* as a pinch on a touchpad says it */
+  if (!e.ctrlKey) return
+  e.preventDefault()
+  zoom(px * Math.exp(-e.deltaY / 120), spot(e)[0], e.clientX - scroll.getBoundingClientRect().left)
+}, { passive: false })
+const inView = () => { const x = now() * px - scroll.scrollLeft; return x >= 0 && x <= scroll.clientWidth ? x : scroll.clientWidth / 2 }
+$('in').onclick = () => zoom(px * 2, now(), inView())
+$('out').onclick = () => zoom(px / 2, now(), inView())
+$('fit').onclick = () => zoom(0)
+
+/* what is shown of the moment */
+let lit = new Set(), here, word, touched = 0, drawn
+const rest = e => { if (e.isTrusted) touched = Date.now() }
+list.addEventListener('wheel', rest, { passive: true }); list.addEventListener('touchmove', rest, { passive: true }); list.addEventListener('keydown', rest)
+function paint(ms = now()) {
+  $('now').textContent = clock(ms)
+  const cut = cutAt(ms), fresh = new Set(D.rows.filter(r => r.t <= ms + 1 && ms < Math.max(r.e, r.t + 120)))
+  $('here').textContent = cut[0]
+  $('head').style.transform = `translateX(${ms * px}px)`
+  const said = [...fresh].find(r => r.k === 'said' && r.w?.length)
+  scroll.ariaValueNow = (ms / 1000).toFixed(2)
+  scroll.ariaValueText = `${clock(ms)}, ${cut[0]}${said ? `: ${said.s}` : ''}`
+  const card = cards[Math.max(0, last(D.shots, ms + 1, s => s.t))]
+  if (card !== here || fresh.size !== lit.size || [...fresh].some(r => !lit.has(r))) {
+    for (const r of lit) r.button.classList.remove('on')
+    for (const r of fresh) r.button.classList.add('on')
+    here?.card.classList.remove('on')
+    card.card.classList.add('on')
+    /* the list goes along, to what has just begun in this shot or to the shot itself, unless somebody is reading it */
+    const first = [...fresh].find(r => !lit.has(r) && !r.button.hidden && r.card === card)?.button || card !== here && card.card
+    lit = fresh
+    here = card
+    if (first && Date.now() - touched > 4000 && list.scrollHeight > list.clientHeight + 1) {
+      const a = first.getBoundingClientRect(), b = list.getBoundingClientRect()
+      if (a.top < b.top || a.bottom > b.bottom - 20) list.scrollTop += a.top - b.top - (first === card.card ? 0 : b.height / 4)
+    }
+  }
+  const one = said && last(said.w, ms + 1, w => w[0]), spoken = one >= 0 ? said.button.querySelectorAll('[data-t]')[one] : null
+  if (spoken !== word) { word?.classList.remove('now'); spoken?.classList.add('now'); word = spoken }
+  if (!plays && D.frames.length) {
+    const i = frameAt(ms)
+    if (i !== drawn) { drawn = i; $('still').src = picture(i); $('which').textContent = `Frame at ${clock(D.frames[i][0])}` }
+  }
+  outline(fresh)
+}
+const svg = (tag, set) => { const e = document.createElementNS('http://www.w3.org/2000/svg', tag); for (const k in set) e.setAttribute(k, set[k]); return e }
+const over = svg('svg', { viewBox: `0 0 ${D.size[0]} ${D.size[1]}`, 'aria-hidden': 'true' })
+$('over').before(over)
+function outline(rows) {
+  const on = $('boxes').ariaPressed === 'true', want = on ? [...rows].filter(r => r.b) : []
+  const box = ([x, y, width, height], stroke, dashed) => svg('rect', { x, y, width, height, style: `stroke:${stroke}`, ...dashed && { 'stroke-dasharray': '5 4' } })
+  const middle = ([x, y, width, height]) => [x + width / 2, y + height / 2]
+  over.replaceChildren(...want.flatMap(r => {
+    const hue = r.k === 'text' ? 'var(--text)' : 'var(--said)'
+    if (!r.a) return [box(r.b, hue, r.q)]
+    const [[x1, y1], [x2, y2]] = [middle(r.a), middle(r.b)]
+    return [box(r.a, hue, true), svg('line', { x1, y1, x2, y2, style: `stroke:${hue}` }), box(r.b, hue)]
+  }))
+}
+$('boxes').onclick = () => { $('boxes').ariaPressed = String($('boxes').ariaPressed !== 'true'); paint() }
+$('boxes').hidden = !D.rows.some(r => r.b)
+
+/* playing */
+function run() {
+  paint()
+  const x = now() * px - scroll.scrollLeft
+  if (!drag && (x < 0 || x > scroll.clientWidth)) scroll.scrollLeft = now() * px - 40
+  if (!video.paused && !video.ended) requestAnimationFrame(run)
+}
+const toggle = () => video.paused ? video.play().catch(() => { }) : video.pause()
+$('play').onclick = video.onclick = toggle
+video.ariaLabel = D.name
+video.onplay = () => { $('view').className = 'plays'; $('play').textContent = 'Pause'; run() }
+video.onpause = () => { $('view').className = ''; $('play').textContent = 'Play'; paint() }
+video.onseeked = () => paint()
+$('pace').onclick = () => { video.playbackRate = { 1: .5, .5: .25, .25: 1 }[video.playbackRate]; $('pace').textContent = { 1: '1×', .5: '½×', .25: '¼×' }[video.playbackRate] }
+$('mute').onclick = () => { video.muted = !video.muted; $('mute').textContent = video.muted ? 'Unmute' : 'Mute' }
+$('mute').hidden = D.counted.includes('no sound track')
+$('full').onclick = () => document.fullscreenElement ? document.exitFullscreen() : $('view').requestFullscreen ? $('view').requestFullscreen() : video.webkitEnterFullscreen()
+if (D.frames.length) video.poster = picture(0)
+const sources = D.src.map(src => make('source', { src }))
+sources.at(-1).onerror = video.onerror = () => {
+  if (!plays) return
+  plays = false
+  for (const e of [video, $('over'), $('play')]) e.remove()
+  $('view').prepend(...D.frames.length ? [make('img', { id: 'still', alt: 'The frame closest to this moment' })] : [])
+  if (D.frames.length) $('view').append(make('span', { id: 'which', className: 'time' }))
+  $('tools').before(make('p', { id: 'gone', textContent: `The video is not beside this page, or this browser cannot play it.${D.frames.length ? ' The frames that were kept of it stand in.' : ''}` }))
+  zoom(whole ? 0 : px)
+  seek(moment)
+}
+video.append(...sources)
+
+/* keys */
+const step = (list, by) => { /* to the next or last thing in the list, from the one that has the focus or from now */
+  const some = D.rows.filter(r => !r.button.hidden && !r.card.card.hidden), from = some.findIndex(r => r.button === document.activeElement)
+  const to = from >= 0 ? some[from + by] : by > 0 ? some.find(r => r.t > now() + 2) : some.findLast(r => r.t < now() - 20)
+  if (to) { reveal(to); if (list) to.button.focus({ preventScroll: true }) }
+}
+document.addEventListener('keydown', e => {
+  const on = e.target, writing = on.matches?.('input'), frame = 1000 / (+D.about.match(/([\d.]+) fps/)?.[1] || 25)
+  if (writing || e.ctrlKey || e.metaKey || e.altKey) { if (e.key === 'Escape' && writing) { on.value = ''; search() } return }
+  const inList = list.contains(on), keys = {
+    ArrowLeft: () => seek(now() - (e.shiftKey ? frame : 1000)),
+    ArrowRight: () => seek(now() + (e.shiftKey ? frame : 1000)),
+    ...(inList || on === scroll) && { ArrowUp: () => step(inList, -1), ArrowDown: () => step(inList, 1) },
+    ...on === scroll && { Home: () => seek(0), End: () => seek(length), PageUp: () => seek(now() - 10000), PageDown: () => seek(now() + 10000) },
+    ...plays && (!on.closest?.('button') || on.dataset.t) && { ' ': toggle },
+  }
+  if (keys[e.key]) { e.preventDefault(); e.stopPropagation(); keys[e.key]() }
+}, true)
+
+/* report.html#12.40 and #1:02.5 open at that moment */
+const jump = () => {
+  const time = location.hash.match(/^#(?:(?:(\d+):)?(\d+):)?(\d+(?:\.\d+)?)$/)
+  if (time) seek(1000 * ((+time[1] || 0) * 3600 + (+time[2] || 0) * 60 + +time[3]))
+}
+addEventListener('hashchange', jump)
+
+scroll.ariaValueMax = (length / 1000).toFixed(2)
+light()
+inks()
+place()
+zoom(0, 0, 0)
+search()
+jump()
+small.onchange = () => { place(); draw() }
+new ResizeObserver(() => zoom(whole ? 0 : px)).observe(scroll)
+}
+</script>
+</body>
+</html>

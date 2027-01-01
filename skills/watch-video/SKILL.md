@@ -19,6 +19,7 @@ Run the line as it stands. It first prints how to do that job well.
 | faults, black frames, "can I post it?" | `pavfmt help check; pavfmt check VIDEO` |
 | **Understand**: why it works, a breakdown | `pavfmt breakdown VIDEO` |
 | a shot list, a log, is it fit for children | `pavfmt log VIDEO` |
+| to see or check it with their own eyes, a link to a moment, a page to keep or send | `pavfmt help report; pavfmt report VIDEO` |
 | to ask about it in a chat on the web or a phone | `pavfmt chat VIDEO` |
 | to ask about videos in an app without a shell (Claude Desktop, the ChatGPT app, LM Studio) | `pavfmt help mcp; pavfmt mcp setup` |
 | chapters, questions about a long talk | `pavfmt find VIDEO` |
