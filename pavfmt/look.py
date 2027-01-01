@@ -14,7 +14,7 @@ from PIL import Image, ImageDraw
 from .brief import clock, many, shots_of
 from .notes import at, inside
 from .pack import Pack
-from .sheets import INK, TILE, Cell, Track, capacity, fits, frame_at, full, grid, save, shape_for, sheet, shrink, slot, sound_picture, strip_times, tokens, write
+from .sheets import INK, ROW, STRIP, TILE, WIDE, Cell, Track, capacity, fits, frame_at, full, grid, heat, save, shape_for, sheet, shrink, slot, sound_picture, strip_times, tokens, write
 from .times import on_clock, when
 
 if TYPE_CHECKING:
@@ -231,24 +231,30 @@ def rises(sound: np.ndarray, known: list[tuple[float, float]], most: int = 12) -
     return sorted(found)
 
 
-def listen(pack: Pack, given: str) -> str:
-    start, end = inside(pack, *when(given))
+def sound_of(pack: Pack, start: float, end: float) -> tuple[np.ndarray, Track, dict[float, np.ndarray]]:
+    """The sound of a stretch with a little before and after it, and the small frames drawn above it."""
     media = pack.media
-    if not media.has_audio:
-        raise SystemExit("The video has no sound track.")
-    if end - start < 200:
-        raise SystemExit("Give a range of at least 0.2 s, such as 6-9.")
-    if end - start > 60_000:
-        raise SystemExit("At most 60 s at a time.")
-    before = min(start, 200)  # the spectrogram's first window reaches back
-    stereo = media.audio(48000, 2, start - before, end + 200)
+    begin = max(0, start - 200)  # the spectrogram's first window reaches back
+    stereo = media.audio(48000, 2, begin, end + 200)
     frames = {}
     if media.has_picture:
         ratio = media.width / media.height
         wanted = {frame_at(media, ms): ms for ms in strip_times(ratio, start, end)}
         small = max(64, round(3 * TILE * ratio))
         frames = {wanted[f.index]: f.image for f in media.frames(width=small, pick=set(wanted))}
-    track = Track(pack.timeline, stereo.mean(1), 48000, start - before)
+    return stereo, Track(pack.timeline, stereo.mean(1), 48000, begin), frames
+
+
+def listen(pack: Pack, given: str) -> str:
+    start, end = inside(pack, *when(given))
+    if not pack.media.has_audio:
+        raise SystemExit("The video has no sound track.")
+    if end - start < 200:
+        raise SystemExit("Give a range of at least 0.2 s, such as 6-9.")
+    if end - start > 60_000:
+        raise SystemExit("At most 60 s at a time.")
+    stereo, track, frames = sound_of(pack, start, end)
+    before = start - track.begin
     name = f"look/sound_{clock(start)}-{clock(end)}"
     cost = save(sound_picture(track, start, end, frames), pack.folder / f"{name}.webp")
     clip = np.clip(stereo[round(before * 48) : round((before + end - start) * 48)] * 32767, -32768, 32767).astype("<i2")
@@ -265,3 +271,36 @@ def listen(pack: Pack, given: str) -> str:
     if told := [f"{clock(ms)} +{by:.0f} dB {band}" for ms, by, band in jumps if start <= ms < end]:
         heard.append(f"  sudden rises, but for words and beats, to 0.01 s: {', '.join(told)}")
     return f"{pack.folder / name}.webp · {cost:,} tokens\n{pack.folder / name}.wav · for a reader that can hear\n" + "\n".join(heard)
+
+
+def against(sides: tuple[Pack, Pack], pairs: list[tuple[float | None, float | None]], boxes: tuple, name: str) -> str:
+    """Moments of two videos, the first above the second. Where one of them has nothing to show its place stays dark."""
+    source = sides[0].timeline["source"]
+    shape = boxes[0][2:] if boxes[0] else (source["width"], source["height"])
+    grown = growth(*shape) if boxes[0] else 1
+    sizes = [slot(shape[0] / shape[1], area) for area in (1024, 676, 484, 324, 256, 196, 144, 112, 84, 64, 46, 28) if area <= max(28, tokens(shape[0] * grown, shape[1] * grown))]
+    w, h = next((size for size in sizes if fits(len(pairs) * size[0], 2 * (size[1] + TILE))), sizes[-1])
+    cells = []
+    for pack, moments, box, whose in zip(sides, zip(*pairs), boxes, ("original", "copy")):
+        picks = [None if ms is None else frame_at(pack.media, ms) for ms in moments]
+        seen = {}
+        for f in pack.media.frames(pick={i for i in picks if i is not None}):
+            seen[f.index] = Cell(f.ms, shrink(enlarge(crop(f.image, box)) if box else f.image, w - 2, h).copy(), *shot_of(pack, f.ms), whose)
+        cells += [seen.get(i) for i in picks]
+    return written(sheet(cells, w, h, len(pairs)), sides[1], name)
+
+
+def sound_against(sides: tuple[Pack, Pack], spans: tuple[tuple[float, float], tuple[float, float]], name: str) -> str:
+    """Up to ten seconds of sound of two videos, on one scale of loudness."""
+    page = Image.new("RGB", (WIDE, 2 * ROW))
+    parts = [sound_of(pack, *span)[1:] for pack, span in zip(sides, spans)]
+    peak = max(-60, *(heat(track, *span).max() for (track, _), span in zip(parts, spans)))
+    for n, ((track, frames), span, whose) in enumerate(zip(parts, spans, ("original", "copy"))):
+        page.paste(sound_picture(track, *span, frames, peak), (0, n * ROW))
+        write(ImageDraw.Draw(page), (8, n * ROW + TILE + STRIP + 6), whose, 20)
+    return written(page, sides[1], name)
+
+
+def written(page: Image.Image, pack: Pack, name: str) -> str:
+    file = pack.folder / f"look/{name}.webp"
+    return f"{file} · {save(page, file):,} tokens · the original above, the copy below, each with its own times"

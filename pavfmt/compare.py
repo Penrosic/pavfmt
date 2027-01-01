@@ -12,7 +12,7 @@ from collections import defaultdict
 from dataclasses import dataclass, replace
 from difflib import SequenceMatcher
 from functools import cached_property, lru_cache
-from itertools import pairwise
+from itertools import pairwise, product
 from math import erfc
 from statistics import median, median_low
 
@@ -20,8 +20,9 @@ import cv2
 import numpy as np
 
 from .brief import CLEAR, STAGES, UNSURE, Brief, _covers, box, clock, colour, ease, many, shots_of, span, tell
-from .hearing import db, mean_near, mel
+from .hearing import RATE, bridged, db, levels, mean_near, mel, rank_near, runs
 from .links import POINT
+from .look import against, sound_against
 from .pack import Pack
 from .scan import BLOCK, block_likeness, likeness, tiles
 from .words import tokens
@@ -29,6 +30,8 @@ from .words import tokens
 MOST = 12  # faults told in full. More are only counted: fixing the first ones changes the rest
 STILL = 400  # pixels, the long side of the stills that are compared
 ALIKE = 0.5  # likeness from which two stills show the same picture
+STEP = 50  # ms, for which the sound has one level
+QUIET = -70  # dBFS. Below it nothing is heard
 
 
 class Side:
@@ -235,6 +238,11 @@ def align(cost: np.ndarray, alone: float = 0.5) -> list[tuple[int | None, int | 
     return row[::-1]
 
 
+def usual(gap: np.ndarray) -> np.ndarray:
+    """Differences of level, each as most of the second around it have it: a sound that is a little late or missing does not count."""
+    return rank_near(gap, 9, 19)
+
+
 def slope(x: np.ndarray, y: np.ndarray, apart: float) -> float | None:
     """How steeply y climbs over x: the median of all pairs of points at least `apart`. 400 of the points are enough, and all pairs of a long talk fill the memory."""
     x, y = x[:: len(x) // 400 + 1], y[:: len(x) // 400 + 1]
@@ -267,6 +275,7 @@ class Check:
         self.shift: dict[int, float] = {}  # by shot of the original: how much later its partner starts
         self.partner: dict[str, dict] = {}  # by event of the original
         self.told: list[tuple[float, float, list[float], Fault]] = []  # when and where something is wrong already
+        self.louder = np.zeros((2, 0))  # moments of the original, and how many dB louder the copy is there
         self.same_rate = abs(a.tick - b.tick) < 0.01
         self.frame = max(a.tick, b.tick)
         self.near = self.frame * (0.6 if self.same_rate else 1.05)  # cuts are exact to the frame
@@ -757,6 +766,7 @@ class Check:
             self.judge(("words", x["id"]), late, x["err"] + y["err"] + 40, 5, "word", y["start"], text, heard=self.hear(x))
         self.effects(effects, gone, added, off.get("effects", 0))
         self.music()
+        self.levels({0.0, *off.values()})
 
     def drift(self) -> None:
         """Sound that runs a little faster or slower than the picture. It takes minutes to be noticed, and is one fault, not one for each word."""
@@ -878,6 +888,67 @@ class Check:
             self.judge(("basics", "loudness"), two - one, 1.5, 8, "loudness", 0, text)
 
     @cached_property
+    def loud(self) -> list[np.ndarray]:
+        """How loud each of the two is in every step of its own time, or nothing when a video is gone."""
+        try:
+            return [np.maximum(levels(side.pack.media.audio(RATE, 1), STEP), QUIET) for side in (self.a, self.b)]
+        except SystemExit:
+            return []
+
+    def levels(self, off: set[float]) -> None:
+        """Where the copy is louder or quieter for a while. `off` is how late its groups of sounds are."""
+        if not self.loud or abs(self.b.time - 1) > 0.01:
+            return
+        self.things["basics"].add("level")
+        if (rows := self.steps(off)) is None:
+            return
+        ms, one, two, by = rows
+        gap = usual(two - one)
+        whole = 0.0 if np.mean(np.abs(gap) < 1.5) > 0.25 else float(np.median(gap))  # a quarter at the right level is no accident
+        self.louder = ms, gap
+        others, found = [f for f in self.faults if f.heard and f.kind != "duck"], []
+        for way in (1, -1):
+            for i, k in runs(bridged(way * (gap - whole) > 3, 8)):
+                if (k - i) * STEP < 700:
+                    continue
+                start, end = ms[i] - STEP / 2, ms[k - 1] + STEP / 2
+                now, last = start + by[i], end + by[k - 1]
+                ends = last > self.b.length - 150 or k == len(ms) and len(self.b.shots) - 1 in self.origin  # after it nothing can be heard
+                place = f"from {clock(now)} to {'the end' if ends else clock(last)}"
+                place += f" ({clock(start)}-{clock(end)} in the original)" if abs(by[i]) > self.near else ""
+                much, was, has = two[i:k] - one[i:k] - whole, np.median(one[i:k]), np.median(two[i:k])
+                if min(was, has) < QUIET + 5 and max(was, has) > QUIET + 10:
+                    text = f"There is {'' if way > 0 else 'no '}sound {place}: the original has {'none' if way > 0 else 'some'} there."
+                elif np.ptp(np.percentile(much, [20, 80])) < 4:
+                    text = f"The sound is {abs(np.median(much)):.0f} dB too {'loud' if way > 0 else 'quiet'} {place}{', on top of the whole' if whole else ''}: {'lower' if way > 0 else 'raise'} it there."
+                else:
+                    text = f"The sound is about {abs(np.median(much)):.0f} dB too {'loud' if way > 0 else 'quiet'} {place}, but not evenly: something in it is {'too much' if way > 0 else 'missing'} or has another level."
+                because = tuple(f for f in others if min(end, max(v for _, v in f.heard)) - max(start, min(u for u, _ in f.heard)) > (end - start) / 2)
+                found.append(self.judge(("basics", "level"), float(np.median(much)), 2, 4, "level", float(now), text, because=because))
+        for f in self.faults:
+            if f.kind == "loudness" and not whole:
+                f.because += tuple(filter(None, found))
+
+    def steps(self, off: set[float]) -> np.ndarray | None:
+        """Every step in which one of the two can be heard: its time, the level of both, and how much later the copy has it."""
+        one, two = self.loud
+        ms, pace = (np.arange(len(one)) + 0.5) * STEP, self.b.time * self.b.sound
+        rides = np.array([self.shift.get(self.a.shot_at(t), np.nan) for t in ms])
+        heard, rows = [np.percentile(side, 95) - 35 for side in (one, two)], []
+        for ride in np.unique(np.round(rides[~np.isnan(rides)], -1)):  # shots that moved by the same time
+            k, tries = np.flatnonzero(np.round(rides, -1) == ride), []
+            for stays, late in product((0, 1), off):  # the sound has moved with them, or clearly fits better where it was
+                by = late + (0 if stays else float(np.median(rides[k])))
+                there = np.interp((ms[k] + by) / pace, (np.arange(len(two)) + 0.5) * STEP, two, np.nan, np.nan)
+                kept = (one[k] > heard[0]) & ~np.isnan(there) | (there > heard[1])
+                if kept.any():
+                    gap = (there - one[k])[kept]
+                    tries.append((float(np.abs(gap - usual(gap)).mean()) + 0.3 * stays, abs(by), np.stack([ms[k][kept], one[k][kept], there[kept], np.full(len(gap), by)])))
+            rows += [min(tries, key=lambda t: t[:2])[2]] if tries else []
+        rows = np.concatenate(rows, 1) if rows else np.zeros((4, 0))
+        return rows[:, np.argsort(rows[0])] if rows.shape[1] >= 20 else None
+
+    @cached_property
     def lufs(self) -> list[float | None]:
         return [next((e["data"]["lufs"] for e in side.of("loudness") if "lufs" in e["data"]), None) for side in (self.a, self.b)]
 
@@ -902,10 +973,13 @@ class Check:
 
     def heard_same(self, asked: list[Fault], one, two) -> set[int]:
         pace = self.b.time * self.b.sound
-        louder = self.lufs[1] - self.lufs[0] if None not in self.lufs else 0
+        whole = self.lufs[1] - self.lufs[0] if None not in self.lufs else 0
+        ms, gap = self.louder
 
         def same(start: float, end: float) -> bool:
             start, end, k = max(0, start), min(end, self.a.length), self.a.shot_at((start + end) / 2)
+            near = gap[(ms > start - 300) & (ms < end + 300)]
+            louder = float(np.median(near)) if len(near) else whole
             tries = [(0.0, start, end)]
             if k in self.shift:  # with its shot, as far as the shots around it moved by the same time: beyond that something was cut out or put in
                 by, first, last = self.shift[k], k, k
@@ -1013,9 +1087,11 @@ class Check:
         a, b = self.a, self.b
         for i in () if self.replaced else self.other:
             one, two = a.shots[i], b.shots[self.pairs[i]]
-            text = f"{two['id']} ({span(two)}) shows another picture than {one['id']} of the original. Look at stills/{two['id']}.webp and the original's stills/{one['id']}.webp."
+            text = f"{two['id']} ({span(two)}) shows another picture than {one['id']} of the original."
             self.judge(("shots", two["id"]), 3, 1, 1, "picture", two["start"], text)
         rows = self.grouped()
+        unsure = [f for f in self.faults if not f.sure]
+        self.numbered = rows[:MOST] + unsure[:4]
         wrong = {f.thing for f in self.faults}
         fit = {kind: (sum((kind, n) not in wrong for n in names), len(names)) for kind, names in self.things.items()}
         good, all_ = map(sum, zip(*fit.values()))
@@ -1030,17 +1106,86 @@ class Check:
             lines = [f"{name}: {'the same as far as it was measured' if self.blind else 'same'}. All {good} things fit within the measuring error."]
         if self.replaced:
             lines.append(f"{len(self.other)} of {len(self.pairs)} shots show other pictures. Right if you replaced the footage.")
-        if unsure := [f.text for f in self.faults if not f.sure]:
-            lines.append(f"Too poorly measured to be sure, look yourself: {' '.join(unsure[:4])}" + (f" And {len(unsure) - 4} more." if len(unsure) > 4 else ""))
-        lines.append(f"Fit: {', '.join(f'{n} of {of} {kind}' for kind, (n, of) in fit.items())}. Not compared: {', '.join([*self.blind, 'fonts', 'fine detail', 'how loud each effect is and what it is like'])}.")
+        if unsure:
+            doubts = [f"{n}. {f.text}" for n, f in enumerate(self.numbered, 1) if not f.sure]
+            lines.append(f"Too poorly measured to be sure, look yourself: {' '.join(doubts)}" + (f" And {len(unsure) - 4} more." if len(unsure) > 4 else ""))
+        lines.append(f"Fit: {', '.join(f'{n} of {of} {kind}' for kind, (n, of) in fit.items())}. Not compared: {', '.join([*self.blind, *(['how loud it is from moment to moment'] if self.a.source['sound'] and self.b.source['sound'] and not self.loud else []), 'fonts', 'fine detail', 'how loud each effect is and what it is like'])}.")
+        if self.numbered:
+            more = "" if len(rows) > MOST or len(unsure) > 4 else "Nothing else differs in what was compared, so the two briefs add nothing. "
+            lines.append(f"{more}To see a fault, the original above the copy: this command with --show {' or '.join(str(n) for n in range(1, len(self.numbered) + 1)[:2])}.")
+        else:
+            lines.append("There is nothing to fix in what was compared, and the two briefs add nothing.")
         return "\n".join(lines)
 
+    # Showing it
 
-def compare(one: Pack, two: Pack) -> str:
+    def show(self, n: int) -> str:
+        """Fault n as a picture: the moments that show it in both videos, or the sound of both."""
+        if not 0 < n <= len(self.numbered):
+            raise SystemExit(f"There is no fault {n}: {f'the numbers go to {len(self.numbered)}' if self.numbered else 'nothing is wrong'}.")
+        f, sides, name = self.numbered[n - 1], (self.a.pack, self.b.pack), f"against_{self.a.pack.folder.stem.replace('.', '_')}_{n}"
+        if f.heard or f.kind in ("level", "loudness", "sound", "sound time", "sound speed"):
+            return f"{n}. {f.text}\n{sound_against(sides, self.stretches(f), name)}"
+        place, whole = f.where[1] if f.where else None, (self.a.source["width"], self.a.source["height"])
+        if place and place[2] * place[3] < 0.2 * whole[0] * whole[1]:  # close up, with as much around it
+            edge = 0.5 * max(place[2:])
+            left, top = (max(0, place[k] - edge) for k in (0, 1))
+            right, low = (min(whole[k], place[k] + place[k + 2] + edge) for k in (0, 1))
+            boxes = [[round(v / s) for v, s in zip((left, top, right - left, low - top), (x, y, x, y))] for x, y in ((1, 1), self.b.scale)]
+        else:
+            boxes = [None, None]
+        pairs = [(x, None if y is None else y / self.b.time) for x, y in self.moments(f)]
+        return f"{n}. {f.text}\n{against(sides, pairs, boxes, name)}"
+
+    def stretches(self, f: Fault) -> tuple[tuple[float, float], tuple[float, float]]:
+        """Up to ten seconds of sound in which a fault is heard, in the original and, beside the same pictures, in the copy."""
+        first = next((e["start"] for kind in ("effect", "word", "beat") for e in self.a.of(kind)[:: -1 if f.kind == "sound speed" else 1]), 0)
+        if f.kind == "level":
+            first = self.back({"start": f.at, "end": f.at})["start"]
+        start, end = (min(u for u, _ in f.heard), max(v for _, v in f.heard)) if f.heard else (first, first + 6000)
+        by = self.shift.get(self.a.shot_at(start), 0)
+        start = max(0, -by, start - 2000)
+        end = max(start + 1000, min(start + 10_000, end + 2000, max(self.a.length, self.b.length - by)))
+        return (start, end), (max(0, start + by) / self.b.time, (end + by) / self.b.time)
+
+    def moments(self, f: Fault) -> list[tuple[float | None, float | None]]:
+        """Times of the original and of the copy that belong together and show a fault of the picture. None: there is no such moment."""
+        a, b, two = self.a, self.b, 2 * self.frame
+        along = lambda ms: (ms, ms + self.shift[a.shot_at(ms)] if a.shot_at(ms) in self.shift else None)
+        inside = lambda s: [s["start"] + share * (s["end"] - s["start"]) for share in (0.15, 0.5, 0.85)]
+        if f.where:
+            times = f.where[0]
+            return [along(ms) for ms in (np.linspace(min(times), max(times), 5) if f.thing[0] == "movements" else times)]
+        if f.kind == "gone":
+            s = a.shots[a.shot_at(f.at)]
+            return [along(ms) for ms in (s["start"] - two, *inside(s), s["end"] + two) if 0 <= ms < a.length]
+        if f.thing[0] in ("shots", "joins"):
+            j = next(j for j, s in enumerate(b.shots) if s["id"] == f.thing[1])
+            s, i = b.shots[j], self.origin.get(j)
+            if i is None:  # added
+                back = lambda ms: (ms - self.shift[k] if (k := self.origin.get(b.shot_at(ms))) is not None else None, ms)
+                return [back(ms) for ms in (s["start"] - two, *inside(s), s["end"] + two) if 0 <= ms < b.length]
+            if f.kind in ("length", "cut"):  # the end of this shot in the one and in the other, both on its own clock
+                by = self.shift[i]
+                ends = a.shots[i]["end"], s["end"] - by
+                return [(ms, ms + by) for ms in np.linspace(min(ends) - two, max(ends) + two, 5) if ms < a.length and ms + by < b.length]
+            if f.thing[0] == "joins":
+                x, y = a.join(i), b.join(j)
+                return [(x["start"] + ms, y["start"] + ms) for ms in np.linspace(-two, max(x["end"] - x["start"], y["end"] - y["start"]) + two, 5)]
+            return [along(ms) for ms in inside(a.shots[i])]
+        return [(share * a.length, share * b.length) for share in (0.1, 0.5, 0.9)]
+
+
+def compare(one: Pack, two: Pack, show: int | None = None) -> str:
     if one.timeline["source"].get("tool") != two.timeline["source"].get("tool"):
         raise SystemExit("The two packs were made by different versions of pavfmt. Make both again with --again.")
     check = Check(Side(one), Side(two))
-    return check.run() if check.is_copy else beside(check)
+    if show is None:
+        return check.run() if check.is_copy else beside(check)
+    if not check.is_copy:
+        raise SystemExit("These are two different edits, so there is no fault to show. Without --show they are set side by side in a table.")
+    check.run()
+    return check.show(show)
 
 
 def beside(check: Check) -> str:

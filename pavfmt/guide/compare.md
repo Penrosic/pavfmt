@@ -1,11 +1,20 @@
-# Comparing two videos
+# compare: what differs between two videos
 
-`pavfmt compare FIRST SECOND` is all you need for most questions. Do not read two briefs and compare them yourself: what is the same costs the most and small shifts get lost.
+"What changed in v2?" "My copy should be the same as the original: what do I have to fix?" "How do these two edits differ?"
 
-- FIRST is the original or the older one. Times in the list are the original's.
-- Each line is one change at its cause. A shot that is gone moves all that follows: that is one line, not ten.
-- "To fix" is meant for a copy. For two versions say it as a change: "the second leaves out the blue shot at 0:20".
-- "Fit: 14 of 15 shots" says what was compared and is the same.
-- It does not compare fonts, fine detail or how loud single sounds are. If that matters, look at the same moment in both: `pavfmt look FIRST 20.4`, `pavfmt look SECOND 20.4`.
+    pavfmt compare ORIGINAL COPY              the older or right one first
+    pavfmt compare ORIGINAL COPY --show 1     fault 1 as one picture: the original above, the copy below
 
-What the changed part shows, the list does not know. Open that one frame, so that you can say "the shot with the mountain" and not "S08".
+**One command is enough.** It compares shots, cuts, moves, texts, words, sounds, music, loudness, size and speed, and looks at the frames and the sound of both where the numbers disagree. Read no brief afterwards: it adds nothing. The list does not know what a shot or place looks like. If the user should hear that, open `--show`.
+
+**The list.** Each line is one fault at its cause, the worst first, with what to change. A shot that is gone moves everything after it: that is one line. Times of what is wrong are those of the copy. Times of where it belongs are those of the original.
+
+- `same`: nothing differs by more than the measuring error. Say so and stop.
+- `3 to fix, 64 of 67 things fit`: repair from the top, render, compare again, until it says `same`.
+- `10 dB too quiet from 26.13 to the end`: about half as loud to the ear. 3 dB is just heard, 6 dB clearly.
+- `but not evenly`: turning it up or down does not repair it. Something in the sound is missing there, or too much. Look with `--show`.
+- `Too poorly measured to be sure`: look with `--show` before you tell it.
+- `Not compared`: fonts, fine detail, how loud each single effect is. Say it if the user cares for it.
+- `Not a copy`: two different edits. Then a table sets them side by side.
+
+**Telling the user.** Two versions of one video have no faults: say what the second one changed: "It leaves out the mountain shot at 0:20, and the last three seconds are 10 dB quieter." Times and things, no shot numbers, no count of what fits.

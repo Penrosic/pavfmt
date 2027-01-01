@@ -49,6 +49,7 @@ pavfmt note PACK "what the video is" "S01 what is seen" "S02-S04 ..." "6.1-7.4 .
             FOLDER "a.mp4 S01 ..." ...    several videos at once
             nothing instead               what is still to be looked at; P3 for part 3 of a long video
 pavfmt compare ORIGINAL COPY              what to change in a copy, causes first, or how two edits differ
+            [--show N]                    fault N as a picture: the original above, the copy below
 pavfmt check VIDEO                        faults of a finished video: hangs, stray frames, holes in the sound
 pavfmt export PACK                        subtitles, and the cuts as files for Premiere Pro, DaVinci Resolve and Final Cut Pro
 pavfmt report PACK                        one page for a person: the video with all that was measured, in one file
@@ -398,13 +399,18 @@ def ready(given: str) -> Pack:
 def finished(args: list[str]) -> str:
     """The commands that judge or show finished videos."""
     command, *given = args
-    if len(given) != (2 if command == "compare" else 1):
+    p = argparse.ArgumentParser(prog="pavfmt", usage=HELP, add_help=False)
+    p.add_argument("videos", nargs="*")
+    if command == "compare":
+        p.add_argument("--show", type=int, metavar="N")
+    a = p.parse_args(given)
+    if len(a.videos) != (2 if command == "compare" else 1):
         raise SystemExit("Give two videos or packs: pavfmt compare ORIGINAL COPY" if command == "compare" else f"Give one video or pack: pavfmt {command} VIDEO")
-    packs = [ready(video) for video in given]
+    packs = [ready(video) for video in a.videos]
     if command == "compare":
         from .compare import compare
 
-        return compare(*packs)
+        return compare(*packs, a.show)
     if command == "report":
         from .report import report
 

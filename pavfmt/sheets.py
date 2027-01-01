@@ -226,14 +226,14 @@ def heat(track: Track, start: float, end: float) -> np.ndarray:
 STOPS = np.array([(2, 2, 14), (58, 12, 104), (168, 40, 98), (240, 110, 40), (253, 214, 90), (255, 255, 235)], np.float32)
 
 
-def sound_picture(track: Track, start: float, end: float, frames: dict[float, np.ndarray]) -> Image.Image:
-    """Up to three rows of sound. Each has a ruler, the frames, the spectrogram, the words and the effects."""
+def sound_picture(track: Track, start: float, end: float, frames: dict[float, np.ndarray], peak: float | None = None) -> Image.Image:
+    """Up to three rows of sound. Each has a ruler, the frames, the spectrogram, the words and the effects. `peak`: the dB drawn brightest."""
     seconds = row_length(start, end)
     rows = ceil((end - start) / seconds - 1e-6)
     page = Image.new("RGB", (WIDE, rows * ROW), DARK)
     draw = ImageDraw.Draw(page)
     decibels = [heat(track, start + r * seconds, start + (r + 1) * seconds) for r in range(rows)]
-    peak = max(max(d.max() for d in decibels), -60)
+    peak = max(max(d.max() for d in decibels), -60) if peak is None else peak
     scale = WIDE / seconds
     for r in range(rows):
         y, a = r * ROW, start + r * seconds

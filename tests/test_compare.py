@@ -239,6 +239,8 @@ def test_texts(pack):
 class Film:
     """Frames that hold one still picture, with something else in a box when asked, and a hum with a knock at `knock` ms."""
 
+    width, height, frame_ms, has_picture = 180, 320, 40, True
+
     def __init__(self, *box, knock=None, without=(0, 0)):
         self.sound = np.random.default_rng(3).normal(0, 0.02, 12 * 48000).astype(np.float32)
         self.sound = np.delete(self.sound, slice(*(ms * 48 for ms in without)))
@@ -256,10 +258,10 @@ class Film:
         self.image[y : y + 20, 20:120] = np.random.default_rng(1).integers(0, 2, (4, 20)).repeat(5, 0).repeat(5, 1)[..., None] * 230
         return self
 
-    def audio(self, rate, channels, start, end):
+    def audio(self, rate, channels, start=0, end=12000):
         return self.sound[round(start * 48) : round(end * 48), None]
 
-    def frames(self, start, end, pick):
+    def frames(self, start=0, end=12000, pick=(), width=None):
         yield from (SimpleNamespace(index=i, ms=self.times[i], image=self.image) for i in sorted(pick) if start <= self.times[i] < end)
 
 
@@ -270,7 +272,7 @@ class Plates(Film):
         super().__init__()
         self.slides, self.ground = slides, np.clip(120 + np.random.default_rng(seed).normal(0, 14, (320, 180, 3)), 0, 255).astype(np.uint8)
 
-    def frames(self, start, end, pick):
+    def frames(self, start=0, end=12000, pick=(), width=None):
         for i in sorted(pick):
             image = self.ground.copy()
             x = 20 + round(90 * np.clip((self.times[i] - 2500) / 1000, 0, 1)) * self.slides
@@ -352,6 +354,47 @@ def test_the_sound_overrules_an_effect_that_was_heard_in_only_one(pack):
     assert len(faults(compare(a, b))) == 1
 
 
+def test_a_stretch_that_is_quieter_is_told_from_when_to_when_and_by_how_much(pack):
+    a, b = pack("a"), pack("b")
+    a.media, b.media = Film(), Film()
+    b.media.sound[9 * 48000 :] *= 10**-0.5
+    told = compare(a, b)
+    assert len(faults(told)) == 1 and "The sound is 10 dB too quiet from 9.00 to the end: raise it there." in told, told
+    a.media.sound[11 * 48000 :] *= 0.001
+    b.media.sound[11 * 48000 :] *= 0.001
+    assert "10 dB too quiet from 9.00 to the end" in compare(a, b)  # what follows cannot be heard
+    a.media = Film()
+    b.media.sound = a.media.sound / 2
+    assert "same. All" in compare(a, b)  # all of it: that is the loudness of the whole, which the packs say
+    b.media.sound[3 * 48000 : 5 * 48000] *= 2
+    assert "The sound is 6 dB too loud from 3.00 to 5.00, on top of the whole: lower it there." in compare(a, b)
+
+
+def test_a_quieter_end_after_a_missing_shot_is_told_on_both_clocks(pack):
+    a, b = pack("a", things=[]), pack("b", SHOTS[:2] + SHOTS[3:], [])
+    a.media, b.media = Film(), Film(without=(5000, 6500))
+    b.media.sound[round(7.5 * 48000) :] *= 10**-0.5
+    told = compare(a, b)
+    assert len(faults(told)) == 2 and "10 dB too quiet from 7.50 to the end (9.00-12.00 in the original)" in told, told
+
+
+def test_what_a_quieter_stretch_hides_is_not_missing_and_a_missing_sound_is_no_quieter_stretch(pack):
+    loud = lambda lufs: event("sound", "loudness", 0, 12000, lufs=lufs)
+    a, b = pack("a", things=[*THINGS, loud(-20.0)]), pack("b", things=[*THINGS[:4], *THINGS[5:], loud(-22.0)])
+    a.media, b.media = Film(knock=11000), Film(knock=11000)
+    b.media.sound[9 * 48000 :] *= 10**-0.5
+    told = compare(a, b)
+    assert len(faults(told)) == 1 and "10 dB too quiet from 9.00" in told, told  # neither the sound at 11.00 nor the whole is a fault of its own
+    word = event("voice", "word", 3000, 3900, 20, text="hello")
+    a, b = pack("c", things=[*THINGS, word]), pack("d")
+    a.media, b.media = Film(), Film()
+    b.media.sound[3000 * 48 : 3900 * 48] = 0
+    told = compare(a, b)
+    assert len(faults(told)) == 1 and "“hello” is not said" in told, told
+    b.media.sound[5000 * 48 : 8000 * 48] = 0
+    assert "There is no sound from 5.00 to 8.00" in compare(a, b)
+
+
 def test_sound_right_after_a_missing_shot_is_compared_on_its_own_side_of_the_edit(pack):
     a, b = pack("a", things=[]), pack("b", SHOTS[:2] + SHOTS[3:], [effect(5030)])
     a.media, b.media = Film(), Film(without=(5000, 6500))
@@ -426,6 +469,29 @@ def test_two_different_edits_are_set_side_by_side(pack):
     assert told.startswith("Not a copy: 0 of 30 shots of b.mp4 are in a.mp4") and not faults(told)
     assert "| median shot | 2.00 s | 0.42 s |" in told and "| first cut | 2.00 | 0.40 |" in told
     assert "| first text | 2.50 | 0.00 |" in told and "voices" not in told
+
+
+def test_a_fault_is_shown_side_by_side(pack):
+    a, b = pack("a"), pack("b", SHOTS[:2] + SHOTS[3:], moved(THINGS, -1500, 6500))
+    a.media, b.media = Film(), Film(without=(5000, 6500))
+    b.media.sound[round(7.5 * 48000) :] *= 10**-0.5
+    told = compare(a, b)
+    assert "1. S03 of the original is missing" in told and "2. The sound is 10 dB too quiet" in told, told
+    assert "Nothing else differs" in told and "--show 1" in told
+    first, file = compare(a, b, 1).splitlines()
+    assert first.startswith("1. S03 of the original is missing") and "the original above, the copy below" in file
+    above, below = np.split(np.asarray(Image.open(file.split(" · ")[0]).convert("L")), 2)
+    assert above.mean() > 2 * below.mean()  # the copy has no picture to set against the missing shot, only what stands beside it
+    sound = np.asarray(Image.open(compare(a, b, 2).splitlines()[1].split(" · ")[0]).convert("L"), float)
+    above, below = np.split(sound[:, -400:], 2)  # the quiet end: on one scale the copy is darker
+    assert above[200:400].mean() > 1.1 * below[200:400].mean()
+    with pytest.raises(SystemExit, match="no fault 9"):
+        compare(a, b, 9)
+
+
+def test_when_nothing_is_wrong_no_picture_is_offered(pack):
+    told = compare(pack("a"), pack("b"))
+    assert "--show" not in told and "Nothing else differs" not in told and "the two briefs add nothing" in told
 
 
 def test_command(pack, capsys):

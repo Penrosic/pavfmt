@@ -204,8 +204,8 @@ TOOLS = {
     ),
     "compare": Tool(
         "Compare two videos",
-        "What to change in a copy so that it matches the original, causes first, or how two versions of an edit differ.",
-        {"original": VIDEO, "copy": VIDEO},
+        "What to change in a copy so that it matches the original, causes first, or how two versions of an edit differ. One call is enough: it needs no watch before or after.",
+        {"original": VIDEO, "copy": VIDEO, "--show": number("The number of a fault in the list: it comes as one picture, the original above, the copy below.")},
     ),
     "check": Tool(
         "Find faults",

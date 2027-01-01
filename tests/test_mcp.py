@@ -283,6 +283,7 @@ def test_arguments_become_a_command(tmp_path):
         ("at", {"video": a, "what": ["--every"]}, [], [a, " --every"]),
         ("look", {"video": a, "what": '["6.4-7.1", "two words"]', "every": "true", "diff": False, "box": [1, 2, 3, 4]}, ["--every", "--box=1,2,3,4"], [a, "6.4-7.1", "two words"]),
         ("compare", {"copy": a, "original": a}, [], [a, a]),
+        ("compare", {"copy": a, "original": a, "show": 1}, ["--show=1"], [a, a]),
         ("style", {"videos": [a, a], "check": a}, [f"--check={a}"], [a, a]),
         ("note", {"video": a, "lines": ["P3"]}, [], [a, "P3"]),
         ("look", {"video": a, "what": "1", "save": "Desktop/guide"}, [f"--save={Path.home() / 'Desktop/guide'}"], [a, "1"]),
