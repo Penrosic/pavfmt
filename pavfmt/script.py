@@ -413,7 +413,8 @@ def by_terms(heard: list[Unit], terms: list[str]) -> Found:
                 alike.set_seq1(two)
                 if like.real_quick_ratio() >= ALIKE and like.quick_ratio() >= ALIKE and (near := like.ratio()) >= ALIKE and alike.ratio() >= 0.5:
                     plain_ones = len(part) > 1 and any(tiny([u]) and u.of.conf >= 0.9 for u in part)  # "and", "on a": surely words of their own
-                    if near >= 0.9 or not plain_ones:
+                    beside = plain_ones and any(tiny([u]) and u.of.conf >= 0.9 and explained(rest, want) + len(sound(u.key)) > explained(part, want) for u, rest in ((part[0], part[1:]), (part[-1], part[:-1])))
+                    if not beside and (near >= 0.9 or not plain_ones):
                         (offers if min(u.of.conf for u in part) < 0.9 or is_name(heard, k, l) else left).append((near, k, l, now + own, False))
     found, taken = Found({}, [], [], []), set()
     offers.sort(key=lambda o: (-o[0], o[2] - o[1]))
@@ -436,6 +437,11 @@ def by_terms(heard: list[Unit], terms: list[str]) -> Found:
     if lost := [n for n in names if n not in done | {OWNS.sub("", o[3]) for o in left} and not already[n]]:
         found.told.append(f"Not heard, nor anything like it: {listed([f'“{n}”' for n in lost])}. If the brief has it misheard, say how: pavfmt words PACK \"as it was heard -> {lost[0]}\"")
     return found
+
+
+def explained(part: list[Unit], want: str) -> int:
+    """How many letters of the sound of a term these words account for."""
+    return sum(m.size for m in SequenceMatcher(None, sound(joined(part)), sound(want), autojunk=False).get_matching_blocks())
 
 
 # ---- who speaks

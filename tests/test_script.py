@@ -117,6 +117,12 @@ def test_terms_are_found_by_their_sound_where_the_recogniser_was_unsure():
     assert "Not heard, nor anything like it: “IT” and “Zanzibar”" in lines[-1]
 
 
+@pytest.mark.parametrize("small", ["in", "and", "is", "at", "to"])
+def test_a_name_does_not_take_the_small_word_beside_it(small):
+    events, _ = script.put_right(spoken(("V1", f"We saw Marindol {small} the morning."), ("V1", f"They go {small} Marindol today."), conf={"Marindol": 0.5}), "Marindola", "typed.txt")
+    assert told(events)[0] == [f"We saw Marindola {small} the morning.", f"They go {small} Marindola today."]
+
+
 def test_an_arrow_puts_right_what_no_ear_would_guess():
     events, lines = script.put_right(spoken(("V1", "We run on quill on dish today.")), "quill on dish -> Quillandash", "typed.txt")
     assert told(events) == (["We run on Quillandash today."], {"quill on dish": "Quillandash"}) and "2" not in lines[0]
