@@ -1,6 +1,8 @@
 # pavfmt
 
-pavfmt turns a video and its sound into a pack that an AI can read and look at: a short timed brief, sheets of frames, and pictures of the sound. The AI then knows every shot, move, word, beat, effect and silence, and how they line up, also when it cannot take in video or hear.
+pavfmt turns a video and its sound into a pack that an AI can read and look at: a short timed brief, sheets of frames, and pictures of the sound.
+
+Some AIs take a video themselves by now, but they usually see about one frame a second of it, or only parts. pavfmt goes through every frame and all of the sound, on your own computer, and gives your AI numbers: cuts to the frame, words to about 0.05 s, and how picture and sound line up. Measure the video again and the numbers are the same. They serve just as well an AI that cannot take in video or hear.
 
 ## Install
 
@@ -25,6 +27,8 @@ An app without a shell, such as Claude Desktop, the ChatGPT app or LM Studio, ta
 pavfmt mcp setup
 ```
 
+A chat in the browser or on a phone cannot start programs. Make the pack yourself, drag its `brief.md` and the files of its `sheets/` into the chat, and ask. They hold words and frames of your video, which then go to the company behind that chat.
+
 Now talk to it as you would to an editor who has seen the video:
 
 - "What happens in party.mp4?", "What is said at 0:12?", "Translate what they say."
@@ -43,6 +47,7 @@ pavfmt reel.mp4                      make the pack and print the brief. Sound al
 pavfmt at reel.mp4 6.75              everything measured at that moment
 pavfmt at reel.mp4 "some words"      when they are said or shown
 pavfmt look reel.mp4 6.4-7.1 --every every frame of a stretch
+pavfmt look reel.mp4 1:15 --save out that frame as a PNG in full size, for a guide or slides
 pavfmt listen reel.mp4 6-9           the sound as a picture and a .wav
 pavfmt note reel.mp4 "A barista sets a grinder" "S01 woman in a green apron"   write down what was seen, for every later reader
 pavfmt find reel.mp4 "blue kettles"  the same words, sounds, people and notes, also misheard or misspelt

@@ -7,6 +7,6 @@ An AI in the browser or on a phone cannot start pavfmt, but it can read what pav
 3. A long video: its brief is an overview. For a question about one stretch, also `PACK/parts/03.md` and the pictures it names.
 4. The chat wants to see something closer: `pavfmt look VIDEO 0:12 --save FOLDER`, and the user drags that picture in.
 
-The chat refuses `.md`: paste the text. Too many files at once: the brief first, then the sheets in order.
+If the chat does not take `brief.md`, the user pastes its text. Too many files at once: the brief first, then the sheets in order.
 
 Say this to the user: the video itself stays here, but the words and frames in these files go to the company behind that chat.
