@@ -23,6 +23,12 @@ def changing(frames: int, where: dict[int, int]) -> np.ndarray:
     return places
 
 
+def test_labels_that_show_while_the_view_moves_for_a_second_are_read():
+    places = changing(300, {i: 2 for i in range(100, 170)})  # one move in a recording that mostly stands still
+    reads = text.reading_frames(places, 1000 / 60)
+    assert max(b - a for a, b in zip(reads, reads[1:]) if a >= 100 and b <= 170) <= 31
+
+
 def test_reads_once_per_still_stretch_and_catches_short_ones():
     reads = reading_frames(changing(200, {50: 0, 53: 4, 120: 0}), 1000 / 30)
     assert any(50 <= r < 53 for r in reads)
@@ -130,6 +136,11 @@ def test_a_number_in_a_moving_hand_is_followed_from_the_one_time_it_was_read():
     (one,) = text.count(screen, Eyes(), [Track([once], before=55, after=68)])
     assert (one.counts["from"], one.counts["to"]) == ("47", "39") and one.counts["per_second"] == pytest.approx(-3, rel=0.1)
     assert one.lines[0].frame <= 14 and one.lines[-1].frame >= 96 and abs(one.lines[-1].box[0] - place[one.lines[-1].frame][0]) < 3
+    before = [Track([line(str(48 - k // 10), place[35], k)], before=k - 5, after=k + 5) for k in (25, 35, 45)]  # part of its way, read by itself
+    for k, track in enumerate(before):
+        track.lines[0].found, track.lines[0].ink = track.lines[0].box, np.random.default_rng(k).integers(0, 255, (32, 64), np.uint8)
+    (one,) = text.count(screen, Eyes(), [*before, Track([once], before=55, after=68)])
+    assert (one.counts["from"], one.counts["to"]) == ("47", "39")
 
 
 def test_a_sure_line_is_not_read_twice_for_want_of_a_space():
@@ -190,6 +201,144 @@ def test_a_line_lost_for_two_quick_readings_goes_on():
     assert only.after == 60
 
 
+def window(whole: str, left: float, frame: int, wide=480, letter=12.0) -> Track:
+    """What is read of a long line whose first letter stands at `left`: the letters inside the picture, those at its edges cut and misread."""
+    at = left + letter * (np.arange(len(whole)) + 0.5)
+    shown = np.flatnonzero((at > 2) & (at < wide - 2))
+    said = [whole[k] for k in shown]
+    for k in (0, -1):
+        if whole[shown[k]].isalpha() and (shown[k] != 0 or left < 0):
+            said[k] = "I"
+    one = line("".join(said), (max(0, at[shown[0]] - 6), 240, min(wide, at[shown[-1]] + 6), 262), frame, height=16)
+    one.at, one.found = list(at[shown]), one.box
+    return Track([one], before=frame - 20, after=frame + 20)
+
+
+@pytest.mark.parametrize("again", [False, True])
+def test_a_line_that_runs_through_the_picture_is_one_text(again):
+    news = "Ferry strike enters day 12 +++ Council sells the old velodrome +++ Snow above 900 metres +++ "
+    screen = Screen("", lambda ink, i: ink)
+    screen.times = np.arange(1200) * screen.frame_ms
+    said = news * 2 if again else news
+    parts = [window(said, 480 - 4 * i, i) for i in range(30, 670 if again else 390, 30)]
+    beside = Track([line("18:42", (400, 20, 460, 40), 0)], before=0, after=1200)
+    rows = text.roll(screen, [*parts, beside])
+    assert beside in rows and len(rows) == 2
+    (one,) = [t for t in rows if t.rolls]
+    assert one.full.text == news.strip() and one.rolls == {"to": "left", "per_second": pytest.approx(120, rel=0.03), "repeats": again}
+    assert one.first <= 2 and one.last == pytest.approx((480 + 12 * len(said)) / 4, abs=12)
+
+
+def test_a_running_line_that_is_still_coming_in_when_the_video_ends():
+    screen = Screen("", lambda ink, i: ink)
+    screen.times = np.arange(110) * screen.frame_ms
+    (one,) = text.roll(screen, [window("Ferry strike enters day 12 +++ Council sells", 480 - 4 * i, i) for i in range(20, 101, 20)])
+    assert one.full.text[:20] == "Ferry strike enters " and one.first <= 2 and one.last == 110 and one.exit == "cut"
+
+
+def test_a_line_that_slides_in_whole_does_not_roll():
+    screen = Screen("", lambda ink, i: ink)
+    parts = [window("Follow for more", x, k) for k, x in ((0, 40), (10, 80), (20, 120), (30, 160))]
+    assert text.roll(screen, parts) == parts
+
+
+def test_a_part_of_a_line_is_not_a_second_line():
+    def corners(x0, y0, x1, y1):
+        return np.float32([[x0, y0], [x1, y0], [x1, y1], [x0, y1]])
+
+    whole, part, other, tilted = corners(62, 649, 179, 672), corners(62, 648, 99, 672), corners(200, 649, 260, 672), corners(0, 500, 400, 700)
+    assert len(text._once([part, whole, other])) == 2 and len(text._once([whole, tilted])) == 2
+
+
+def test_cells_of_one_row_are_one_text_and_columns_far_apart_are_not():
+    row = [Track([line(w, (x0, 239, x1, 258), height=19, colour=c)], first=138, last=360) for w, x0, x1, c in (("88-1407", 185, 280, (20, 20, 20)), ("Reykjavik", 325, 448, (20, 20, 20)), ("in customs", 493, 620, (200, 90, 0)))]
+    assert text._in_row(row[0], row[1], 32) and text._in_row(row[1], row[2], 32) and not text._in_row(row[0], row[2], 32)
+    later = Track([line("sent", (640, 239, 680, 258), height=19)], first=200, last=360)
+    assert not text._in_row(row[2], later, 32)
+
+
+def test_a_pointer_that_passes_over_a_line_with_a_number_does_not_split_it():
+    plain, covered = line("Export quality: 82%", (440, 318, 640, 342), height=19), line("Expot qu Nit:82%", (440, 310, 642, 366), height=45)
+    plain.ink, covered.ink = (np.random.default_rng(k).integers(0, 255, (32, 120), np.uint8) for k in (1, 2))
+    assert text._same(plain, covered) == text._same(covered, plain) == "same"
+    covered.text = "Expot qu Nit:63%"
+    assert text._same(plain, covered) == ""
+
+
+def test_a_text_is_not_pushed_back_by_a_reading_of_itself():
+    early = Track([line("Follow for more", (0, 704, 1000, 994), 839)], first=823, last=831, before=806)
+    late = Track([line("Follow for more", (134, 809, 946, 893), 845)], first=823, last=900, before=806)
+    text.settle(None, [early, late])
+    assert late.first == 823
+
+
+def test_two_tight_lines_in_one_box_are_told_apart():
+    def box_of(*lines, rule=False):
+        crop = np.full((16 * len(lines) + 8, 150, 3), 235, np.uint8)
+        for k, words in enumerate(lines):
+            cv2.putText(crop, words, (4, 17 + 16 * k), cv2.FONT_HERSHEY_DUPLEX, 0.45, (90, 90, 90), 1, cv2.LINE_AA)
+        if rule:
+            crop[-4:-2, 4:120] = 90
+        return crop, np.array([40.0, 60.0, 190.0, 60.0 + len(crop)])
+
+    (_, upper), (_, lower) = text._rows(*box_of("FREEDOM", "CAKES"))
+    assert upper[1] == 60 and lower[3] == 100 and 74 <= upper[3] <= lower[1] + 1 <= 86
+    for one in (box_of("gypsy: ij"), box_of("FREEDOM", rule=True), box_of("E = F")):
+        assert len(text._rows(*one)) == 1
+
+
+def test_a_short_word_read_alike_twice_is_kept():
+    class Eyes(text.Reader):
+        def read(self, crops, model):
+            return [("Steps", 0.93, np.linspace(0.1, 0.9, 5))] * len(crops)
+
+    def kept(*confs):
+        lines = [line("Steps", (40, 40, 110, 56), 30 * k, conf, height=15) for k, conf in enumerate(confs)]
+        return bool(text.fair_copy(Eyes(), [Track(lines)], 1080))
+
+    assert kept(0.93, 0.88) and not kept(0.93) and not kept(0.93, 0.93)  # the same twice was only carried on
+
+
+def test_the_better_reader_is_asked_once_for_a_place():
+    asked = []
+
+    class Eyes(text.Reader):
+        def read(self, crops, model):
+            asked.extend([model] * len(crops))
+            return [("EX1T", 0.4, np.zeros(4)) if model == text.DRAFT else ("EXIT", 0.9, np.zeros(4))] * len(crops)
+
+    eyes, sign = Eyes(), np.zeros((40, 160, 3), np.uint8)
+    for k in range(6):  # half a second apart, moving with the picture
+        assert text._draft(eyes, [sign], [np.array([100 + 8 * k, 100, 260 + 8 * k, 140])], 500.0 * k)[0][0] == "EXIT"
+    text._draft(eyes, [sign], [np.array([900, 100, 1060, 140])], 2600.0)
+    assert asked.count(text.READ) == 3
+    other = np.random.default_rng(2).integers(0, 255, (40, 160, 3), np.uint8)
+    text._draft(eyes, [other], [np.array([900, 100, 1060, 140])], 2700.0)  # the next caption in the same place
+    assert asked.count(text.READ) == 4
+
+
+def test_what_looks_like_a_letter_or_two_in_the_scene_for_a_moment_is_not_told():
+    def told(words, role, conf=0.98, ms=300):
+        data = {"text": words, "role": role, "height": 200, "box": [100, 100, 300, 200]}
+        return bool(text.tidy([Event("text", "text", 1000, 1000 + ms, conf, 8, "text", data)], 1080))
+
+    assert not told("N", "scene") and not told("JAV", "scene", 0.6)
+    assert told("UP", "title") and told("M", "title") and told("IS", "scene") and told("N", "scene", ms=700) and told("STOP", "scene", 0.8)
+
+
+def test_the_middle_of_a_line_read_before_the_rest_belongs_to_it():
+    def said(words, x0, x1, start=0):
+        one = line(words, (x0, 1090, x1, 1150), height=57)
+        one.at = [x0 + (k + 0.5) * (x1 - x0) / len(words) for k in range(len(words))]
+        one.ink = np.random.default_rng(len(words)).integers(0, 255, (32, 120), np.uint8)
+        return one
+
+    part, whole = said("MING SOOI", 397, 797 - 0), said("COMING SOON", 309, 797)
+    assert text._same(part, whole) == text._same(whole, part) == "same"
+    assert text._same(said("MING SOOI", 200, 600), whole) == ""  # other letters stand there
+    assert text._same(said("Made for cats", 100, 490), said("Made for dolphins", 100, 610)) == ""
+
+
 def test_dropped_space_is_put_back():
     one = line("ABCD", (0, 0, 200, 60))
     one.mask = np.ones((60, 200), np.uint8)
@@ -197,6 +346,16 @@ def test_dropped_space_is_put_back():
         one.mask[:, a:b] = 0
     one.at = [24, 75, 141, 177]
     assert _spaced(one).text == "AB CD"
+
+
+@pytest.mark.parametrize("wide", [900, 901, 902, 903])
+def test_large_letters_are_boxed_tightly_whatever_their_width(wide):
+    crop = np.full((230, wide, 3), 40, np.uint8)
+    cv2.putText(crop, "EXIT", (90, 180), cv2.FONT_HERSHEY_DUPLEX, 6, (250, 250, 250), 18, cv2.LINE_AA)
+    rows, cols = np.nonzero(crop[..., 0] > 150)
+    seen = text._measured(line("EXIT", (500, 300, 500 + wide, 530)), crop)
+    true = (500 + cols.min(), 300 + rows.min(), 501 + cols.max(), 301 + rows.max())
+    assert seen.mask is not None and np.abs(seen.box - true).max() <= 6
 
 
 def test_large_turned_letters_are_measured_on_a_small_copy(monkeypatch):
@@ -280,6 +439,32 @@ def test_captions_are_exact_to_the_frame(captions):
     assert first.data["colour"] == "white" and first.data["enter"] == "cut"
 
 
+def test_a_4k_video_is_read_in_a_copy_and_told_in_its_own_pixels(captions, tmp_path):
+    class Large:  # the same frames, four times as wide
+        def __init__(self, media):
+            self.media, self.width, self.height, self.asked = media, media.width * 4, media.height * 4, []
+
+        def __getattr__(self, name):
+            return getattr(self.media, name)
+
+        def frames(self, start=0, end=float("inf"), width=None, fmt="rgb24", pick=None):
+            self.asked.append(width)
+            for f in self.media.frames(start, end, None, fmt, pick):
+                yield Frame(f.index, f.ms, cv2.resize(f.image, (width or self.width, round((width or self.width) * self.height / self.width))))
+
+    text.run(captions)
+    small = [(e.data["text"], e.start, e.end, e.data["box"], e.data["height"]) for e in captions.events]
+    large = Job(captions.media.path, tmp_path)
+    large.scan.step[:, :2] *= 4
+    large.media = large.scan.media = Large(large.media)
+    text.run(large)
+    assert max(w or 0 for w in large.media.asked) == text.LINES and None not in large.media.asked
+    assert text.smaller(large, 2).scan.step == pytest.approx(large.scan.step / (2, 2, 1, 1)) and text.smaller(large, 2).scan.media.width == large.media.width / 2
+    for (words, start, end, box, height), e in zip(small, large.events, strict=True):
+        assert (e.data["text"], e.start, e.end) == (words, start, end)
+        assert np.abs(np.multiply(box, 4) - e.data["box"]).max() < 14 and e.data["height"] == pytest.approx(4 * height, abs=6)
+
+
 def test_a_word_placed_past_the_ink_does_not_break_the_glow():
     one = line("one two", (100, 100, 200, 140))
     one.mask = np.ones((40, 100), np.uint8)
@@ -320,12 +505,18 @@ class Screen:
         self.change = np.append(0, [cv2.resize(g, (32, 18), interpolation=cv2.INTER_AREA).max() for g in gaps])
         x, y, w, h = cv2.boundingRect(ink)
         self.media = self.scan = self
+        self.step = np.zeros((60, 4))
         one = line(words, (x, y, x + w, y + h), 20, height=h)
+        one.found = one.box
         one.mask = (ink[y : y + h, x : x + w] > 100).astype(np.uint8)
         self.track = Track([one], before=0, after=59)
 
     def of(self, *kinds):
         return []
+
+    def window(self, start, end):
+        within = np.flatnonzero((self.times > start - 1) & (self.times < end))
+        return within, None, self.small[within] if self.small.ndim == 3 else self.small[within, ..., 0], 1
 
     def frames(self, width=None, fmt="rgb24", pick=()):
         yield from (Frame(i, self.times[i], self.small[i]) for i in sorted(pick))
@@ -389,6 +580,132 @@ def test_a_line_first_read_while_it_overshoots_is_followed_from_its_start():
     assert screen.track.enter == "slide" and 10 <= screen.track.first <= 12
 
 
+def test_a_line_that_turns_round_on_its_way_is_followed_past_the_turn():
+    def place(i):  # it shoots past its place, stands there for a moment and comes back
+        return 100 * (1 - (i - 8) / 5) - 30 if i < 13 else -30 if i < 17 else -30 + 7.5 * (i - 17) if i < 21 else 0
+
+    screen = Screen("FOLLOW", lambda ink, i: cv2.warpAffine(ink, np.float32([[1, 0, 0], [0, 1, place(i)]]), (480, 270)) if i >= 8 else 0 * ink, light=(118, 122))
+    screen.track.lines = [text.replace(screen.track.lines[0], frame=30)]
+    text.follow(screen, [screen.track])
+    assert screen.track.enter == "slide" and 8 <= screen.track.first <= 9
+
+
+def test_an_arrival_is_compared_with_the_frame_in_which_the_line_came_to_rest():
+    def slam(ink, i):
+        k = 1 + 1.4 * max(0, (17 - i) / 7)
+        return cv2.warpAffine(ink, np.float32([[k, 0, 192 * (1 - k)], [0, k, 137 * (1 - k)]]), (480, 270)) if i >= 10 else 0 * ink
+
+    screen = Screen("NO LIMITS", slam)
+    letters, stripes = screen.small[59] > 200, np.indices((270, 480)).sum(0) // 6 % 2 * 215
+    screen.small[24:] = np.where(letters, 250, stripes)  # the scene behind it changes
+    screen.track.lines = [text.replace(screen.track.lines[0], frame=k) for k in (20, 40)]
+    text.follow(screen, [screen.track])
+    assert screen.track.enter == "pop" and 10 <= screen.track.first <= 12
+
+
+def test_a_slow_fade_out_is_followed_past_the_look_that_no_longer_reads_it():
+    screen = Screen("YOUR WEEK", lambda ink, i: ink * float(np.clip((46 - i) / 24, 0, 1)))
+    (home,) = screen.track.lines
+    screen.track.lines, screen.track.after = [home, text.replace(home, frame=34)], 36  # taken for unchanged half way down
+    text.follow(screen, [screen.track])
+    text.settle(screen, [screen.track])
+    assert screen.track.exit == "fade" and 44 <= screen.track.last <= 46
+
+
+def test_a_fade_is_measured_from_full_strength_and_ends_where_the_picture_is_bare():
+    screen = Screen("YOUR WEEK", lambda ink, i: ink * float(np.clip((44 - i) / 16, 0, 1)), light=(0, 250))  # the scene is as strong as the letters
+    (home,) = screen.track.lines
+    screen.track.lines, screen.track.after = [text.replace(home, frame=k) for k in (20, 40, 47)], 50  # carried on past its end
+    text.follow(screen, [screen.track])
+    text.settle(screen, [screen.track])
+    assert screen.track.exit == "fade" and 43 <= screen.track.last <= 44
+    scrap = Track([text.replace(home, text="YOUR WEEK.", conf=0.6, frame=40)], first=38, last=59)
+    assert text._whole([screen.track, scrap], 30, 0)[0].last <= 44
+
+
+@pytest.mark.parametrize(("way", "draw"), [("fade", lambda ink, p: ink * p), ("slide", lambda ink, p: slid(ink, 1 - p)), ("wipe", lambda ink, p: ink * (np.arange(480) < 100 + 190 * p))])
+def test_how_long_a_text_takes_to_come_and_to_go(way, draw):
+    screen = Screen("GOODBYE", lambda ink, i: draw(ink, float(np.clip(min((i - 4) / 10, (52 - i) / 16), 0, 1))))
+    screen.times, screen.duration_ms = screen.times, 2000
+    text.follow(screen, [screen.track])
+    text.settle(screen, [screen.track])
+    (told,) = text.group(screen, [screen.track])
+    assert (told.data["enter"], told.data["exit"]) == (way, way)
+    assert told.data["enter_ms"] == pytest.approx(333, abs=70) and told.data["exit_ms"] == pytest.approx(533, abs=100)
+
+
+def test_how_a_text_came_is_not_judged_from_a_frame_in_which_it_fades_already():
+    screen = Screen("YOUR WEEK", lambda ink, i: ink * (np.arange(480) < 100 + 22 * np.clip(i - 4, 0, 11)) * float(np.clip((50 - i) / 20, 0, 1)))
+    (home,) = screen.track.lines
+    screen.track.lines, screen.track.after = [text.replace(home, frame=k) for k in (20, 43)], 48
+    text.follow(screen, [screen.track])
+    text.settle(screen, [screen.track])
+    assert (screen.track.enter, screen.track.exit) == ("wipe", "fade") and screen.track.first <= 6
+
+
+def test_a_line_of_even_letters_that_is_typed_does_not_slide():
+    def typed(ink, i):  # a letter every other frame, all of them alike and 20 px apart
+        return np.where(np.arange(480) < 100 + 20 * max(0, (i - 2) // 2), ink, 0)
+
+    screen = Screen("NNNNNNNN", lambda ink, i: typed(np.roll(sum(np.roll(ink * (np.arange(480) < 120), 20 * k, 1).astype(int) for k in range(8)).clip(0, 255).astype(np.uint8), 0), i))
+    screen.track.lines = [text.replace(screen.track.lines[0], box=np.array([100.0, 123.0, 262.0, 151.0]), found=np.array([100.0, 123.0, 262.0, 151.0]), mask=None, frame=40)]
+    text.follow(screen, [screen.track])
+    assert screen.track.enter == "type"
+
+
+def test_a_line_that_is_no_longer_read_but_stays_is_followed_to_its_end():
+    screen = Screen("CLIENT", lambda ink, i: ink * (i < 130))
+    screen.small = np.concatenate([screen.small[:20], np.repeat(screen.small[20:21], 110, 0), np.repeat(screen.small[59:] * 0 + 90, 20, 0)])
+    screen.times, screen.change, screen.step = np.arange(150) * screen.frame_ms, np.append(0, np.abs(np.diff(screen.small.astype(float), axis=0)).max((1, 2))), np.zeros((150, 4))
+    screen.track.after = 30
+    text.follow(screen, [screen.track])
+    assert screen.track.last == 130
+
+
+def test_one_jump_is_no_fade():
+    power = dict(zip(range(10, 18), (0.0, 0.05, 0.12, 0.28, 0.3, 0.4, 0.53, 1.0)))
+    assert text._faded(Track([], first=11, power=power)) is None
+    assert text._faded(Track([], first=11, power={10 + k: k / 7 for k in range(8)})) == 11
+
+
+def test_a_letter_cut_off_in_most_readings_is_not_lost():
+    readings = [line(words, (100, 100, 400, 150), k, 0.999) for k, words in enumerate(("unny day", "sunny day", "sunny day", "unny day", "unny day"))]
+    assert Track(readings).full.text == "sunny day"
+    readings = [line(words, (100, 100, 400, 150), k, conf) for k, (words, conf) in enumerate((("o stem lab", 0.9), ("stem lab", 0.97), ("stem lab", 0.97)))]
+    assert Track(readings).full.text == "stem lab"  # what came on top was a doubtful mark
+
+
+def test_a_title_that_grows_threefold_in_two_frames_is_seen_from_its_first():
+    def grown(ink, i):
+        k = {10: 0.3, 11: 0.72}.get(i, 1)
+        small, out = cv2.resize(ink, None, fx=k, fy=k, interpolation=cv2.INTER_AREA), 0 * ink
+        x, y = round(220 * (1 - k)), round(137 * (1 - k))
+        out[y : y + small.shape[0], x : x + small.shape[1]] = small
+        return out if i >= 10 else 0 * ink
+
+    screen = Screen("NINTH BELL", grown, light=(0, 6))
+    text.follow(screen, [screen.track])
+    assert (screen.track.enter, screen.track.first) == ("pop", 10)
+
+
+def test_a_line_that_slides_out_from_behind_an_edge_begins_with_its_first_letters():
+    def drawn(ink, i):  # it moves right, and what is left of the edge is hidden
+        out = cv2.warpAffine(ink, np.float32([[1, 0, -20 * max(0, 19 - i)], [0, 1, 0]]), (480, 270))
+        out[:, :100] = 0
+        return out
+
+    screen = Screen("STRIKE NOW", drawn)
+    text.follow(screen, [screen.track])
+    width = np.ptp(screen.track.lines[0].box[[0, 2]])
+    assert screen.track.enter == "slide" and screen.track.first <= 19 - (width - 60) / 20
+
+
+def test_the_place_of_a_text_is_where_it_rests():
+    early, late = line("Follow", (100, 696, 900, 776), 831), line("Follow", (100, 802, 900, 882), 845)
+    track = Track([early, text.replace(early, frame=839), late, text.replace(late, frame=899)], best=early)
+    assert text._resting(track).box[1] == 802
+
+
 def test_a_text_is_there_in_every_frame_it_was_read_in():
     def place(i):  # it stands, jumps too far to be followed, drifts and stands again
         return 0 if i < 22 else 150 + 2 * min(i - 22, 8)
@@ -407,6 +724,35 @@ def test_no_size_is_tried_where_the_picture_is_bare(monkeypatch):
     screen = Screen("GOODBYE", lambda ink, i: ink * (14 <= i < 40))
     text.follow(screen, [screen.track])
     assert (screen.track.first, screen.track.last, screen.track.enter, screen.track.exit) == (14, 40, "cut", "cut") and not tried
+
+
+def test_no_size_is_tried_for_small_print(monkeypatch):
+    tried, real = [], text.Follower.size
+    monkeypatch.setattr(text.Follower, "size", lambda self, *a: tried.append(1) or real(self, *a))
+    screen = Screen("GOODBYE", lambda ink, i: ink * (i >= 14))
+    screen.small[:14] = np.random.default_rng(3).integers(0, 255, (270, 480), np.uint8)
+    screen.track.lines[0].height = 4
+    text.follow(screen, [screen.track])
+    assert screen.track.first == 14 and not tried
+
+
+def test_no_size_is_tried_in_the_shot_before(monkeypatch):
+    tried, real = [], text.Follower.size
+    monkeypatch.setattr(text.Follower, "size", lambda self, *a: tried.append(1) or real(self, *a))
+    screen = Screen("GOODBYE", lambda ink, i: ink * (i >= 14))
+    screen.small[:14] = np.random.default_rng(3).integers(0, 255, (270, 480), np.uint8)
+    screen.of = lambda *kinds: [Event("picture", "cut", screen.times[14], screen.times[14])]
+    text.follow(screen, [screen.track])
+    assert (screen.track.first, screen.track.enter) == (14, "cut") and not tried
+
+
+def test_filmed_print_has_no_style_of_its_own(monkeypatch):
+    asked = []
+    monkeypatch.setattr(text.Follower, "enter", lambda self, close: asked.append(1) or True)
+    screen = Screen("EXIT", lambda ink, i: ink * (14 <= i < 40))
+    screen.track.lines[0].tilt = 12.0
+    text.follow(screen, [screen.track])
+    assert screen.track.filmed and not asked and (screen.track.first, screen.track.last) == (14, 40)
 
 
 def test_a_fade_too_slow_to_see_from_frame_to_frame_ends_when_it_is_gone():
@@ -464,6 +810,52 @@ def test_faint_letters_on_a_loud_ground_are_not_there_before_they_come():
     follower = text.Follower(screen.track, screen.track.lines[0], {i: shown if i >= 14 else ground for i in range(21)}, 1, [], np.arange(60) * 9.0)
     follower.under = ground
     assert follower.cover(ground, follower.box, np.zeros(2)) == pytest.approx(0, abs=0.01)
+
+
+def drawn(says: list[tuple[str, int]], height=12) -> tuple[Screen, list[Track]]:
+    """A screen on which one text follows the other, each from its frame on, and the tracks of them."""
+    screen, tracks = Screen("", lambda ink, i: ink), []
+    screen.times = np.arange(600) * screen.frame_ms
+    screen.small = np.zeros((600, 270, 480), np.uint8)
+    for (words, begin), (_, end) in zip(says, [*says[1:], ("", 600)]):
+        cv2.putText(screen.small[begin], words, (100, 150), cv2.FONT_HERSHEY_SIMPLEX, 0.6, 250, 1, cv2.LINE_AA)
+        screen.small[begin:end] = screen.small[begin]
+        one = line(words, (100, 136, 100 + 11 * len(words), 152), begin + 2, height=height)
+        one.ink = np.random.default_rng(begin).integers(0, 255, (32, 64), np.uint8)
+        tracks.append(Track([one, text.replace(one, frame=end - 2)], before=begin - 1, after=min(end + 2, 599)))
+    return screen, tracks
+
+
+BLIND = type("Blind", (), {"read": lambda self, crops, model: [("", 0.0, None)] * len(crops), "find": lambda self, bgr, ratio: []})()
+
+
+def test_a_number_that_steps_in_small_print_is_one_text_with_all_its_values():
+    screen, tracks = drawn([("HP 100", 0), ("HP 83", 78), ("HP 46", 156), ("HP 58", 294)])
+    screen.frames = lambda pick: iter(())
+    (one,) = text.count(screen, BLIND, tracks)
+    assert text._told(one) == "HP 100 → 83 → 46 → 58" and "per_second" not in one.counts
+    assert [(v, round(a * 0.03)) for v, a, _ in one.counts["stays"]] == [("100", 2), ("83", 78), ("46", 156), ("58", 294)]
+    screen, tracks = drawn([("notes 27", 0), ("notes 2", 90), ("notes 27", 180)])  # a letter that is read or not
+    screen.frames = lambda pick: iter(())
+    assert not any(t.counts for t in text.count(screen, BLIND, tracks))
+    screen, tracks = drawn([("Step 1", 0), ("Step 2", 90), ("Step 3", 180)], height=40)
+    screen.frames = lambda pick: iter(())
+    assert len(text.count(screen, BLIND, tracks)) == 3
+
+
+def test_where_a_running_number_stands_still_is_told():
+    screen, tracks = drawn([(f"Label {v}%", 10 + 4 * k + 60 * (v > 91)) for k, v in enumerate(range(70, 101, 3))])
+    screen.frames = lambda pick: iter(())
+    (one,) = text.count(screen, BLIND, tracks)
+    assert text._told(one) == "Label 70 → 91 → 100%" and one.counts["per_second"] == pytest.approx(22.5, rel=0.1)
+    ((value, begin, end),) = one.counts["stays"]
+    assert (value, round(begin * 0.03), round(end * 0.03)) == ("91", 38, 102)
+
+
+def test_a_number_read_without_its_words_gets_them_back():
+    before = [line("HP 100", (72, 649, 169, 672)), line("SCORE 00400", (532, 39, 749, 62))]
+    now = [line("HP", (72, 649, 109, 672)), line("83", (133, 649, 169, 672)), line("7", (900, 300, 912, 323)), before[1]]
+    assert sorted(x.text for x in text._labelled(now, before)) == ["7", "HP 83", "SCORE 00400"]
 
 
 def test_what_a_printed_number_is_worth():
