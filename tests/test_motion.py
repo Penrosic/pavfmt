@@ -488,7 +488,8 @@ def test_a_stretch_without_any_frame_has_no_motion():
 def test_a_tremble_of_one_pixel_is_no_swaying_at_any_rate(fps):
     path = np.tile(np.eye(3), (4 * fps, 1, 1))
     path[:, 0, 2] = 0.5 * (-1) ** np.arange(4 * fps)
-    s = SimpleNamespace(path=path, middle=np.array([240, 320, 1.0]), ms=np.arange(4 * fps) * 1000 / fps, frame_ms=1000 / fps, ratio=1, w=480)
+    blank = np.zeros((4 * fps, 640, 480), np.uint8)
+    s = SimpleNamespace(path=path, luma=blank, middle=np.array([240, 320, 1.0]), ms=np.arange(4 * fps) * 1000 / fps, frame_ms=1000 / fps, ratio=1, w=480)
     assert motion._rest(s) == {"camera": "still"}
 
 

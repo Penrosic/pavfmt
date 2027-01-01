@@ -14,8 +14,10 @@ import cv2
 import numpy as np
 
 from .core import Event, Job
+from .ground import CELL as POINTS_EVERY
+from .ground import HELD, Look, chain, corners, look, looks, matrix, votes
 from .hearing import bridged, highest_near, rank_near, runs
-from .scan import tiles
+from .scan import lit, tiles
 from .things import LIVING
 
 WORKERS = 3  # for whole pictures only: on small patches threads spend more time waiting for each other than working
@@ -177,6 +179,53 @@ class Stretch:
         self.index, self.ms, self.luma, self.path, self.back = index[keep], ms[keep], self.luma[keep], self.path[keep], self.back[keep]
         self.level, self.contrast = np.array([cv2.meanStdDev(frame) for frame in self.luma])[..., 0, 0].T
         self.frame_ms = float(np.median(np.diff(self.ms))) if len(self.ms) > 1 else job.media.frame_ms
+        self.looks: list[Look] = []
+
+    def steps(self) -> np.ndarray:
+        """The camera from each frame to the next: dx, dy of the middle in px here, log scale, angle."""
+        out = np.zeros((len(self), 4))
+        for i in range(1, len(self)):
+            m = self.carry(i - 1, i)
+            out[i] = *(m @ self.middle - self.middle)[:2], np.log(np.hypot(m[0, 0], m[1, 0])), np.arctan2(m[1, 0], m[0, 0])
+        return out
+
+    def settle(self) -> None:
+        """Let the path follow the ground, where that can be told from what moves in front of it."""
+        steps, size = self.steps(), (1, 1, self.w / 2, self.w / 2)
+        self.looks = looks(self.luma, self.ms, steps)
+        for a, b in runs(np.array([x.framed > 0 for x in self.looks], bool)):
+            if not self.framed(self.looks[a].a, self.looks[b - 1].b):
+                for seen in self.looks[a:b]:
+                    seen.framed = 0.0
+        for seen in self.looks:
+            span = slice(seen.a + 1, seen.b + 1)
+            off = seen.step - chain(steps[span])
+            if seen.still:
+                steps[span] = 0
+            elif (seen.goes >= 0.45 or seen.framed) and np.abs(off * size).max() > 0.5:
+                if np.abs(off * size).max() < 0.3 * np.abs(seen.step * size).max():
+                    steps[span] += off * (share := np.abs(steps[span]) + 1e-9) / share.sum(0)
+                else:  # it followed something else
+                    steps[span] = seen.step / (seen.b - seen.a)
+        clear = [x for x in self.looks if x.still or x.goes >= 0.45]
+        for one, two in pairwise(clear):
+            between = slice(one.b + 1, two.a + 1)
+            seen = any(one.b <= x.a < two.a for x in self.looks)
+            if one.still and two.still and not (seen and np.abs(chain(steps[between]) * size).max() > 3):  # nothing shows that it moved meanwhile
+                steps[between] = 0
+        for i in range(1, len(self)):
+            self.path[i] = np.vstack([matrix(steps[i], self.middle[:2]), (0, 0, 1)]) @ self.path[i - 1]
+        self.back = np.linalg.inv(self.path)
+
+    def framed(self, a: int, b: int) -> bool:
+        """Whether what moves between two frames does so behind edges that stay where they are. Something in front takes its edges with it."""
+        edges = []
+        for i, j in pairwise(np.unique(np.linspace(a, b, 5).round().astype(int))):
+            changed = cv2.absdiff(cv2.blur(self.luma[i], (3, 3)), cv2.blur(self.luma[j], (3, 3))) > CLEAR
+            lines = [np.flatnonzero(changed.mean(axis) > 0.03) for axis in (1, 0)]
+            if all(map(len, lines)):
+                edges.append([end for line in lines for end in (line[0], line[-1])])
+        return len(edges) > 1 and np.ptp(edges, 0).max() <= 3
 
     def __len__(self) -> int:
         return len(self.ms)
@@ -383,7 +432,7 @@ def _steady(s: Stretch, tube: Tube, mine: np.ndarray) -> Event | None:
     frame, *at = np.nonzero(mine[a : b + 1])
     frames, row = np.unique(frame, return_inverse=True)
     beside = cv2.resize(tube.cells.astype(np.uint8), (s.w, s.h), interpolation=cv2.INTER_NEAREST) == 0
-    if len(frames) < 0.8 * (b - a + 1) or (cv2.absdiff(s.luma[a - 1], s.luma[b])[beside] > CLEAR).mean() > 0.01:  # not by the camera's path: alone on a plain page the thing itself bends it
+    if not beside.any() or len(frames) < 0.8 * (b - a + 1) or (cv2.absdiff(s.luma[a - 1], s.luma[b])[beside] > CLEAR).mean() > 0.01:  # not by the camera's path: alone on a plain page the thing itself bends it
         return None
     low, high = np.full((len(frames), 2), 1 << 30), np.zeros((len(frames), 2), int)
     np.minimum.at(low, row, np.stack(at[::-1], 1))
@@ -1679,11 +1728,7 @@ def _times_faster(before: np.ndarray, after: np.ndarray) -> float | None:
 def _camera(s: Stretch, job: Job) -> tuple[list[Event], bool]:
     """Pans, zooms, turns and shakes that a viewer would notice, and whether the picture sways as if hand-held."""
     centre = s.middle
-    steps = np.zeros((len(s), 4))
-    for i in range(1, len(s)):
-        m = s.carry(i - 1, i)
-        steps[i] = *(m @ centre - centre)[:2], np.log(np.hypot(m[0, 0], m[1, 0])), np.arctan2(m[1, 0], m[0, 0])
-    short = min(s.w, s.h)
+    steps, short = s.steps(), min(s.w, s.h)
     unit = {"x": 1, "y": 1, "zoom": short / 2, "turn": short / 2}  # every line in px, so one slack and one curve fit serve all
     least = {"x": 0.02 * s.w, "y": 0.02 * s.w, "zoom": np.log(1.015) * unit["zoom"], "turn": np.radians(2) * unit["turn"]}
     lines = {k: np.cumsum(steps[:, i]) * unit[k] for i, k in enumerate(unit)}
@@ -1697,7 +1742,7 @@ def _camera(s: Stretch, job: Job) -> tuple[list[Event], bool]:
     if sways:
         least = {k: v * (1.5 if k == "zoom" else 2.5) for k, v in least.items()}
 
-    events, along, where = [], {}, {}
+    events, deep, stood, walks = [], [], [], set()
     for k, line in calm.items():
         if wild:
             strokes = [(0, len(s) - 1)] if abs(line[-1] - line[0]) > 2 * least[k] else []
@@ -1706,16 +1751,35 @@ def _camera(s: Stretch, job: Job) -> tuple[list[Event], bool]:
         last = None  # the move before on this line, and where it ended
         for a, b in strokes:
             travel, others = float(line[b] - line[a]), np.sort(swings[k])[:-1]
-            if len(others) > 2 and abs(travel) < 2.5 * np.percentile(others, 75) or k in "xy" and s.moved(a, b) < 0.3 * abs(travel):
+            if sways and len(others) > 2 and abs(travel) < 2.5 * np.percentile(others, 75) or k in "xy" and s.moved(a, b) < 0.3 * abs(travel):
+                continue
+            goes, held, seen, _ = votes(s.looks, line, a, b) or (_as_one(s, a, b, k) or 0 if _carries(s, a, b) >= 2 else 0, 0, 1, None)
+            if seen < 0.5:
+                stood.append((a, b))  # a card on a plain page
+                continue
+            part = fixed = None
+            if held >= HELD:  # something in front moves, or a picture inside a frame, or a page under its bars
+                framed = np.median([x.framed for x in s.looks if x.b > a and x.a < b])
+                part, fixed = _grown(s, a, b) if k == "zoom" and framed else None, _fixed(s, a, b) if k in "xy" and framed > 0.6 else None
+                if not part and not fixed:
+                    stood.append((a, b))
+                    continue
+            elif goes < (0.7 if k == "turn" else 0.5):  # a head that tilts takes half of the picture along
+                deep += [(a, b)] if k != "turn" else []
                 continue
             event = _stroke(s, k, lines, line, a, b, travel, unit, centre, sways, wild)
-            if event.end - event.start < 1.5 * s.frame_ms or k == "zoom" and event.data["amount"] < 1.03 and (sways or event.end - event.start < 1000):
+            if event.end - event.start < 2.5 * s.frame_ms or k == "zoom" and event.data["amount"] < 1.03 and (sways or event.end - event.start < 1000):
                 continue
-            one = _as_one(s, a, b, k)
-            fixed = _fixed(s, a, b) if k in "xy" and not sways and (one or 0) >= 0.7 else None
-            if fixed:
+            if fixed := fixed or (_fixed(s, a, b) if k in "xy" and not sways else None):
                 event.data |= {"made_by": "edit", "fixed": fixed, "evidence": "content slides, as a page scrolls, while the part in `fixed` stays put"}
-            event.conf = float(np.clip(np.median(job.scan.trust[s.index[a : b + 1]]), 0, 0.6 if wild else 0.95))
+            if part:
+                event.data["part"] = part
+            if event.data["made_by"] == "edit" and goes < 0.8 and not part:
+                event.data |= {"made_by": "unknown", "evidence": "not everything in the picture goes along"}
+            event.conf = 0.9 if part else min(0.95, goes)
+            depth = [x.depth for x in s.looks if x.b > a and x.a < b and x.depth]
+            if k == "zoom" and not part and goes < 0.6 and event.data["amount"] > 1.15 and depth and np.median(depth) > 0.14:
+                walks.add(id(event))
             if last and last[0].end > event.start:  # a slow end may be drawn out too far, but not past the point where the next one begins
                 if event.end - last[1] < 1.5 * s.frame_ms:
                     continue  # the same move once more
@@ -1724,17 +1788,54 @@ def _camera(s: Stretch, job: Job) -> tuple[list[Event], bool]:
                     events.remove(last[0])  # nothing is left of it between its neighbours
             last = event, float(s.ms[b])
             events.append(event)
-            rim = _carries(s, a, b) * (3 if fixed else 1)  # bars of a page may hold its border
-            along[id(event)], where[id(event)] = (rim, one), (a, b)
-            if k == "zoom" and rim < 2 and (one or 0) >= 0.7 and (part := _grown(s, a, b)):
-                event.data["part"] = part
     zooms = [e for e in events if e.data["move"].startswith("zoom")]
-    told = [(e, *along[id(e)]) for e in events if not any(_shifts(z, e, short * s.ratio) for z in zooms)]
-    events = _believed(told)
-    for e, rim, one in told:
-        if not sways and (one is None if e.data["move"] == "rotate" else _in_front(e.data["move"], rim, one)):
-            s.hold(*where[id(e)])
-    return events + ([] if wild and events else _trembles(s, job, shakes)), sways
+    events = [e for e in events if not any(_shifts(z, e, short * s.ratio) for z in zooms) and not _beside(e, events, s.size[0])]
+    for e in events:
+        if id(e) in walks:
+            way = "forward" if e.data["move"] == "zoom_in" else "back"
+            e.data = {"move": way, "made_by": "camera", "evidence": "near things grow faster than far ones", "or": "a zoom"}
+    through = _through(s, deep)
+    for a, b in () if sways else stood:
+        s.hold(a, b)
+    return events + through + ([] if wild and events else _trembles(s, job, shakes, events)), sways
+
+
+def _beside(e: Event, events: list[Event], width: int) -> bool:
+    """A little zoom, turn or way aside that comes with a far larger way of the picture: a lens and the lie of the ground do that, nobody would name it."""
+    move, amount = e.data["move"], abs(e.data["amount"])
+    edge = {"zoom": np.log(amount) * width / 2, "rotate": np.radians(amount) * width / 2}.get(move.split("_")[0], 1.8 * amount)  # in px where it is largest
+    shared = lambda o: max(0, min(e.end, o.end) - max(e.start, o.start))
+    return any(o.data["move"].startswith(("pan", "tilt")) and edge < 0.25 * o.data["amount"] * shared(o) / max(o.end - o.start, 1) for o in events if shared(o) > 0.5 * (e.end - e.start))
+
+
+def _through(s: Stretch, spans: list[tuple[int, int]]) -> list[Event]:
+    """A camera on its way through a place: near things go by faster than far ones, so no one move of the whole picture explains it."""
+    going = np.zeros(len(s), bool)
+    for a, b in spans:
+        going[a : b + 1] = True
+    out, gone = [], np.cumsum([0, *(s.moved(i - 1, i) for i in range(1, len(s)))])
+    for a, b in runs(going):
+        goes, held, _, flow = votes(s.looks, gone, a, b - 1) or (0, 1, 0, None)
+        if held >= HELD or goes < 0.3:  # where hardly anything goes together, cream or smoke spreads before the lens
+            continue
+        at, way = flow[:, :2] - s.middle[:2], flow[:, 2:]
+        far = np.linalg.norm(way, axis=1)
+        moves = far > 1
+        if moves.mean() < 0.5:
+            continue
+        at, way = at[moves] / np.maximum(np.linalg.norm(at[moves], axis=1), 1)[:, None], way[moves] / far[moves, None]
+        across, apart = (way * (np.abs(way) > 0.5)).mean(0), float((at * way).sum(1).mean())
+        if abs(across[0]) > 0.8:
+            move = "left" if across[0] > 0 else "right"
+        elif abs(across[1]) > 0.8:
+            move = "up" if across[1] > 0 else "down"
+        elif abs(apart) > 0.8:
+            move = "forward" if apart > 0 else "back"
+        else:
+            continue
+        doubt = {"move": move, "made_by": "camera", "evidence": "near things go by faster than far ones", "or": "something large goes by"}
+        out.append(_event("camera", s.ms[a], s.ms[b - 1] + s.frame_ms, 0.55, 200, **doubt))
+    return out
 
 
 def _carries(s: Stretch, a: int, b: int) -> float:
@@ -1807,39 +1908,6 @@ def _grown(s: Stretch, a: int, b: int) -> list[int] | None:
     return [round(float(v) * s.ratio) for v in (x0, y0, x1 - x0, y1 - y0)]
 
 
-def _in_front(move: str, along: float, one: float | None) -> bool:
-    """The border stands still and nothing shows the move: a card glides over the page, or somebody large ducks."""
-    return along < 1 and (one is None if move.startswith(("zoom", "forward", "back")) else (one or 0) < 0.35)
-
-
-def _believed(moves: list[tuple[Event, float, float | None]]) -> list[Event]:
-    """Camera moves told for what they are, each given with how well the border goes along and how much of what moves goes as one.
-
-    The whole picture goes along with a pan or a turn. Where the border does not, something in front of it moves: that stays a guess. A zoom may fill
-    a part of the frame only, but all of it grows as one. What does not is a camera on its way through depth, and the small pans and turns in that are not told.
-    """
-    kept: list[Event] = []
-    for e, along, one in moves:
-        move, whole, apart = e.data["move"], (one or 0) >= 0.7, (one or 0) < 0.35
-        zoom = move.startswith("zoom")
-        if _in_front(move, along, one) or move == "rotate" and (along < 1 or (one or 0) < 0.5):
-            continue  # a turn: roofs and counters slant another way as a camera goes past them, and the walls stay upright
-        if zoom and apart and one is not None and e.data["amount"] > 1.15:
-            way = "forward" if move == "zoom_in" else "back"
-            e.data = {"move": way, "made_by": "camera", "evidence": "near and far things grow by different amounts, as when a camera travels or something comes closer"}
-        if not whole and (along < 2 or move == "rotate") or zoom and "amount" not in e.data:
-            e.conf = min(e.conf, 0.5)
-        if not whole and e.data.get("made_by") == "edit":
-            e.data |= {"made_by": "unknown", "evidence": "near and far things do not go along alike"}
-        kept.append(e)
-
-    def shared(e: Event, other: Event) -> float:
-        return (min(e.end, other.end) - max(e.start, other.start)) / max(e.end - e.start, 1)
-
-    travels = [e for e in kept if e.data["move"] in ("forward", "back")]
-    return [e for e in kept if e in travels or e.conf > 0.5 or not any(shared(e, t) > 0.5 for t in travels)]
-
-
 def _fixed(s: Stretch, a: int, b: int) -> list[int] | None:
     """The box of what stays put on screen while the rest of the picture slides from frame a to frame b."""
     j = next((k for k in range(a + 1, b + 1) if s.moved(a, k) > 8), None)
@@ -1856,8 +1924,28 @@ def _fixed(s: Stretch, a: int, b: int) -> list[int] | None:
     return _mask_box(near == np.bincount(near.ravel(), minlength=count)[1:].argmax() + 1, s.ratio)
 
 
+def _apart(s: Stretch) -> tuple[float, float] | None:
+    """Two frames two seconds apart: the share of the picture that is where it was, and the share that went one way. None when too little can be followed."""
+    box = lit(s.luma[:: max(1, len(s.ms) // 7)])
+    found, lag = [], min(2000.0, 0.9 * (s.ms[-1] - s.ms[0]))
+    for start in np.linspace(s.ms[0], s.ms[-1] - lag, 5):
+        i, j = (int(np.searchsorted(s.ms, at - 0.01)) for at in (start, start + lag))
+        points = corners(s.luma[i], box) if i < j < len(s.ms) and min(box[1] - box[0], box[3] - box[2]) > 4 * POINTS_EVERY else []
+        if len(points) > 11 and (seen := look(s.luma[i], s.luma[j], points, np.zeros(4), box)):
+            _, goes, _, rests, known, *_ = seen
+            found.append((rests, goes, known))
+    rests, goes, known = np.median(found, 0) if found else (0, 0, 0)
+    return (float(rests), float(goes)) if known >= 0.5 else None
+
+
 def _rest(s: Stretch) -> dict:
-    """The camera when it makes no move worth telling: still, or a little to and fro as one that is held or stabilised."""
+    """The camera when it makes no move worth telling: still, or a little to and fro as one that is held or stabilised. Empty when the ground does not show it."""
+    if len(s.luma) and np.ptp(s.luma[0]) > 8:  # on an empty page nothing shows it
+        rests, goes = _apart(s) or (0, 0)
+        if rests >= 0.25:
+            return {"camera": "still"}
+        if goes < 0.5:
+            return {}  # somebody fills the picture
     way, ms, window = np.array([(at @ s.middle - s.middle)[:2] for at in s.path]), s.ms - s.ms[0], max(5, round(130 / s.frame_ms))  # a parabola runs through any three
     calm = np.column_stack([_smooth(line, window) for line in way.T])
     reach = np.ptp(np.percentile(calm, (2, 98), axis=0), axis=0)
@@ -1915,7 +2003,7 @@ def _at_cut(s: Stretch, job: Job, shake: tuple[int, int, float]) -> bool:
     return s.ms[b] - s.ms[a] < 900 and any(abs(e.start - s.ms[a]) < 150 for e in job.of("cut", "flash", "transition"))
 
 
-def _trembles(s: Stretch, job: Job, shakes: list[tuple[int, int, float]]) -> list[Event]:
+def _trembles(s: Stretch, job: Job, shakes: list[tuple[int, int, float]], moves: list[Event]) -> list[Event]:
     """Shakes worth telling: a burst at a cut on its own, all hand-held tremble of the shot as one."""
     out, loose = [], []
     for a, b, size in shakes:
@@ -1925,12 +2013,14 @@ def _trembles(s: Stretch, job: Job, shakes: list[tuple[int, int, float]]) -> lis
             loose.append((a, b, size))
     if loose:
         out.append((loose[0][0], loose[-1][1], max(size for *_, size in loose), "camera", "irregular tremble, as when held by hand"))
-    rated = [(row, _carries(s, *row[:2])) for row in out if row[2] > 0.004 * s.w]
-    return [
-        _event("camera", s.ms[a], s.ms[b], 0.8 if along >= 2 else 0.5, 2 * s.frame_ms, move="shake", amount=round(size * s.ratio, 1), made_by=maker, evidence=why)
-        for (a, b, size, maker, why), along in rated
-        if along >= 1
-    ]
+    told = []
+    for a, b, size, maker, why in out:
+        during = [x for x in s.looks if x.b > a and x.a < b]
+        whole = during and np.mean([x.goes >= 0.5 and x.held < HELD and x.rests < 0.3 for x in during]) > 0.8  # not somebody who moves before a wall
+        busy = sum(max(0, min(e.end, s.ms[b]) - max(e.start, s.ms[a])) for e in moves) > 0.5 * (s.ms[b] - s.ms[a])
+        if size > 0.004 * s.w and whole and not busy:
+            told.append(_event("camera", s.ms[a], s.ms[b], 0.8, 2 * s.frame_ms, move="shake", amount=round(size * s.ratio, 1), made_by=maker, evidence=why))
+    return told
 
 
 def _spans(job: Job) -> list[tuple[Event | None, float, float]]:
@@ -1957,6 +2047,7 @@ def _stretch(job: Job, a: float, b: float) -> tuple[list[Event], dict]:
     panels = _panels(s)
     for _, when, _ in panels:
         s.hold(when.start - 1, when.stop - 1)
+    s.settle()
     camera, sways = _camera(s, job)
     active = _activity(s)  # after the camera, which may turn out to have stood still
     for _, when, place in panels:
