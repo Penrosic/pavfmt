@@ -145,7 +145,7 @@ def ask(command: str, model: str, effort: str, how: str, prompt: str, box: Path)
     start = time.time()
     done = subprocess.run(call, input=prompt, capture_output=True, text=True, encoding="utf-8", cwd=box, timeout=1500)
     lines = [json.loads(row) for row in done.stdout.splitlines() if row.startswith("{")]
-    reply = next((row for row in lines if row.get("type") == "result"), None)
+    reply = next((row for row in reversed(lines) if row.get("type") == "result"), None)  # an earlier one may only say that it waits
     if not reply:
         raise RuntimeError(f"reader failed: {done.stdout[-500:]} {done.stderr[-500:]}")
     steps = [
