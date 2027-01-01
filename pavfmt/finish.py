@@ -49,6 +49,7 @@ def describe(job: Job, scan: Scan) -> None:
                 views.append((shot.data, a, b))
         known = job.of("transition") + [e for e in job.of("change") if "light" in e.data]
         job.events += [e for e in light(scan, a, b) if not any(k.start < e.end and e.start < k.end for k in known)]
+    turned(job, scan)
     if signs and all_drawn(*np.array(signs).T):
         for shot in job.of("shot"):
             shot.data["made"] = "graphics"
@@ -70,6 +71,17 @@ def describe(job: Job, scan: Scan) -> None:
         for d, _, _ in views:
             if d.get("grey") == "tinted":
                 del d["grey"]
+
+
+def turned(job: Job, scan: Scan) -> None:
+    """A change of the whole picture from light to dark or back, such as a page in its dark dress or a lamp that goes out, is told as that."""
+    whole = [0, 0, scan.media.width, scan.media.height]
+    for e in job.of("change"):
+        if e.data.get("box") == whole and not e.data.keys() & {"light", "times"}:
+            a, b = np.searchsorted(scan.ms, (e.start - 0.01, e.end + 0.01))
+            before, after = (float(np.mean(f)) / 2.55 if len(f) else 50 for f in (scan.luma[max(0, a - 3) : a], scan.luma[b + 1 : b + 4]))
+            if min(before, after) < 30 and max(before, after) > 55:
+                e.data["turns"] = "light to dark" if before > after else "dark to light"
 
 
 def clear(job: Job, shot: Event) -> tuple[int, int]:
@@ -211,6 +223,9 @@ def light(scan: Scan, a: int, b: int) -> list[Event]:
         end = a + (i + np.flatnonzero(done > 0.95)[0]) * every
         if scan.ms[end] - scan.ms[start] < SLOW:
             continue
+        way = np.abs(chain(scan.step[start + 1 : end + 1])) / (scan.media.width, scan.media.height, 1, 1)
+        if way[:3].max() > 0.25:
+            continue  # the camera has gone to another place, with a light of its own
         one, two, seen = carried(scan, start, end)
         one, two = (t - t.mean(1, keepdims=True) for t in (tiles(f[None])[0][seen] for f in (one, two)))
         alike = (one * two).sum(1) / np.sqrt((one**2).sum(1) * (two**2).sum(1) + 1)

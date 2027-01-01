@@ -145,6 +145,7 @@ def tell(e: dict, link: str = "", where=box, way=way) -> str:
     elif kind in ("appear", "vanish", "change"):
         verb = {"appear": "appears", "vanish": "goes", "change": "changes"}[kind]
         verb = f"gets {'brighter' if d['light'] > 1 else 'darker'}, x{d['light']:.2f} as bright" if "light" in d else verb
+        verb = f"goes from {d['turns']}" if "turns" in d else verb
         style = d.get("style")
         if "times" in d:
             verb, style = ("blinks" if style in ("cut", None) else "comes and goes") + _again(d), None if style == "cut" else style

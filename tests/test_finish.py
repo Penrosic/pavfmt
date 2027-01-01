@@ -184,3 +184,22 @@ def test_it_runs_after_the_other_stages_and_cannot_take_them_down(tmp_path, monk
     timeline = cli.measure(Job(path, tmp_path), path, tmp_path)
     assert len([e for e in timeline["events"] if e["kind"] == "shot"]) == 2
     assert any("how it ends failed" in line for line in timeline["warnings"])
+
+
+def test_a_screen_that_turns_dark_at_once_is_told_as_that():
+    light, dark = photo(4) // 4 + 180, photo(4) // 8
+    told = []
+    for frames in ([light] * 10 + [dark] * 10, [dark] * 10 + [light] * 10, [light] * 10 + [light - 40] * 10):
+        s = scan(frames)
+        change = Event("picture", "change", 10 * MS, 10 * MS, data={"box": [0, 0, s.media.width, s.media.height], "style": "cut"})
+        finish.turned(job(s, change), s)
+        told.append(change.data.get("turns"))
+    assert told == ["light to dark", "dark to light", None]
+    assert "goes from light to dark (cut)" in brief.tell({"kind": "change", "start": 0, "data": {"what": "the whole picture", "style": "cut", "turns": "light to dark"}})
+
+
+def test_light_is_not_said_to_sink_when_the_camera_drives_on():
+    sinks = scan([photo(4) * g for g in np.r_[np.ones(30), np.linspace(1, 0.4, 60), np.full(30, 0.4)]])
+    assert len(finish.light(sinks, 0, 120)) == 1
+    sinks.step[:] = 20, 0, 0, 0
+    assert finish.light(sinks, 0, 120) == []
