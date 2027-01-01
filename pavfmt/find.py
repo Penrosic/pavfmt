@@ -59,7 +59,8 @@ ALSO = {  # what things are called besides the words they are told in
 SKIPPED = {"word", "speech", "text", "beat", "loudness", "breath", "pause", "section", "overlap"}  # told elsewhere, or by nobody looked for
 SOUNDS = str.maketrans("bcqgjdvzxn", "pkkkktfssm", "aeiouhwy")  # letters that are heard as one another, without those that are hardly heard
 CELL = re.compile(f"{NO_SPACES.pattern}|[^{NO_SPACES.pattern[1:]}+")
-USAGE = """pavfmt find PACK_OR_FOLDER "words" ["other words" ...] [--kind said|shown|sound|music|person|note|picture] [--by NAME] [--from TIME] [--to TIME] [--max N]"""
+USAGE = """pavfmt find PACK_OR_FOLDER "words" ["other words" ...] [--kind said|shown|sound|music|person|note|picture] [--by NAME] [--from TIME] [--to TIME] [--max N]
+       pavfmt find PACK_OR_FOLDER --image shot.png"""
 
 
 @dataclass
@@ -397,10 +398,17 @@ def find(args: list[str]) -> str:
     p.add_argument("--by", "--who", "--speaker", "--person")
     p.add_argument("--from", "--start", "--after", "--since", type=lambda t: when(t)[0], default=0, dest="start")
     p.add_argument("--to", "--end", "--until", "--before", type=lambda t: when(t)[1], default=math.inf, dest="end")
+    p.add_argument("--image", "--picture", "--frame", "--screenshot")
     p.add_argument("--max", "--limit", "--top", "-n", type=int, default=10)
     a = p.parse_intermixed_args(args)
     place, phrases = where(a.what)
+    if a.image and (phrases or a.by or a.kind):
+        raise SystemExit("Look for words or a picture, not for both at once. With --image go --from, --to and --max.")
     packs, bare = shelf(place)
+    if a.image:
+        from . import alike  # it needs the picture libraries, words do not
+
+        return alike.search(packs, a.image, a.start, a.end, a.max)
     filtered = a.kind or a.by or a.start or a.end < math.inf
     if not phrases and not filtered:
         return overview(packs, bare, place)

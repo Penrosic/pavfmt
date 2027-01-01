@@ -55,6 +55,7 @@ pavfmt note reel.mp4 "A barista sets a grinder" "S01 woman in a green apron"   w
 pavfmt find reel.mp4 "blue kettles"  the same words, sounds, people and notes, also misheard or misspelt
 pavfmt videos/                       the packs of all videos in a folder; may be stopped and started again
 pavfmt find videos/ "blue kettles"   the moment in all of them, best first
+pavfmt find videos/ --image shot.png when this picture comes, and in which of them
 pavfmt words talk.mp4 script.txt     names and terms spelled as in your script or list, and what was left out of it
 pavfmt compare reel.mp4 copy.mp4     what to change in a copy, or how two edits differ
 pavfmt check reel.mp4                before you publish: private things and how to blur them, hangs, stray frames, holes in the sound

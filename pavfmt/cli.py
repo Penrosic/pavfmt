@@ -46,6 +46,7 @@ pavfmt listen PACK 6-9                    the sound as a picture, as text and as
             at, look and listen take several at once: at PACK 3.2 6.4-7.1 "some words"
 pavfmt find PACK_OR_FOLDER "some words"   the same in one video or in all of a folder, best first, also misheard or misspelt
             [--kind said|shown|sound|music|person|note|picture] [--by NAME] [--from 1:15] [--to 2:30] [--max N]
+            [--image shot.png]            instead of words: when does this picture come
             without words: a line on each video
 pavfmt FOLDER                             the packs of all videos in it, one after another; may be stopped and started again
 pavfmt note PACK "what the video is" "S01 what is seen" "S02-S04 ..." "6.1-7.4 ..."
@@ -295,7 +296,7 @@ def finish(timeline: dict, job: Job, folder: Path) -> dict:
 
     import numpy as np
 
-    from . import sheets
+    from . import alike, sheets
     from .flicker import flicker
     from .hangs import hangs
 
@@ -326,6 +327,8 @@ def finish(timeline: dict, job: Job, folder: Path) -> dict:
         timeline["flicker"] = flicker(job.scan)
     except Exception as problem:  # `check` says that nobody looked for them
         say(f"  hangs and flashing could not be looked for: {problem}"[:200])
+    if timeline["pictures"]:
+        alike.keep(folder, job.scan.ms, job.scan.luma, start, end)
     # damage shows only while frames and sound are decoded, so this comes last
     timeline["warnings"] = list(dict.fromkeys([*job.media.warnings, *timeline["warnings"]]))
     say(f"  pictures: {time.time() - begun:.1f} s")

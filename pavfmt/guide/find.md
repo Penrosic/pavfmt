@@ -4,6 +4,7 @@
 
     pavfmt find VIDEO "blue kettles"                 in one video
     pavfmt find FOLDER "price" "cost" "how much"     in all videos of a folder, several wordings at once
+    pavfmt find VIDEO_OR_FOLDER --image shot.png     when does this picture come, and in which video
     pavfmt find FOLDER                               no words: a line on what each video is
     pavfmt FOLDER                                    first, if they are new: measures them all
 
@@ -14,6 +15,8 @@ It searches what is said, shown as text and heard, people by name, music, cuts, 
 **Filters.** `--by Sara` or `--by V2` (who says it), `--from 1:15 --to 2:30`, `--kind said` (or shown, sound, music, person, picture, note, or a sort such as title, whoosh, cut), `--max 50`. Without words a filter lists all: `--by Sara` is everything she says.
 
 **How sure.** Numbered hits have all you asked for. Under "Less sure" and "Nearest" stands what is only like it, with the difference in brackets: (“cattles” for “kettles”), (without “blue”). Look before you use those. `~0.52`: how sure the name of a sound is. Tell the user video and time.
+
+**A picture.** `--image` takes a frame or a screenshot, also smaller, packed hard, lighter, or cropped to no less than half the width. Likeness 0.90 and more is the same picture. Below stands "perhaps only made alike": look before you say so. Where the same is seen again, as in a loop or a still talk, all places are told. A screenshot of a whole player is found seven times in ten: crop it to the picture first. Photos of a screen are mostly missed.
 
 **Nothing found** means not said, shown, heard or written down. It can still be in the picture: what things look like is known only from notes. `find` then names the pictures of all videos without notes. Open them, several in one step, answer, and save what you saw in one command, also of the videos that were not the one. The next question of this kind then takes one search:
 

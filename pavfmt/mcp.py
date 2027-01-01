@@ -196,7 +196,7 @@ TOOLS = {
     "find": Tool(
         "Find a moment",
         "Find what is said, shown as text or heard, people by name, music, colours, camera moves and notes, in one video or in all measured videos of a folder, best first, also when misheard or misspelt. "
-        "Without words: a line on what each video is.",
+        "Without words: a line on what each video is. With a picture: when it comes.",
         {
             "where": text("A video, or a folder: its full path or its name.", located),
             "words": several('Two or three words that carry the meaning, such as "blue kettles", "whoosh" or "96 bpm". Several are several wordings of one thing.'),
@@ -204,6 +204,7 @@ TOOLS = {
             "--kind": text("Only said, shown, sound, music, person, picture or note."),
             "--from": text("From this time on, such as 1:15."),
             "--to": text("Up to this time."),
+            "--image": text("Instead of words: a screenshot or a part of one, its full path or its name. When does it come?", located),
         },
         optional=("words",),
         reads=True,
