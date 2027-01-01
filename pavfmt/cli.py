@@ -79,8 +79,8 @@ pavfmt captions VIDEO [--as srt|vtt|ass]  what is said as captions; ass lights u
             [--save NEW.mp4]              the video with them in the picture, word by word lit up
 pavfmt talk VIDEO                         how somebody talks, in numbers: pace, pauses, fillers, melody, questions
 pavfmt chapters VIDEO                     where it goes on to something new, in the form video platforms read; the titles are yours
-pavfmt style PACK PACK ...                what several videos have in common: habits, numbers, ranges
-            [--check PACK]                where one more video leaves that style, and by how much
+pavfmt style PACK PACK ...                what several videos have in common and others do not: habits, numbers, ranges; or a FOLDER
+            [--check PACK]                does one more video fit in, and where does it leave that style
 pavfmt mcp setup                          how to give all this to an AI app without a shell
 
 pavfmt help NAME                          how to do a whole job well, for an AI: NAME is one of
@@ -650,8 +650,9 @@ def whole(args: list[str]) -> str:
     p.add_argument("--out" if args[0] == "export" else "--check", type=Path if args[0] == "export" else str)
     a = p.parse_args(args)
     if a.command == "style":
-        from .style import style
+        from .style import style, unfolded
 
+        a.packs = unfolded(a.packs)
         refuse_parts(*(Pack.open(given) for given in [*a.packs, *([a.check] if a.check else [])]))
         return style(list(map(complete, a.packs)), a.check and complete(a.check))
     from .export import export

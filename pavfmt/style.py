@@ -6,17 +6,24 @@ A habit is something that goes together more often than luck explains, in video 
 
 from __future__ import annotations
 
-from bisect import bisect_left
+import json
+from bisect import bisect_left, bisect_right
 from collections import Counter, defaultdict
+from functools import cache
+from itertools import combinations
 from math import exp, log, sqrt
+from pathlib import Path
+from random import Random
 from statistics import mean, median, stdev
 from typing import NamedTuple
 
-from .brief import Brief, colour, ease, many, shots_of
+from .brief import Brief, colour, ease, many, shots_of, tell as tell_event
 from .core import Event
 from .links import POINT, anchors, luck
 from .pack import Pack
+from .times import told
 
+ONE = 95  # of 100 groups of unrelated videos that lie further apart: then it is one style
 REACH = 150  # ms, how close two things must be to go together
 LUCK = 0.05  # how often a thing may look like a habit by accident
 SHIFTS = [way * by for by in (430, 610, 790, 1010, 1270) for way in (-1, 1)]  # ms. Moved this far, only accidents still meet
@@ -43,7 +50,7 @@ NUMBERS = {
     "even": Number("Cutting", "shots within a quarter of the middle one", "%", 0, 15, None),
     "last": Number("Cutting", "last third of the shots against the first", "x", 2, 0.4),
     "wait": Number("Cutting", "longest wait for anything new", " s", 1, 0.4, 0.5),
-    "hard": Number("Cutting", "straight cuts", "% of joins other than fades", 0, 10, None),
+    "hard": Number("Cutting", "straight cuts", "% of all joins", 0, 10, None),
     "jump": Number("Cutting", "jump cuts", "% of cuts", 0, 15, None),
     "join": Number("Cutting", "other joins last", " s", 2, 0.4),
     "still": Number("Movement", "shots with a still camera", "%", 0, 15, None),
@@ -82,6 +89,7 @@ KINDS = {
     "song": ("Music", "music"),
     "effect": ("Effects", "most used effect"),
 }
+THERE = {"Cutting": ("flash", "dissolve", "wipe", "push", "slide", "zoom", "whip", "iris", "morph"), "Movement": ("freeze", "speed change", "shake made in the edit")}
 MOMENTS = {"cut": "a cut", "transition": "the middle of a slow join", "zoom": "the start of a zoom", "flash": "a flash", "appear": "something appearing"}
 MOMENTS |= {"stop": "something stopping", "peak": "the fastest point of a move", "change": "a change on screen"}
 
@@ -173,7 +181,8 @@ class Video:
             n["last"] = mean(lengths[-(len(lengths) // 3) :]) / mean(lengths[: len(lengths) // 3])
         new = sorted(e["start"] for kind in ("cut", "transition", "flash", "text", "appear", "change", "camera", "move", "effect", "speech", "word") for e in self.events[kind])
         n["wait"] = max(b - a for a, b in zip([0, *new], [*new, self.length])) / 1000
-        n["hard"] = self.share(len(cuts), len(cuts) + len(joins))
+        black = [e for e in self.events["transition"] if e["data"]["type"] == "fade_in" and e["start"] > 1000]  # one join for the fade out and the fade in around it
+        n["hard"] = self.share(len(cuts), len(cuts) + len(joins) + len(black))
         n["jump"] = self.share(sum(bool(e["data"].get("jump_cut")) for e in cuts), len(cuts))
         n["join"] = median((e["end"] - e["start"]) / 1000 for e in joins) if joins else None
         self.kinds["joins"] = self.usual(e["data"]["type"] for e in joins)
@@ -396,47 +405,159 @@ def by_group(rows: list[tuple[str, str]]) -> list[str]:
     return [f"- {group}: {'; '.join(groups[group])}" for group in STAGE if group in groups]
 
 
+# Against unrelated videos: what everybody does is no style
+
+
+class Stranger(NamedTuple):
+    """An unrelated video as far as a style goes. `habits`: whether each thing that could be one goes together there more often than luck explains."""
+
+    numbers: dict[str, float]
+    kinds: dict[str, str]
+    things: list[str]
+    habits: dict[str, bool]
+
+
+@cache
+def strangers() -> list[Stranger]:
+    """Made by evals/strangers.py from videos of many kinds."""
+    return [Stranger(*row) for row in json.loads(Path(__file__).with_name("strangers.json").read_text("utf-8"))]
+
+
+@cache
+def among(name: str) -> list[float]:
+    return sorted(s.numbers[name] for s in strangers() if name in s.numbers)
+
+
+def rank(name: str, value: float) -> float:
+    """The share of unrelated videos in which this number is smaller."""
+    others = among(name)
+    return (bisect_left(others, value) + bisect_right(others, value)) / 2 / len(others) if others else 0.5
+
+
+def spread(videos: list) -> float:
+    """How far apart videos lie, from 0, over all that is known of two or more of them. Steps count by how many unrelated videos lie between."""
+    rows = []
+    for name in NUMBERS:
+        at = [rank(name, v.numbers[name]) for v in videos if name in v.numbers]
+        if len(at) > 1:
+            rows.append(mean(abs(r - median(at)) for r in at) * len(at) / (len(at) - 1))
+    for name in KINDS:
+        found = [v.kinds[name] for v in videos if v.kinds.get(name)]
+        if len(found) > 1:
+            pairs = list(combinations(found, 2))
+            rows.append(sum(one != two for one, two in pairs) / len(pairs) / 2)
+    return mean(rows) if rows else 1
+
+
+def distance(videos: list[Video], one) -> float:
+    """How far one more video lies from the middle of these, over all that is known of it and of two or more of them."""
+    rows = []
+    for name in NUMBERS:
+        at = [rank(name, v.numbers[name]) for v in videos if name in v.numbers]
+        if len(at) > 1 and name in one.numbers:
+            rows.append(abs(rank(name, one.numbers[name]) - median(at)))
+    for name in KINDS:
+        found = [v.kinds[name] for v in videos if v.kinds.get(name)]
+        if len(found) > 1 and one.kinds.get(name):
+            rows.append(sum(one.kinds[name] != value for value in found) / len(found) / 2)
+    return mean(rows) if rows else 1
+
+
+def closeness(videos: list[Video]) -> int:
+    """How many of 100 groups of as many unrelated videos lie further apart than these."""
+    own, draw = spread(videos), Random(1)
+    return round(mean(spread(draw.sample(strangers(), min(len(videos), 20))) > own for _ in range(200)) * 100)
+
+
+def key(name) -> str:
+    return name if isinstance(name, str) else " ".join(name)
+
+
+def rare(hits: int, of: int, name: str, has) -> tuple[bool, str]:
+    """Whether `hits` of these `of` videos have something more often than unrelated ones do, and how many of those do. `has` tells it of one of them, None where it could not be."""
+    found = [h for s in strangers() if (h := has(s)) is not None]
+    share = (sum(found) + 1) / (len(found) + 2)
+    return luck(of, hits, share) < 0.02, f"in {10 * sum(found) / max(len(found), 1):.0f} of 10 unrelated videos"
+
+
+def facts(v: Video) -> str:
+    """One video in a line: size, pace, what comes first, how it ends."""
+    first = lambda kind: next((e["start"] for e in v.events[kind]), None)
+    row = [told(v.length), f"{v.source['width']}x{v.source['height']}", many(len(v.shots), "shot") + (f", the middle one {v.numbers['shot']:.1f} s long" if "shot" in v.numbers else "")]
+    row += [f"first cut at {told(cut)}"] if (cut := first("cut")) else []
+    for group, kind, name in (("Voice", "speech", "words"), ("Music", "music", "music")):
+        if group in v.known:
+            row.append(f"no {name}" if (at := first(kind)) is None else f"{name} from {told(at)}")
+    fades = any(e["data"]["type"] == "fade_out" and e["end"] > v.length - 2000 for e in v.events["transition"])
+    row += ["ends with a fade out"] * fades + [f"at the end {text}" for e in v.events["ending"] if (text := tell_event(e))]
+    return f"- {v.name}: {'; '.join(row)}"
+
+
+def side(trait: Trait, n: int) -> str:
+    """Where all videos of the group lie at one end of what unrelated videos have: which end, in words."""
+    at = [rank(trait.name, v) for v in trait.values.values()]
+    high = min(at) > 0.5
+    tail = 1 - min(at) if high else max(at)
+    if len(at) < n or 2 * tail ** len(at) > 0.02:
+        return ""
+    beyond = 10 * (rank(trait.name, trait.middle) if high else 1 - rank(trait.name, trait.middle))
+    return f"{'more' if high else 'less'} than in {min(9, int(beyond))} of 10 unrelated videos"
+
+
 def sheet(videos: list[Video]) -> str:
-    n, names = len(videos), [v.name for v in videos]
-    seconds = round(sum(v.length for v in videos) / 1000)
-    shots = many(sum(len(v.shots) for v in videos), "shot")
-    lines = [f"# Style of {n} videos", f"{', '.join(names[:12])}{' and more' if n > 12 else ''}: {seconds // 60}:{seconds % 60:02} in all, {shots}."]
+    n = len(videos)
+    lines = [f"# Style of {n} videos", *map(facts, videos[:12]), *([f"- and {n - 12} more"] if n > 12 else []), ""]
     if parted := split(videos):
-        side, why = parted
-        sides = [[videos[i] for i in side], [v for i, v in enumerate(videos) if i not in side]]
-        lines += ["", "**These look like two styles.** What parts them, group by group:"]
+        side_a, why = parted
+        sides = [[videos[i] for i in side_a], [v for i, v in enumerate(videos) if i not in side_a]]
+        lines += ["**These look like two styles.** What parts them, group by group:"]
         for letter, group in zip("AB", sides):
             own = {t.name: t.told for t in traits(group)} | {name: f"{KINDS[name][1]} {value}" for name, value, *_ in kinds(group)}
             lines.append(f"- {letter}: {', '.join(v.name for v in group)}. {'; '.join(own[name] for name in why if name in own)}")
         return "\n".join([*lines, "", "A middle of both would be a style nobody used. Run `pavfmt style` on each group alone."])
-    found, sorts = traits(videos), kinds(videos)
-    rows = [t for t in found if not t.absent]
-    steady = [t for t in rows if t.steady]
-    lines.append(f"{len(steady)} of {len(rows)} numbers stay close to their middle.")
-    if 2 * len(steady) < len(rows):
-        lines.append("That is little: this may not be one style.")
-    elif n > 3 and len(odd := [i for i in range(n) if apart(videos, i)]) == 1:
-        lines.append(f"{names[odd[0]]} is unlike the others. Leave it out for a clearer picture.")
+    found, sorts, close = traits(videos), kinds(videos), closeness(videos)
+    counted = f"{close} of 100 groups of {n} unrelated videos lie further apart"
+    lines.append(f"**They have a style in common**: {counted}." if close >= ONE else f"They are somewhat alike, no more: {counted}." if close >= 80 else f"**This may not be one style**: only {counted}.")
+    if n > 3 and len(odd := [i for i in range(n) if apart(videos, i)]) == 1:
+        lines.append(f"{videos[odd[0]].name} is unlike the others. Leave it out for a clearer picture.")
     if n < 10:
         lines.append(f"{n} videos are few: the next one by the same maker lies outside a range given here about {round(200 / (n + 1))} times in 100.")
+    rows = [t for t in found if not t.absent]
+    few = lambda holds, of: f", {holds} of {of}" if holds < of else ""
+    special, usual = [], []  # (group, text)
+    for t in rows:
+        if t.steady:
+            at = side(t, n)
+            (special if at else usual).append((NUMBERS[t.name].group, t.told + few(t.holds, t.of) + f": {at}" * bool(at)))
+    for name, value, holds, of in sorts:
+        if of - holds <= of // 4 and value not in ("yes", "none"):
+            odd_one, others = rare(holds, of, name, lambda s: s.kinds.get(name) and s.kinds[name] == value)
+            (special if odd_one else usual).append((KINDS[name][0], f"{KINDS[name][1]} {value}{few(holds, of)}" + f": {others}" * odd_one))
+    for thing in sorted({thing for v in videos for thing, count in v.things.items() if count}):
+        counts = [v.things[thing] for v in videos]
+        if (hits := sum(map(bool, counts))) > 1:
+            odd_one, others = rare(hits, n, thing, lambda s: thing in s.things)
+            group = "Cutting" if thing in THERE["Cutting"] or "fade" in thing else "Movement" if thing in THERE["Movement"] else "Effects"
+            (special if odd_one else usual).append((group, f"{thing} in {hits} of {n}, {'/'.join(map(str, counts[:12]))} times" + f": {others}" * odd_one))
     sure, maybe = habits(videos)
     line = lambda r: f"- {tell(r[0], r[2])}. In {len(r[1])} of {len(r[2])} videos" + (" with enough of both" if len(r[2]) < n else "")
-    lines += ["", "## Habits: together more often than luck explains, video after video", *(map(line, sure[:8]) if sure else ["- none that can be proven" + (" with so few videos" if n < 5 else "")])]
+    theirs = [r for r in sure if rare(len(r[1]), len(r[2]), r[0], lambda s: s.habits.get(key(r[0])))[0]]
+    lines += ["", "## Habits: together more often than luck explains, and more often than in unrelated videos", *(map(line, theirs[:8]) if theirs else ["- none that can be proven" + (" with so few videos" if n < 5 else "")])]
+    if common := [r for r in sure if r not in theirs]:
+        lines += ["", "## Together in these videos, and in most others: no habit of theirs", *map(line, common[:5])]
     if maybe:
         lines += ["", "## Seen in two or more, too few to call a habit", *map(line, maybe[:5])]
-    few = lambda holds, of: f", {holds} of {of}" if holds < of else ""
-    alike = [(NUMBERS[t.name].group, t.told + few(t.holds, t.of)) for t in steady]
-    alike += [(KINDS[name][0], f"{KINDS[name][1]} {value}{few(holds, of)}") for name, value, holds, of in sorts if of - holds <= of // 4 and value != "yes"]
-    lines += ["", "## Alike: the middle (lowest to highest). All videos lie near it, unless it says how many", *by_group(alike)]
+    lines += ["", "## What sets them apart: the middle video (lowest to highest), and unrelated videos", *(by_group(special) or ["- nothing that is steady and unusual"])]
+    lines += ["", "## Steady too, but so in many videos", *by_group(usual)] if usual else []
     differ = [(NUMBERS[t.name].group, t.told + (f", only in {len(t.values)} of {t.of}" if len(t.values) < t.of else "")) for t in rows if not t.steady]
     lines += ["", "## Changes from video to video: no target", *by_group(differ)] if differ else []
     once = [f"{thing} ({v.name})" for v in videos for thing, count in v.things.items() if count and not any(o.things[thing] for o in videos if o is not v)]
     lines += ["", f"In one video only: {', '.join(once[:8])}."] if once and n > 2 else []
-    never = [NUMBERS[t.name].label for t in found if t.absent and t.holds == t.of]
+    never = [NUMBERS[t.name].label for t in found if t.absent and t.holds == t.of] + [KINDS[name][1].rstrip(":") for name, value, holds, of in sorts if value == "none" and holds == of]
     lines += [f"In none of them: {', '.join(never)}."] if never else []
     unknown = [f"{group.lower()} ({', '.join(v.name for v in videos if group not in v.known)})" for group in STAGE if any(group not in v.known for v in videos)]
     lines += [f"Not measured, or no sound: {', '.join(unknown)}."] if unknown else []
-    lines.append("What these share may be common everywhere: only videos of other makers could tell.")
+    lines.append(f"The unrelated videos are {len(strangers())} of many kinds, most of them under a minute.")
     return "\n".join(lines)
 
 
@@ -453,7 +574,14 @@ def check(videos: list[Video], one: Video) -> str:
     group = min(sides, key=lambda side: len(outside(side, one)[0]))
     rows, compared = outside(group, one)
     against = f"the closer of two styles ({', '.join(v.name for v in group)})" if parted else f"the style of {len(group)} videos"
-    lines = [f"# {one.name} against {against}", f"{compared - len(rows)} of {compared} numbers fit. By luck up to {max(1, round(compared / 10))} would not."]
+    nearer, close = sum(distance(group, s) > distance(group, one) for s in strangers()) / len(strangers()), closeness(group)
+    lines = [f"# {one.name} against {against}"]
+    if close < 80:
+        lines.append(f"These {len(group)} videos have no style of their own: only {close} of 100 groups of unrelated videos lie further apart. So little can be said about whether one more fits.")
+    outlying = len(rows) / max(compared, 1)
+    word = "It fits in" if nearer >= 0.9 and outlying <= 0.2 else "It fits in part" if nearer >= 0.7 and outlying <= 0.4 else "**It does not fit in**"
+    lines.append(f"{word}: {10 * nearer:.0f} of 10 unrelated videos lie further from the middle of these. {compared - len(rows)} of {compared} numbers are in their range; by luck up to {max(1, round(compared / 10))} would not be.")
+    start = len(lines)
     for _, t in rows[:12]:
         n, value = NUMBERS[t.name], one.numbers[t.name]
         by = f"{value - t.middle:+.{n.digits}f}" if n.scale is None or not t.middle else f"{value / t.middle:.1f} times as much"
@@ -471,14 +599,24 @@ def check(videos: list[Video], one: Video) -> str:
             lines.append(f"- habit not kept: {met.hits} of {met.of} here. Theirs: {tell(name, could)}")
     new = [thing for thing, count in one.things.items() if count and not any(v.things[thing] for v in group)]
     lines += [f"- only here: {', '.join(new[:8])}"] if new else []
-    if len(lines) == 2:
-        lines.append("Nothing leaves the style.")
-    own = [t.steady for t in traits(group) if not t.absent]
-    if 2 * sum(own) < len(own):
-        lines.insert(2, f"That says little: only {sum(own)} of {len(own)} numbers stay close together in the {len(group)} videos themselves.")
+    if len(lines) == start:
+        lines.append("No single thing leaves the style.")
     if one.length < 20_000:
         lines.append("It is short: one shot more or less moves these numbers a lot.")
     return "\n".join(lines)
+
+
+def same_film(one: Video, two: Video) -> bool:
+    """The same film in two files: as long, with as many shots, and nothing measured differs by much."""
+    near = lambda a, b: abs(a - b) <= 0.03 * max(abs(a), abs(b), 1)
+    return near(one.length, two.length) and len(one.shots) == len(two.shots) and len(one.numbers) > 5 and one.numbers.keys() == two.numbers.keys() and all(near(v, two.numbers[name]) for name, v in one.numbers.items())
+
+
+def unfolded(given: list[str]) -> list[str]:
+    """Videos and packs as they are, and for a folder the packs in it."""
+    from .library import shelf
+
+    return [found for one in given for found in ([str(pack.folder) for pack in shelf(Path(one))[0]] if Path(one).is_dir() and not Path(one, "timeline.json").is_file() else [one])]
 
 
 def style(given: list[str], one: str | None = None) -> str:
@@ -486,7 +624,10 @@ def style(given: list[str], one: str | None = None) -> str:
     packs, more = {known(pack): pack for pack in map(Pack.open, given)}, Pack.open(one) if one else None
     if more:
         packs.pop(known(more), None)  # a video cannot be measured against itself
-    if len(packs) < 2:
-        raise SystemExit("A style needs two or more different videos: pavfmt style PACK PACK ...")
-    videos = [Video(pack.timeline) for pack in packs.values()]
-    return check(videos, Video(more.timeline)) if more else sheet(videos)
+    videos, doubles = [], []
+    for v in (Video(pack.timeline) for pack in packs.values()):
+        doubles += [f"{v.name} is {twin.name} once more, so it was left out."] if (twin := next((o for o in videos if same_film(o, v)), None)) else []
+        videos += [v] if not twin else []
+    if len(videos) < 2:
+        raise SystemExit("\n".join([*doubles, "A style needs two or more different videos: pavfmt style PACK PACK ..., or a folder with packs."]))
+    return "\n".join([check(videos, Video(more.timeline)) if more else sheet(videos), *doubles])

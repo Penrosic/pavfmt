@@ -308,8 +308,8 @@ TOOLS = {
     ),
     "style": Tool(
         "What videos have in common",
-        "What several videos of a channel, maker or series have in common: habits, numbers and ranges, best from five or more. Or where one more video leaves that style. Use it instead of comparing briefs yourself. Each has to be measured with watch first.",
-        {"videos": several("The videos, each as its path or its name.", located), "--check": text("One more video: where does it leave the style of the others?", located)},
+        "What several videos of a channel, maker or series have in common and unrelated videos do not: habits, numbers and ranges, best from five or more. Or whether one more video fits in. Use it instead of comparing briefs yourself. Each has to be measured with watch first.",
+        {"videos": several("The videos, each as its path or its name. A folder stands for all measured videos in it.", located), "--check": text("One more video: where does it leave the style of the others?", located)},
     ),
     "note": Tool(
         "Write down what you saw",

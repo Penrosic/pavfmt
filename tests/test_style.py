@@ -171,9 +171,49 @@ def test_check_says_where_a_video_leaves_and_by_how_much():
 
 
 def test_check_says_when_there_is_no_style_to_leave():
-    told = "That says little"
-    assert told in check([made(1), made(2, other=True), made(3, habit=0.9, on_beat=True, length=9000)], video(9, OTHER | {"zooms": 0.9}))
-    assert told not in check(many(5), made(20))
+    unlike = [style.Stranger({"shot": a, "pace": b, "loud": c, "music": d}, {"size": e}, [], {}) for a, b, c, d, e in ((0.4, 250, -9, 100, "close-up"), (12, 90, -30, 5, "long shot"))]
+    assert style.closeness(unlike) < 20 and style.closeness(many(3)) > 95
+    assert "It fits in:" in check(many(4), made(7)) and "It fits in:" not in check(many(4), made(7, other=True))
+    odd = [made(0), video(1, OTHER | {"shot": 300, "wpm": 90})]
+    assert "have no style of their own" in check(odd, made(3)) or style.closeness(odd) >= 80
+
+
+# Against unrelated videos
+
+
+def test_what_several_share_is_told_with_how_often_and_whether_others_have_it():
+    videos = many(3)
+    for v, count in zip(videos, (3, 1, 4)):
+        v.things = v.things | {"fade out": count, "impact": count}
+    try:
+        text = sheet(videos)
+    finally:
+        made.cache_clear()
+    apart = text.split("## What sets them apart")[1].split("##")[0]
+    assert "fade out in 3 of 3, 3/1/4 times: in " in apart and "impact in 3 of 3, 3/1/4 times" in apart
+
+
+def test_each_video_has_a_line_of_its_own():
+    lines = sheet(many(3)).splitlines()
+    assert lines[1].startswith("- v0.mp4: 0:30; 1080x1920; ") and "words from 0:0" in lines[1] and "music from 0:00" in lines[1]
+
+
+def test_what_most_videos_do_is_no_habit_of_a_maker(monkeypatch):
+    videos = many(5, habit=0.8)
+    usual = [s._replace(habits={"whoosh zoom": True}) for s in style.strangers()]
+    monkeypatch.setattr(style, "strangers", lambda: usual)
+    text = sheet(videos)
+    assert "none that can be proven" in text and "no habit of theirs" in text
+
+
+def test_the_same_film_twice_counts_once(tmp_path, capsys):
+    for name, seed in (("a.mp4", 1), ("b.mp4", 1), ("c.mp4", 2)):
+        row = video(seed, name=name, whole=True)
+        row["source"]["id"] = name
+        Pack(tmp_path / f"{name}.pavfmt", row).save()
+    main(["style", str(tmp_path)])  # a folder stands for the packs in it
+    told = capsys.readouterr().out
+    assert told.startswith("# Style of 2 videos") and "b.mp4 is a.mp4 once more" in told
 
 
 def test_check_compares_with_the_closer_of_two_styles():
