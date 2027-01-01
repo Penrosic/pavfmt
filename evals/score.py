@@ -5,7 +5,7 @@
 
 PREDICTIONS holds NAME.json or the pack NAME.mp4.pavfmt/ for each clip, in the form skills/watch-video/references/timeline.md describes.
 A true event counts once at most, and so does a predicted one. An event marked `optional` in the truth is not missed when absent, and more of the same inside its span is no false alarm.
-A hand-labelled truth lists kinds it leaves out under `unscored`, and marks words whose time is only rough `approx`.
+A hand-labelled truth lists kinds it leaves out under `unscored`, and marks words whose time is only rough `approx`. `unknown` lists [kind, from, to]: what is told there cannot be judged, elsewhere that kind is complete.
 """
 
 import argparse
@@ -13,6 +13,7 @@ import copy
 import json
 import re
 from collections import Counter, defaultdict
+from difflib import SequenceMatcher
 from pathlib import Path
 
 import numpy as np
@@ -112,6 +113,63 @@ def excused(true, guess):
     return alike and true["start"] - reach <= guess["start"] <= max(true["end"], true["start"] + reach)
 
 
+def inside(part, text):
+    """Whether nearly all letters of one text stand in another, in order and close together."""
+    a, b = plain(part).replace(" ", ""), plain(text).replace(" ", "")
+    if len(a) < 4:
+        return bool(a) and f" {plain(part)} " in f" {plain(text)} "
+    blocks = [m for m in SequenceMatcher(None, a, b, autojunk=False).get_matching_blocks() if m.size > 1]
+    return bool(blocks) and sum(m.size for m in blocks) >= 0.8 * len(a) and blocks[-1].b + blocks[-1].size - blocks[0].b <= 1.5 * len(a) + 2
+
+
+def regrouped(kind, real, said, found):
+    """Words that were told in other portions than in the truth: a block line by line, or two sentences as one. That is no mistake.
+
+    Returns hits for true events nobody was paired with, and which reports are no false alarm."""
+    reach, pairs, fine = REACH[kind], dict(found), set()
+    together = lambda t, g: g["start"] - reach < t["end"] and t["start"] - reach < g["end"]
+    hits = []
+    for i, t in enumerate(real):
+        parts = [j for j, g in enumerate(said) if j not in pairs.values() and together(t, g) and inside(g["data"].get("text", ""), t["data"]["text"])]
+        fine.update(parts)
+        if i in pairs:
+            continue
+        parts.sort(key=lambda j: (said[j]["data"].get("box") or [0, 0])[1] if kind == "text" else said[j]["start"])
+        early = [j for j in parts if said[j]["start"] <= min((said[k]["start"] for k in parts), default=0) + 2 * reach]
+        whole = " ".join(said[j]["data"]["text"] for j in parts)
+        if parts and inside(t["data"]["text"], whole) and abs(min(said[j]["start"] for j in early) - t["start"]) <= reach:
+            first = min((said[j] for j in early), key=lambda g: g["start"])
+            hits.append((i, {**first, "end": max(said[j]["end"] for j in parts), "data": {**first["data"], "text": whole, "box": None}}))
+            continue
+        for j, g in enumerate(said):  # told as one with something else
+            if abs(g["start"] - t["start"]) <= reach and inside(t["data"]["text"], g["data"].get("text", "")):
+                hits.append((i, {**g, "data": {**g["data"], "text": t["data"]["text"], "box": None}}))
+                fine.add(j)
+                break
+    return hits, fine
+
+
+def judged(truth, guess):
+    """kind -> (hits as (true, told) pairs, missed, false, whether the truth has none of it), for every kind the truth speaks of."""
+    unknown = truth.get("unknown", ())  # [kind, from, to]: what is told of this kind there is neither right nor wrong. Elsewhere the truth has all of it
+    left_out, found = set(truth.get("unscored", ())) - {kind for kind, *_ in unknown}, {}
+    for kind in ({e["kind"] for side in (truth, guess) for e in side["events"]} & set(REACH)) - left_out:
+        real = [e for e in truth["events"] if e["kind"] == kind]
+        said = [{"data": {}, **e} for e in guess["events"] if e["kind"] == kind]
+        pairs = pair(real, said, REACH[kind], unlike if kind not in ("beat", "word") else None)
+        spare = {i for i, e in enumerate(real) if e["data"].get("optional")}
+        more, fine = regrouped(kind, real, said, pairs) if kind in ("text", "speech") else ([], set())
+        hits = [(real[i], said[j]) for i, j in pairs if i not in spare] + [(real[i], g) for i, g in more if i not in spare]
+        met = {i for i, _ in (*pairs, *more)}
+        missed = [t for i, t in enumerate(real) if i not in spare and i not in met]
+        taken = {j for i, j in pairs if i not in spare} | fine
+        filmed = kind == "text" and truth.get("labelled") == "by hand"  # nobody lists every sign and every brand that gets into a filmed picture
+        cannot_tell = lambda g: filmed and g["data"].get("role") in ("scene", "mark") or any(k == kind and a - REACH[kind] <= g["start"] and g["end"] <= b + REACH[kind] for k, a, b in unknown)
+        false = [g for j, g in enumerate(said) if j not in taken and not any(excused(real[i], g) for i in spare) and not cannot_tell(g)]
+        found[kind] = hits, missed, false, not real
+    return found
+
+
 def score(pairs):
     """`pairs` maps a clip to (truth, prediction). Returns one report over all clips."""
     kinds = sorted({e["kind"] for t, _ in pairs.values() for e in t["events"]} & set(REACH))
@@ -120,23 +178,14 @@ def score(pairs):
     more = defaultdict(list)
     count = Counter()
     for truth, guess in pairs.values():
-        left_out = set(truth.get("unscored", ()))
-        for kind in kinds:
-            if kind in left_out:
+        for kind, (hits, missed, false, clean) in judged(truth, guess).items():
+            if kind not in tally:
                 continue
-            real = [e for e in truth["events"] if e["kind"] == kind]
-            said = [{"data": {}, **e} for e in guess["events"] if e["kind"] == kind]
-            found = pair(real, said, REACH[kind], unlike if kind not in ("beat", "word") else None)
-            spare = {i for i, e in enumerate(real) if e["data"].get("optional")}
-            hits = [(real[i], said[j]) for i, j in found if i not in spare]
             row = tally[kind]
             row["found"] += len(hits)
-            row["true"] += len(real) - len(spare)
-            taken = {j for i, j in found if i not in spare}
-            false = [g for j, g in enumerate(said) if j not in taken and not any(excused(real[i], g) for i in spare)]
-            row["said"] += len(taken) + len(false)
-            if not real:
-                row["clean clips"] += 1
+            row["true"] += len(hits) + len(missed)
+            row["said"] += len(hits) + len(false)
+            if clean:
                 row["false alarms"] += len(false)
             for t, g in hits:
                 starts[kind].append(late(t, g, "start"))
@@ -150,9 +199,11 @@ def score(pairs):
                         wrong[kind][f"{t['data'][name]} as {g['data'].get(name)}"] += 1
                 compare(kind, t["data"], g["data"], more, count)
             if kind == "text":
-                missed = [t for i, t in enumerate(real) if i not in spare and i not in {a for a, _ in found}]
                 count["characters"] += sum(len(plain(t["data"]["text"])) for t in missed)
                 count["character edits"] += sum(len(plain(t["data"]["text"])) for t in missed)
+        left_out = set(truth.get("unscored", ()))
+        for kind in tally:
+            tally[kind]["clean clips"] += kind not in left_out and not any(e["kind"] == kind for e in truth["events"])
         if "word" not in left_out:
             words(truth, guess, more, count)
         links(truth, guess, count, more)
@@ -384,6 +435,15 @@ def self_check(truths=None):
     for at, false in ((505, 0), (495, 0), (900, 1)):  # an optional beat is no false alarm when it is heard a little late or early
         heard = {"events": [event("beat1", "music", "beat", at)], "links": []}
         assert score({"a": (maybe, heard)})["events"]["beat"]["said"] == false, at
+    # A block told line by line, and a sentence told as two, are right. What is told where the truth is not known is neither right nor wrong.
+    line = lambda text, at, y=0: event("text1", "text", "text", at, 3000, text=text, box=[0, y, 9, 9])
+    block = {"events": [line("first line second line", 1000)], "links": []}
+    hits, missed, false, _ = judged(block, {"events": [line("first line", 1000), line("second line", 1100, 20), line("nonsense", 1000)]})["text"]
+    assert len(hits) == 1 and not missed and [g["data"]["text"] for g in false] == ["nonsense"]
+    shake = lambda at: event("camera1", "picture", "camera", at, at + 500, move="shake")
+    some = {"events": [shake(1000)], "links": [], "unscored": ["camera"], "unknown": [["camera", 3000, 5000]]}
+    hits, _, false, _ = judged(some, {"events": [shake(1000), shake(3200), shake(7000)]})["camera"]
+    assert len(hits) == 1 and [g["start"] for g in false] == [7000]
     print("self-check passed")
 
 

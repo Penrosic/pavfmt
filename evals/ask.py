@@ -39,7 +39,8 @@ know, give your best answer anyway and set "sure" to false. If the thing asked a
 {questions}
 
 Reply with only a JSON object: {{"q1": {{"answer": "...", "sure": true}}, ...}}. For a number give only the number, in the
-unit asked for. For a list of times give only the numbers, separated by spaces. For a multiple choice question give only the letter."""
+unit asked for. For a list of times give only the numbers, separated by spaces. For words that are to be written out give only
+these words, without labels or numbers before them. For a multiple choice question give only the letter."""
 
 STUDY = """The video is {box}/video.mp4. You may run ffmpeg and ffprobe and open pictures. Write only inside {box}.
 
@@ -112,6 +113,17 @@ def prepare(how: str, clip: str, data: Path, packs: Path | None, box: Path) -> s
     return MATERIAL[how].format(box=box, how="{how}")
 
 
+ONES = "zero one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen seventeen eighteen nineteen".split()
+TENS = "twenty thirty forty fifty sixty seventy eighty ninety".split()
+
+
+def spelled(text: str) -> str:
+    """Small numbers and signs in words, and no "um": 17% and seventeen percent are the same answer."""
+    say = lambda n: ONES[n] if n < 20 else TENS[n // 10 - 2] + (f" {ONES[n % 10]}" if n % 10 else "")
+    text = re.sub(r"(?<![\d.,])\d{1,2}(?![\d.,]*\d)", lambda m: say(int(m[0])), text.lower().replace("%", " percent").replace("&", " and "))
+    return re.sub(r"\b(u+m+|u+h+|e+r+m*)\b", " ", text)
+
+
 def right(check: dict, said: str) -> bool:
     """`times`: every one listed within `tol` and nothing extra. `words`: at most `errors` of the words wrong."""
     said = (" ".join(map(str, said)) if isinstance(said, list) else str(said)).strip().lower()
@@ -122,7 +134,7 @@ def right(check: dict, said: str) -> bool:
         )
     if check["type"] == "words":
         # Chinese and Japanese have no spaces: there every character counts as a word
-        want, got = (re.findall(r"[\u3040-\u9fff]|[^\W\u3040-\u9fff]+", re.sub(r"[^\w\s]", "", t.lower())) for t in (check["value"], said))
+        want, got = (re.findall(r"[\u3040-\u9fff]|[^\W\u3040-\u9fff]+", re.sub(r"[^\w\s]", "", spelled(t))) for t in (check["value"], said))
         same = sum(m.size for m in SequenceMatcher(None, want, got, autojunk=False).get_matching_blocks())
         return max(len(want), len(got)) - same <= check["errors"] * len(want)
     if check["type"] == "number":
@@ -134,7 +146,7 @@ def right(check: dict, said: str) -> bool:
     return all(map(found, check.get("must", []))) and not any(map(found, check.get("never", [])))
 
 
-def ask(command: str, model: str, effort: str, how: str, prompt: str, box: Path) -> dict:
+def ask(command: str, model: str, effort: str, how: str, prompt: str, box: Path, env: dict | None = None) -> dict:
     call = [shutil.which(command) or command, "-p", "--model", model, "--effort", effort, "--output-format", "stream-json", "--verbose"]
     call += ["--strict-mcp-config", "--no-session-persistence", "--setting-sources", "project", "--add-dir", str(box)]
     # Reading is allowed only inside the box: the answers are on the same disk.
@@ -143,7 +155,7 @@ def ask(command: str, model: str, effort: str, how: str, prompt: str, box: Path)
     call += ["--tools=" + ",".join(sorted({t.split("(")[0] for t in allowed}))]
     call += ["--allowedTools=" + ",".join(allowed)] if allowed else []
     start = time.time()
-    done = subprocess.run(call, input=prompt, capture_output=True, text=True, encoding="utf-8", cwd=box, timeout=1500)
+    done = subprocess.run(call, input=prompt, capture_output=True, text=True, encoding="utf-8", cwd=box, timeout=1500, env=env)
     lines = [json.loads(row) for row in done.stdout.splitlines() if row.startswith("{")]
     reply = next((row for row in reversed(lines) if row.get("type") == "result"), None)  # an earlier one may only say that it waits
     if not reply:
@@ -207,7 +219,7 @@ def test(clip: str, a: argparse.Namespace) -> str:
             material = material.replace("{how}", spent["text"])
         sound = ", pictures only" if a.how == "frames" else ""
         prompt = ASK.format(sound=sound, material=material, questions=listed)
-        reply = ask(a.command, a.model, a.effort, a.how, prompt, box)
+        reply = ask(a.command, a.model, a.effort, a.how, prompt, box, getattr(a, "env", None))
         reply = {k: spent.get(k, type(v)()) + v if k != "text" else v for k, v in reply.items()}
         reply["account"] = spent.get("text", "")
     found = re.search(r"\{.*\}", reply.pop("text"), re.S)
@@ -217,6 +229,8 @@ def test(clip: str, a: argparse.Namespace) -> str:
         said = said if isinstance(said, dict) else {"answer": said}
         q["said"], q["sure"] = said.get("answer"), said.get("sure")
         q["right"] = right(q["check"], q["said"] if q["said"] is not None else "")
+    if not reply["tokens_in"] or not answers:  # a limit cut it off: that is no wrong answer, it is none
+        return f"{clip} {a.how}: EMPTY, {reply['tokens_in']} tokens, not kept"
     target.write_text(json.dumps({"clip": clip, "how": a.how, **reply, "questions": questions}, indent=1), "utf-8")
     score = sum(q["right"] for q in questions)
     return f"{clip} {a.how}: {score}/{len(questions)} right, {reply['seconds']} s, {reply['tokens_in']} tokens"
