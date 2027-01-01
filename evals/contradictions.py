@@ -51,7 +51,7 @@ class Told:
 
     def __init__(self, timeline: dict, brief: str):
         self.timeline, self.source, self.sync = timeline, timeline["source"], timeline.get("sync") or {}
-        self.events = sorted((e for e in timeline["events"] if e.get("conf", 1) >= UNSURE), key=lambda e: e["start"])
+        self.events = sorted((e for e in timeline["events"] if e.get("conf", 1) >= UNSURE or e["kind"] == "music"), key=lambda e: e["start"])  # music is doubted for its tempo, not for being there
         self.by_id = {e["id"]: e for e in timeline["events"]}
         self.shots, self.tick, self.length = shots_of(timeline), 1000 / self.source["fps"], self.source["duration"]
         self.brief = brief
