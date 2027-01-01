@@ -83,6 +83,36 @@ def test_subtitles_of_a_meeting_name_the_voices_and_keep_the_stops_that_were_hea
     assert brief.person(names["V1"]) == "Ana Lindqvist is V1 (named in your file 0.00)"
 
 
+def test_a_voice_is_named_by_typing_it():
+    events, lines = script.put_right(spoken(*SAID), "V2 is Ben Okoro\nlumen fox -> LumenVox", "typed.txt")
+    assert lines[0] == "Who speaks: V2 is Ben Okoro." and "LumenVox" in told(events)[0][0]
+    assert [(e.data["name"], e.data["speaker"]) for e in events if e.kind == "name"] == [("Ben Okoro", "V2")]
+    with pytest.raises(ValueError, match="There is no voice V7 here. There are V1 and V2."):
+        script.put_right(spoken(*SAID), "V7 = Ana", "typed.txt")
+
+
+def test_a_word_file_is_read(tmp_path):
+    from zipfile import ZipFile
+
+    with ZipFile(tmp_path / "talk.docx", "w") as parts:
+        parts.writestr("word/document.xml", '<w:body><w:p><w:r><w:t>Salt &amp; </w:t></w:r><w:r><w:t xml:space="preserve">pepper.</w:t></w:r></w:p><w:p><w:r><w:t>Done.</w:t></w:r></w:p></w:body>')
+    assert script.plain(tmp_path / "talk.docx").split("\n")[:2] == ["Salt & pepper.", "Done."]
+
+
+def test_what_a_voice_sings_without_words_is_not_called_left_out():
+    events = spoken(("V1", "The song goes like this. It is made of oak and it has a lid."))
+    events[0].data["text"], text = "x", "The song goes like this. La la la la la. It is made of oak and it has a lid of 5 boards."
+    assert "“La la la la la”?" not in script.put_right(events, text, "a.txt")[1][1]
+    for e in events[6:]:
+        e.start, e.end = e.start + 3000, e.end + 3000
+    assert "“La la la la la”?" in script.put_right([*events, Event("voice", "gap", 2000, 3500)], text, "a.txt")[1][1]
+
+
+def test_numbers_in_words_and_in_digits_are_set_side_by_side():
+    _, lines = script.put_right(spoken(("V1", "La casa tiene 60 puertas y un techo de madera.")), "La casa tiene sesenta puertas y un techo de madera.", "a.txt")
+    assert "Numbers heard in digits, for you to compare, 1: 0.90 “60” for “sesenta”" in lines
+
+
 def test_a_voice_that_says_the_lines_of_two_people_gets_no_name():
     mixed = SUBTITLES.replace("about the new LumenVox", "about the new LumenVox").replace("<v Ana Lindqvist>about", "<v Carla Moreno>about")
     events, lines = script.put_right(spoken(*SAID), mixed, "meeting.vtt")
@@ -97,14 +127,15 @@ def test_a_voice_that_says_the_lines_of_two_people_gets_no_name():
         ("院子里的猫,爱晒太阳。", "script", [("院子里的猫,爱晒太阳。", "")]),
         ("kettle bee -> Kettleby", "terms", [("kettle bee -> Kettleby", "")]),
         ("It is here.\nRemember: take it home.", "script", [("It is here.", ""), ("Remember: take it home.", "")]),
-        ("ANA: Where is it?\n(laughs) Here?\nBEN: On the table.\nANA: Ah.", "script", [("Where is it?", "Ana"), ("(laughs) Here?", "Ana"), ("On the table.", "BEN:"), ("Ah.", "Ana")]),
+        ("ANA: Where is it?\n(laughs) Here?\nBEN: On the table.\nANA: Ah.", "script", [("Where is it?", "Ana"), ("Here?", "Ana"), ("On the table.", "Ben"), ("Ah.", "Ana")]),
+        ("INT. KITCHEN - DAY\n\nANA\nWhere is it?\n\nBEN (V.O.)\n(whispers)\nOn the table.\nI think.\n\nFADE OUT", "script", [("Where is it?", "Ana"), ("On the table.", "Ben"), ("I think.", "Ben")]),
+        ("Scene 1: the shed\nVISUAL: a saw\nWe cut a board. (smiles)\nSALE ENDS TODAY\nIt costs five (or six with tax) euros.", "script", [("We cut a board.", ""), ("SALE ENDS TODAY", ""), ("It costs five (or six with tax) euros.", "")]),
         ("0:04 Where is it? [music]\n[0:09] On the *table*.", "script", [("Where is it?", ""), ("On the table .", "")]),
         ("1\n00:00:01,000 --> 00:00:02,000\n{\\an8}<i>Where is it?</i>\n\n2\n00:00:02,000 --> 00:00:04,000\nWhere is it?\nAna Lindqvist: On the table.", "subtitles", [("Where is it?", ""), ("On the table.", "Ana Lindqvist")]),
     ],
 )
 def test_the_kind_of_a_file_is_told_by_what_is_in_it(text, kind, lines):
     found = script.read(text)
-    lines = [(said, who) if who != "BEN:" else ("BEN: On the table.", "Ana") for said, who in lines]  # a name that comes only once may be any word
     assert (found[0], [tuple(line) for line in found[1]]) == (kind, lines)
 
 

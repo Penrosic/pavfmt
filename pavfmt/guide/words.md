@@ -2,8 +2,9 @@
 
 For "our product is spelled X, fix the transcript", "did I say everything in my script?", "here are the subtitles of the meeting, who says what?". Do not mend files by hand or compare by eye: this does it, and keeps the measured times.
 
-    pavfmt words VIDEO script.txt                            a script, or subtitles (.srt, .vtt): told apart by what is in them
+    pavfmt words VIDEO script.txt                            a script (.txt, .docx), or subtitles (.srt, .vtt): told apart by what is in them
     pavfmt words VIDEO "Kettleby" "lumen fox -> Lumenvox"    names as they are spelled; with an arrow, what was heard for it
+    pavfmt words VIDEO "V1 is Nora"                          who a voice is
 
 It takes some seconds. The brief, `at`, `export` and the subtitles have the right words from then on, at the times that were measured, and the pack keeps what you gave it. For a video that is not measured yet: `pavfmt VIDEO --words script.txt`.
 
@@ -19,6 +20,9 @@ It takes some seconds. The brief, `at`, `export` and the subtitles have the righ
 - "?" behind one: the recogniser may have missed or misheard it. Do not call it left out: give the user the time to listen at.
 - "Said but not in it": added while speaking, or said twice.
 - "Small words": "the", "and". Not worth telling one by one.
+- "Numbers heard in digits": "60" for "sesenta" is the same. Name only those that differ.
+
+Names over or before the lines, scene lines, and remarks in brackets count as not said, as in a film script.
 
 A script that does not fit the video changes nothing, and says so.
 

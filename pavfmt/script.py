@@ -9,8 +9,10 @@ import re
 from bisect import bisect_left
 from collections import Counter, defaultdict
 from difflib import SequenceMatcher
+from html import unescape
 from pathlib import Path
 from typing import NamedTuple
+from zipfile import ZipFile, is_zipfile
 
 import numpy as np
 
@@ -30,6 +32,11 @@ CUE = re.compile(r"\d+:\d\d[.,]\d+\s*-->")
 STAMP = re.compile(r"^\W*\d{1,2}:\d\d(?::\d\d)?(?:[.,]\d+)?\b\W*")
 NOT_SAID = re.compile(r"<[^>]*>|\{[^}]*\}|\[[^\]]*\]|[♪♫*_>]")  # tags, and what is done instead of said
 WHO = re.compile(r"([^\W\d_][\w.'’-]*(?: [^\W\d_][\w.'’-]*){0,3}):\s+")
+# lines of a script that nobody says: where a scene is, what is seen, and remarks in brackets
+SEEN = re.compile(r"\W*(?:(?:INT|EXT|EST|I/E)\b[. /]|(?:FADE|CUT|DISSOLVE|SMASH|MATCH)\b.*\b(?:IN|OUT|TO)\b|(?:scene|act|szene|escena|scène|akt) \w+\b|(?:visuals?|video|b-?roll|sfx|fx|music|shot|camera|on[- ]screen|text on screen|super|title card|note|vo note|broll)\s*:)|\([^()]*\)$", re.I)
+ASIDE = re.compile(r"\((?:[^\s()]+ ?){1,2}\)")  # (smiles), (off screen)
+CAST = re.compile(r"[^\W\d_][\w.'’-]*(?: [\w.'’#-]+){0,3}(?: ?\([^()]*\))?")  # a line of capitals that is the name of who speaks next
+VOICE = re.compile(r"\s*(V\d+)\s*(?:\bis\b|=|->|=>|→)\s*(\S+(?: \S+){0,3})\s*", re.I)  # V1 is Nora
 OWNS = re.compile(r"['’]s(?=\W*$)")
 
 
@@ -122,6 +129,10 @@ def plain(file: Path) -> str:
     data = file.read_bytes()
     if data[:2] in (b"\xff\xfe", b"\xfe\xff"):  # as PowerShell writes it
         return data.decode("utf-16")
+    if file.suffix.lower() == ".docx" and is_zipfile(file):
+        with ZipFile(file) as parts:
+            text = parts.read("word/document.xml").decode("utf-8")
+        return "\n".join(unescape(re.sub("<[^>]+>", "", re.sub(r"<w:(?:br|tab)\b[^>]*>", " ", row))) for row in text.split("</w:p>"))
     if b"\0" in data[:1000] or data[:4] in (b"PK\x03\x04", b"%PDF"):
         raise SystemExit(f"{file.name} is not plain text. Save what it says as a .txt file and give that.")
     try:
@@ -147,20 +158,21 @@ def read(text: str) -> tuple[str, list[Line]]:
     subtitles = bool(CUE.search(text))
     if subtitles:
         blocks = re.split(r"\n\s*\n", text.replace("\r\n", "\n"))
-        rows = [row for block in blocks if CUE.search(block) for row in CUE.split(block, maxsplit=1)[1].split("\n")[1:]]
+        rows = [(row, "") for block in blocks if CUE.search(block) for row in CUE.split(block, maxsplit=1)[1].split("\n")[1:]]
     else:
-        rows = [STAMP.sub("", row) for row in text.splitlines() if not row.startswith("#")]
+        rows = cast([STAMP.sub("", row) for row in text.splitlines() if not row.startswith("#")])
     lines: list[Line] = []
-    for row in rows:
+    for row, who in rows:
         voice = re.match(r"\s*<v(?:\.\S+)? ([^>]+)>", row)
         arrow = not subtitles and ARROW.search(row)
         said = re.sub(r"^[-–•]\s*", "", " ".join((row if arrow else NOT_SAID.sub(" ", row)).split()))
         if said and not (subtitles and lines and said == lines[-1].text):  # some subtitles say each line twice
-            lines.append(Line(said, voice[1].strip() if voice else ""))
+            lines.append(Line(said, voice[1].strip() if voice else who))
     begins = [None if line.who else WHO.match(line.text) for line in lines]
     often = Counter(found[1] for found in begins if found)
+    people = max(often.values(), default=0) > 1  # where one has lines, one in capitals with a single line is somebody too
     for i, found in enumerate(begins):
-        if found and (often[found[1]] > 1 or " " in found[1] and found[1].istitle()):  # "Remember:" is no name
+        if found and (often[found[1]] > 1 or people and found[1].isupper() or " " in found[1] and found[1].istitle()):  # "Remember:" is no name
             lines[i] = Line(lines[i].text[found.end() :], found[1].title() if found[1].isupper() else found[1])
         elif i and not subtitles and not lines[i].who:
             lines[i] = Line(lines[i].text, lines[i - 1].who)
@@ -168,6 +180,24 @@ def read(text: str) -> tuple[str, list[Line]]:
     if not subtitles and not any(line.who for line in lines) and all(short(term) for line in lines for term in terms_in(line)):
         return "terms", lines
     return "subtitles" if subtitles else "script", lines
+
+
+def cast(rows: list[str]) -> list[tuple[str, str]]:
+    """The lines of a script that are said. The first one under a line that is only a name has that name."""
+    rows = [ASIDE.sub(" ", row) for row in rows if not SEEN.match(row.strip()) or ARROW.search(row)]
+    name = lambda row: row.strip().isupper() and CAST.fullmatch(row.strip()) and not row.strip().endswith((".", "!", "?", ":"))
+    called = lambda row: bare(row.split("(")[0]).title()
+    over = [called(row) for row, below in zip(rows, rows[1:]) if name(row) and below.strip() and not name(below)]
+    if len(over) < 2:  # one may be a title
+        return [(row, "") for row in rows]
+    said, who = [], ""
+    for row in rows:
+        if name(row) and called(row) in over:
+            who = called(row)
+        elif row.strip():
+            said.append((row, who))
+            who = ""
+    return said
 
 
 def terms_in(line: Line) -> list[str]:
@@ -179,6 +209,12 @@ def put_right(events: list[Event], text: str, name: str, part: bool = False) -> 
     """The events with the words as they are written in `text`, and what to tell about it. `part`: only some of the video was measured.
 
     ValueError when the two have nothing to do with each other."""
+    called = {found[1].upper(): found[2] for row in text.splitlines() if (found := VOICE.fullmatch(row))}
+    if called:
+        told = [f"{voice} is {who}" for voice, who in called.items() if (events := name_voice(events, voice, who))]
+        rest = "\n".join(row for row in text.splitlines() if not VOICE.fullmatch(row))
+        events, more = put_right(events, rest, name, part) if rest.strip() else (events, [])
+        return events, [f"Who speaks: {', '.join(told)}.", *more]
     kind, lines = read(text)
     heard = [u for e in ordered(events, "word") for u in units(e)]
     shown = [(u, line.who) for line in lines for u in units(Event("text", "text", 0, 0, data={"text": line.text}))]
@@ -187,7 +223,8 @@ def put_right(events: list[Event], text: str, name: str, part: bool = False) -> 
     found = None
     if kind != "terms" or len(shown) > len(heard) / 2 and not ARROW.search(text):  # a script may have short lines without a stop
         try:
-            found = by_script([u for u, _ in shown], heard, name, "subtitles" if kind == "subtitles" else "a script", part)
+            unread = [(e.start, e.end) for e in events if e.kind in ("gap", "singing")]
+            found = by_script([u for u, _ in shown], heard, name, "subtitles" if kind == "subtitles" else "a script", part, unread)
         except ValueError:
             if kind != "terms":
                 raise
@@ -225,7 +262,8 @@ def bare(text: str) -> str:
 # ---- a script or subtitles
 
 
-def by_script(shown: list[Unit], heard: list[Unit], name: str, kind: str, part: bool) -> Found:
+def by_script(shown: list[Unit], heard: list[Unit], name: str, kind: str, part: bool, unread: list[tuple[float, float]] = []) -> Found:
+    """`unread` are stretches with a voice of which no word was made out."""
     edits = lined_up(shown, heard)
     in_runs = sum(len(joined(shown[a:b])) for how, a, b, _, _ in edits if how == "equal" and b - a >= RUN)
     fits = in_runs / min(len(joined(shown)), len(joined(heard)))
@@ -234,7 +272,8 @@ def by_script(shown: list[Unit], heard: list[Unit], name: str, kind: str, part: 
     written = {"case": not any(c.islower() for u in shown for c in u.text), "stops": sum(bool(STOPS.search(u.text)[0]) for u in shown) < len(shown) / 20}
     agreed = {id(u.of) for how, a, b, _, _ in edits if how == "equal" for u in shown[a:b]}
     found, small = Found({}, [], [], []), Counter()
-    missing, other, added = [], [], []
+    missing, other, added, digits = [], [], [], []
+    numeral = lambda units: any(c.isdigit() for u in units for c in u.text)
 
     def take(ours: list[Unit], theirs: list[Unit]) -> None:
         """Writes the one for the other."""
@@ -251,16 +290,18 @@ def by_script(shown: list[Unit], heard: list[Unit], name: str, kind: str, part: 
             found.right.update({id(u): [] for u in theirs} | {id(theirs[0]): new})
         found.same.extend((u, theirs[0]) for u in ours)
 
-    def apart(ours: list[Unit], theirs: list[Unit], at: float) -> None:
+    def apart(ours: list[Unit], theirs: list[Unit], at: float, until: float) -> None:
         """Takes down what stands in only one of the two, or otherwise in each."""
         theirs = [u for u in theirs if not u.of.data.get("filler")]
         if max(len(joined(ours)), len(joined(theirs))) <= SMALL:
             small.update(u.key for u in ours or theirs)
+        elif ours and theirs and len(ours) <= 4 and len(theirs) <= 4 and numeral(ours) != numeral(theirs):
+            digits.append(f"{clock(theirs[0].start)} “{phrase(theirs)}” for “{phrase(ours)}”")
         elif ours and theirs and max(len(ours), len(theirs)) <= 3 * min(len(ours), len(theirs)):
             doubt = "?" if min(u.of.conf for u in theirs) < 0.9 else ""
             other.append(f"{clock(theirs[0].start)} “{phrase(theirs)}” in place of “{phrase(ours)}”{doubt}")
         else:
-            missing.extend([f"{clock(at)} “{phrase(ours)}”{'?' if len(ours) == 1 else ''}"] if ours else [])  # one word is easily not heard
+            missing.extend([f"{clock(at)} “{phrase(ours)}”{'?' if len(ours) == 1 or any(a < until and b > at for a, b in unread) else ''}"] if ours else [])  # one word is easily not heard
             added.extend([f"{clock(theirs[0].start)}-{clock(theirs[-1].end)} “{phrase(theirs)}”"] if theirs else [])
 
     for n, (how, a, b, c, d) in enumerate(edits):
@@ -269,13 +310,13 @@ def by_script(shown: list[Unit], heard: list[Unit], name: str, kind: str, part: 
                 take(shown[i : i + 1], heard[k : k + 1])
         elif not (part and how == "delete" and n in (0, len(edits) - 1)):  # else it is said before or after the part
             for i, j, k, l in [*overlay(shown, heard, (a, b, c, d), agreed), (b, b, d, d)]:
-                apart(shown[a:i], heard[c:k], heard[c - 1].end if c else 0)
+                apart(shown[a:i], heard[c:k], heard[c - 1].end if c else 0, heard[k].start if k < len(heard) else float("inf"))
                 if i < j:
                     take(shown[i:j], heard[k:l])
                 a, c = j, l
     share = sum(len(u.key) for u, _ in found.same) / len(joined(shown))
     found.told.append(f"{name} was read as {kind}. {'All' if share > 0.995 else f'{share:.0%}'} of it is said{' in this part' if part else ''}, and its spelling is used now.")
-    found.told.extend(f"{title}, {len(rows)}: {' · '.join(rows)}" for title, rows in (("In it but not said", missing), ("Something else said", other), ("Said but not in it", added)) if rows)
+    found.told.extend(f"{title}, {len(rows)}: {' · '.join(rows)}" for title, rows in (("In it but not said", missing), ("Something else said", other), ("Said but not in it", added), ("Numbers heard in digits, for you to compare", digits)) if rows)
     if any(row.endswith("?") for row in missing + other):
         found.told.append("“?”: it may have been said and not been heard right. Listen there before you call it left out.")
     found.told.extend([f"Small words left out, added or changed: {sum(small.values())}, such as “{next(iter(small))}”. They may be misheard."] if small else [])
@@ -336,19 +377,20 @@ PIECES = [(1, 1), (1, 2), (2, 1), (1, 3), (3, 1), (2, 2), (2, 3), (3, 2)]  # wor
 
 
 def overlay(shown: list[Unit], heard: list[Unit], block: tuple[int, int, int, int], agreed: set[int]) -> list[tuple[int, int, int, int]]:
-    """The pieces of a stretch that differs which are the same words, misheard: the choice that explains the most letters."""
+    """The pieces of a stretch that differs which are the same words, misheard: the choice that explains the most letters, and those best that are most alike."""
     a, b, c, d = block
     if a == b or c == d or (b - a) * (d - c) > 10_000:
         return []
     for u in shown[a:b]:
         u.start, u.end = heard[c].start, heard[d - 1].end
+    letters_in = lambda i, j, k, l: len(joined(shown[i:j]) + joined(heard[k:l]))
     best, came = np.zeros((b - a + 1, d - c + 1)), {}
     for i in range(b - a + 1):
         for k in range(d - c + 1):
             ways = [(best[i - 1, k], (1, 0))] * (i > 0) + [(best[i, k - 1], (0, 1))] * (k > 0)
             for p, q in PIECES:
                 if p <= i and q <= k and (gain := same_word(shown, heard, a + i - p, a + i, c + k - q, c + k, agreed)):
-                    ways.append((best[i - p, k - q] + gain, (p, q)))
+                    ways.append((best[i - p, k - q] + gain**2 / letters_in(a + i - p, a + i, c + k - q, c + k), (p, q)))
             best[i, k], came[i, k] = max(ways, default=(0, (0, 0)))
     found, i, k = [], b - a, d - c
     while i or k:
@@ -361,7 +403,7 @@ def overlay(shown: list[Unit], heard: list[Unit], block: tuple[int, int, int, in
         if (piece[0], piece[2]) != (chains[-1][-1][1], chains[-1][-1][3]):
             chains.append([])
         chains[-1].append(piece)
-    near = lambda i, j, k, l: same_word(shown, heard, i, j, k, l, agreed) / len(joined(shown[i:j]) + joined(heard[k:l]))
+    near = lambda *piece: same_word(shown, heard, *piece, agreed) / letters_in(*piece)
     alone = lambda chain: min((near(*piece) for piece in chain if not tiny(shown[slice(*piece[:2])])), default=0) < 0.8  # by chance a word is a little like some other
     return [(i, j, k, l) for n, chain in enumerate(chains) if n in (0, len(chains) - 1) or not alone(chain) for i, j, k, l in chain if i < j]
 
@@ -373,6 +415,8 @@ def same_word(shown: list[Unit], heard: list[Unit], i: int, j: int, k: int, l: i
     if one == two:
         return len(one) + len(two)
     if max(len(one), len(two)) > 2 * min(len(one), len(two)):
+        return 0
+    if any(b.start - a.end > 500 or a.of.data.get("speaker") != b.of.data.get("speaker") for a, b in zip(theirs, theirs[1:])):  # nobody says a word like that
         return 0
     near = SequenceMatcher(None, one, two, autojunk=False).ratio()
     spelling = sound(one) == sound(two) and near > 0.8 and len(one) > 4  # colour for color, but not woman for women
@@ -474,17 +518,26 @@ def name_voices(events: list[Event], same: list[tuple[Unit, Unit]], who: dict[in
         if most < 0.8 * total:
             mixed.append(f"{voice} says lines of {listed([n for n, _ in names.most_common(4)])}: their voices were not told apart")
             continue
-        at = next(e.start for e in ordered(events, "speech") if e.data.get("speaker") == voice)
-        sign = {"sign": "given", "at": round(at)}
-        known = [e for e in events if e.kind == "name" and e.data.get("speaker") == voice]
-        akin = next((e for e in known if {letters(w) for w in e.data["name"].split()} & {letters(w) for w in name.split()}), None)
-        for e in known:
-            if e is not akin:  # the face may still be his
-                del e.data["speaker"]
-        events = [e for e in events if e.kind != "name" or e.data.get("speaker") or e.data.get("person")]
-        if akin:
-            akin.data |= {"name": name, "sure": True, "signs": [*(s for s in akin.data["signs"] if s["sign"] != "given"), sign]}
-        else:
-            events.append(Event("picture", "name", at, at, 1.0, 0, "given", {"name": name, "sure": True, "signs": [sign], "speaker": voice}))
+        events = name_voice(events, voice, name)
         told.append(f"{voice} is {name}")
     return events, [f"Who speaks: {'. '.join([*([', '.join(told)] if told else []), *mixed])}."] if told or mixed else []
+
+
+def name_voice(events: list[Event], voice: str, name: str) -> list[Event]:
+    """Gives a voice the name that the user has for it, for sure."""
+    at = next((e.start for e in ordered(events, "speech") if e.data.get("speaker") == voice), None)
+    if at is None:
+        there = sorted({e.data["speaker"] for e in events if e.kind == "speech" and e.data.get("speaker")})
+        raise ValueError(f"There is no voice {voice} here. {f'There are {listed(there)}.' if there else 'Voices were not told apart.'}")
+    sign = {"sign": "given", "at": round(at)}
+    known = [e for e in events if e.kind == "name" and e.data.get("speaker") == voice]
+    akin = next((e for e in known if {letters(w) for w in e.data["name"].split()} & {letters(w) for w in name.split()}), None)
+    for e in known:
+        if e is not akin:  # the face may still be his
+            del e.data["speaker"]
+    events = [e for e in events if e.kind != "name" or e.data.get("speaker") or e.data.get("person")]
+    if akin:
+        akin.data |= {"name": name, "sure": True, "signs": [*(s for s in akin.data["signs"] if s["sign"] != "given"), sign]}
+    else:
+        events.append(Event("picture", "name", at, at, 1.0, 0, "given", {"name": name, "sure": True, "signs": [sign], "speaker": voice}))
+    return events
