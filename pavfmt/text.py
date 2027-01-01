@@ -50,6 +50,7 @@ FULL = 15  # small lines on screen from which on only what stays and reads well 
 WIDE = "\u3040-\u30ff\u3400-\u9fff\uf900-\ufaff"  # scripts written without spaces: each sign counts as a word
 WORD = re.compile(rf"[{WIDE}]|[^\s{WIDE}]+")
 NUMBER = re.compile(r"\d(?:[\d.,:]*\d)?")
+FORM = re.compile(r"\d+([.,]\d+)?|\d{1,3}([.,]\d{3})+([.,]\d+)?|\d+(:\d\d)+([.,:]\d+)?")  # how a number or a clock is written
 LOST = 400  # ms a line can go unread, twice or more, and still be the same one
 PAUSE = 10_000  # ms between two captions of one lane
 TICK = 1100  # ms a number that runs shows one value at most. Slower ones are texts that follow each other
@@ -293,7 +294,7 @@ def stroke_changes(job: Job, start: int = 0, end: int | None = None) -> np.ndarr
     else:
         width = round(media.width * min(1, GATE / min(media.width, media.height)))
         pictures = ((f.index, f.image) for f in media.frames(width=width, fmt="gray", pick=span))
-    found, before, last, drift, near = None, None, None, 0.0, np.ones((3, 3), np.uint8)
+    found, before, last, drift, near, single = None, None, None, 0.0, np.ones((3, 3), np.uint8), []
     for i, picture in pictures:
         h, w = picture.shape
         if found is None:
@@ -316,8 +317,20 @@ def stroke_changes(job: Job, start: int = 0, end: int | None = None) -> np.ndarr
             places = cv2.resize(np.float32(fresh), found.shape[:0:-1], interpolation=cv2.INTER_AREA) > 0.14
             if places.sum() >= 2:
                 found[i - start] = places
+            elif places.any():
+                single.append((i - start, *(int(v[0]) for v in np.nonzero(places))))
         before, last = now, picture
+    for i, y, x in _creeping(single, round(500 / media.frame_ms)):
+        found[i, y, max(0, x - 1) : x + 1] = True
     return np.zeros((len(span), 1, 1), bool) if found is None else found
+
+
+def _creeping(single: list[tuple[int, int, int]], pause: int) -> list[tuple[int, int, int]]:
+    """Of changes in one place alone those that go on along a row: small letters that are typed. A cursor that blinks stays where it is."""
+    def goes_on(a: tuple[int, int, int], b: tuple[int, int, int]) -> bool:
+        return 0 < abs(a[0] - b[0]) <= pause and abs(a[1] - b[1]) <= 1 and 0 < abs(a[2] - b[2]) <= 4
+
+    return [a for k, a in enumerate(single) if sum(goes_on(a, b) for b in single[max(0, k - 8) : k + 9]) > 1]
 
 
 def reading_frames(places: np.ndarray, frame_ms: float) -> list[int]:
@@ -842,6 +855,7 @@ class Track:
     crowd: int = 0  # small lines on screen with it
     counts: dict | None = None  # first and last value and speed of a number that runs
     rolls: dict | None = None  # way and speed of a line that runs through the picture
+    fixed: bool = False  # a mark that stands there through most of the video, whatever is shown
     adrift: bool = False  # it never rests in a picture that is drawn
     filmed: bool = False  # print in the scene: it comes and goes with the picture, not in a style of its own
 
@@ -1185,6 +1199,8 @@ def _counted(job: Job, chain: list[Track], more: list[tuple[int, str, np.ndarray
     printed = np.array([NUMBER.findall(text) for _, text in seen])
     which = int(np.argmax([len(set(column)) for column in printed.T]))
     said = [str(n) for n in printed[:, which]]
+    if sum(not FORM.fullmatch(n) for n in said) > 0.25 * len(said):
+        return None  # a list of figures, or one number that is hard to read
     counts: dict = {}
     kept = _steady(said, [times[f] for f, _ in seen])
     if kept:
@@ -1285,11 +1301,11 @@ def follow(job: Job, tracks: list[Track]) -> None:
         if not ratio or line.height / ratio < READABLE:
             closer.append((a, b, track, how, line))
             continue
-        follower, more = Follower(track, line, {i: small[i] for i in range(a, b + 1)}, ratio, cuts, drift), longer
+        follower, more = Follower(track, line, {i: small[i] for i in range(a, b + 1)}, ratio, cuts, drift, media.frame_ms), longer
         told = follower.settle(how)
         while how == "leave" and b < min(track.last, total - 1) and (more == longer or follower.held > 0.5):  # no longer read, but still there
             b, more = min(b + more, total - 1), 2 * more
-            follower = Follower(track, line, {i: small[i] for i in range(a, b + 1)}, ratio, cuts, drift)
+            follower = Follower(track, line, {i: small[i] for i in range(a, b + 1)}, ratio, cuts, drift, media.frame_ms)
             told = follower.settle(how)
         if not told and line.height > SMALL * min(media.width, media.height):
             closer += [(a, b, *w[2:]) if w[3] == how == "leave" else w for w in work if w[2] is track and (w[3] == "leave") == (how == "leave")]
@@ -1301,7 +1317,7 @@ def follow(job: Job, tracks: list[Track]) -> None:
         held[frame.index] = frame.image
         while closer and closer[0][1] <= frame.index:
             a, b, track, how, line = closer.popleft()
-            Follower(track, line, {i: held[i] for i in range(a, b + 1) if i in held}, media.width / width, cuts, drift).settle(how, True)
+            Follower(track, line, {i: held[i] for i in range(a, b + 1) if i in held}, media.width / width, cuts, drift, media.frame_ms).settle(how, True)
         oldest = min((w[0] for w in closer), default=frame.index)
         for i in [i for i in held if i < oldest]:
             del held[i]
@@ -1459,13 +1475,18 @@ def lay(job: Job, tracks: list[Track]) -> list[Track]:
         stands[id(track)] = None if track.filmed or line.height / ratio < 2 else _stands(track, follower, small)
         if stands[id(track)] is False and not _goes_along(track, follower, small):
             over.add(id(track))
+    for track in (t for t in tracks if t.counts and not t.filmed and len(t.lines) > 2):
+        places = np.array([(x.found[:2] + x.found[2:]) / 2 if x.found is not None else x.middle for x in track.lines])
+        if np.ptp(places, axis=0).max() > 0.6 * track.full.tall and _footage(small[_resting(track).frame]):
+            track.filmed = True  # the display of a thing that is carried about
     sure = [t for t in tracks if stands.get(id(t))]
     for track in (t for t in tracks if stands.get(id(t)) is False and not any(_in_series(t, o) for o in sure)):
         track.filmed = id(track) not in over and track.crowd <= FULL and _footage(small[_resting(track).frame]) and _on_things(_resting(track))
         track.adrift = not track.filmed
         track.enter, track.exit = (way if way != "slide" else "cut" for way in (track.enter, track.exit))  # it never comes to rest: that is the picture moving
     for track in sure:
-        if _belongs_to(track, [0, *cuts, len(small)], tracks) and _footage(small[_resting(track).frame]):
+        board = _dull(_resting(track)) and not any(_in_series(track, o) for o in sure if o is not track) and any(o.filmed and (_beside(track, o, cuts) or _says_it_too(track, o, cuts)) for o in tracks)
+        if (board or _belongs_to(track, [0, *cuts, len(small)], tracks)) and _footage(small[_resting(track).frame]):
             track.filmed, stands[id(track)] = True, None
     sure = [t for t in sure if not t.filmed]
     for track in list(tracks):  # a second text in the place of one that stands there
@@ -1484,6 +1505,7 @@ def lay(job: Job, tracks: list[Track]) -> list[Track]:
             track.enter = track.exit = "cut"
             track.words = [(w, track.first) for w, _ in track.words]
             track.adrift = False
+    tracks = _fixed(tracks, stands, small, ratio, cuts, drift, round(8000 / job.media.frame_ms))
     return _carried_on(tracks, stands, small, ratio, cuts, drift, round(2500 / job.media.frame_ms))
 
 
@@ -1507,8 +1529,19 @@ def _belongs_to(track: Track, edges: list[int], tracks: list[Track]) -> bool:
     fills = any(abs(track.first - a) <= 2 and abs(track.last - b) <= 2 for a, b in zip(edges, edges[1:])) and len(edges) > 2
     if not fills or any(_in_series(track, o) for o in tracks if o is not track):
         return False
-    grey = cv2.cvtColor(_resting(track).crop, cv2.COLOR_BGR2GRAY)
-    return float(np.percentile(grey, 97)) - float(np.percentile(grey, 3)) < 120 and _on_things(_resting(track))
+    return _dull(_resting(track)) and _on_things(_resting(track))
+
+
+def _dull(line: Line) -> bool:
+    """Whether letters and ground have the light of a thing, not the full light and dark of a graphic."""
+    grey = cv2.cvtColor(line.crop, cv2.COLOR_BGR2GRAY)
+    return float(np.percentile(grey, 97)) - float(np.percentile(grey, 3)) < 120
+
+
+def _says_it_too(one: Track, two: Track, cuts: list[int]) -> bool:
+    """Whether two lines say the same in one shot, as posters side by side do."""
+    alike = SequenceMatcher(None, _plain(one.full.text), _plain(two.full.text), False).ratio() > 0.75
+    return alike and not any(min(one.last, two.last) < c <= max(one.first, two.first) for c in cuts)
 
 
 def _goes_along(track: Track, follower: Follower, small: np.ndarray) -> bool:
@@ -1541,15 +1574,16 @@ def _stands(track: Track, follower: Follower, small: np.ndarray) -> bool | None:
     asked = [i for i in np.unique(np.linspace(begin, end - 1, 14).astype(int)) if abs(i - home) > 2]
     if len(asked) < 3:
         return None
-    moved = [i for i in asked if not follower.unmoved(small[i])]
-    if len(moved) <= 0.4 * len(asked):
+    moved = [i for i in asked if not follower.unmoved(small[i], 0.1)]  # one pixel aside shows in the letters' edges
+    if len(moved) <= 0.15 * len(asked):
         return True
     reach = max(6, int(0.06 * max(small.shape[1:])))
     found = [follower.find(small[i], follower.box, np.zeros(2), reach) for i in moved]
     places = [place for like, _, place in found if like > 0.6] + [np.zeros(2)] * (len(asked) - len(moved))
     usual = np.median(places or [np.zeros(2)], axis=0)  # the line may have been read on its way there
-    still = len(asked) - len(moved) + sum(bool(like > 0.4 and np.abs(place - usual).max() <= 1) for like, _, place in found)
-    return still >= 0.6 * len(asked)
+    there = [float(np.abs(place - usual).max()) for place in [p for like, _, p in found if like > 0.4] + [np.zeros(2)] * (len(asked) - len(moved))]
+    near = sum(away <= 1 for away in there)
+    return near >= 0.6 * len(asked) and sum(away < 0.6 for away in there) >= 0.85 * near  # a thing that is held still wanders a little all the same
 
 
 def _in_series(one: Track, two: Track) -> bool:
@@ -1595,6 +1629,43 @@ def _beside(one: Track, two: Track, cuts: list[int]) -> bool:
     return bool(together and apart < 2.5 * max(a.height, b.height) and not any(min(one.first, two.first) < c < max(one.last, two.last) for c in cuts))
 
 
+def _fixed(tracks: list[Track], stands: dict, small: np.ndarray, ratio: float, cuts: list[int], drift: np.ndarray, long: int) -> list[Track]:
+    """A mark or a logo that keeps its place through several shots is one text from the first to the last frame that shows
+    its letters, however seldom it could be read, and is told by what was read there most."""
+    gone: set[int] = set()
+    asked = np.unique(np.linspace(0, len(small) - 1, 40).astype(int))
+    for track in sorted((t for t in tracks if stands.get(id(t))), key=lambda t: -sum(x.conf**4 for x in _looks(t)) * len(_plain(t.full.text))):
+        line = _resting(track)
+        if id(track) in gone or track.counts or len(small) < long:
+            continue
+        follower = Follower(track, line, {line.frame: small[line.frame]}, ratio, cuts, drift)
+        there = [int(i) for i in asked if follower.find(small[i], follower.box, np.zeros(2), 0)[0] > 0.6]
+        if len(there) < 3:
+            continue
+        first, last = there[0], there[-1]
+        within = sum(first <= i <= last for i in asked)
+        if last - first < long or len(there) < 0.75 * within or not any(first < c <= last for c in cuts) or last - first < 1.2 * (track.last - track.first):
+            continue
+        while first > 0 and _there_still(follower, small[first - 1]):
+            first -= 1
+        while last + 1 < len(small) and _there_still(follower, small[last + 1]):
+            last += 1
+        gone |= {id(o) for o in tracks if o is not track and id(o) not in gone and not o.filmed and _covered(o.full.box, line.box) > 0.5 and first - 5 <= o.first and o.last <= last + 6}
+        if first < track.first:
+            track.enter, track.ready = "cut", 0
+        if last + 1 > track.last:
+            track.exit, track.back = "cut", None
+        track.first, track.last = min(first, track.first), max(last + 1, track.last)
+        track.words = [(w, track.first) for w, _ in track.words]
+        track.fixed = track.last - track.first > 0.6 * len(small)
+    return [t for t in tracks if id(t) not in gone]
+
+
+def _looks(track: Track) -> list[Line]:
+    """Its readings without those that were only carried on."""
+    return [x for k, x in enumerate(track.lines) if not k or x.conf != track.lines[k - 1].conf or x.text != track.lines[k - 1].text]
+
+
 def _carried_on(tracks: list[Track], stands: dict, small: np.ndarray, ratio: float, cuts: list[int], drift: np.ndarray, patience: int) -> list[Track]:
     """A graphic that stands is there as long as its letters are, also where no look could read it. What was read in its
     place meanwhile is the same text."""
@@ -1619,6 +1690,7 @@ def _carried_on(tracks: list[Track], stands: dict, small: np.ndarray, ratio: flo
             more = [o for o in more if SequenceMatcher(None, _plain(o.full.text), _plain(line.text)).ratio() > 0.7 and (o.first <= last + 2 or _hangs_on(follower, small, last, o))]
             gone |= {id(o) for o in more}
             taken += more
+            track.best = max([track.full, *(o.full for o in more)], key=lambda x: (x.conf > 0.9, len(_plain(x.text)), x.conf))  # the whole line, not what was typed of it so far
             if not more or max(o.last for o in more) - 1 <= last:
                 break
             last = max(o.last for o in more) - 1
@@ -1635,7 +1707,7 @@ def _carried_on(tracks: list[Track], stands: dict, small: np.ndarray, ratio: flo
 class Follower:
     """One line compared with itself over a run of frames."""
 
-    def __init__(self, track: Track, line: Line, frames: dict[int, np.ndarray], ratio: float, cuts: list[int], drift: np.ndarray):
+    def __init__(self, track: Track, line: Line, frames: dict[int, np.ndarray], ratio: float, cuts: list[int], drift: np.ndarray, beat: float = 1000 / 30):
         self.track, self.line, self.ratio, self.frames, self.cuts, self.drift = track, line, ratio, frames, cuts, drift
         self.home = self.frames[line.frame]
         self.box = self._cells(line.box, 2)
@@ -1649,6 +1721,7 @@ class Follower:
         self.power: dict[int, float] = {}
         self.less: dict[int, Follower] = {}  # smaller copies to try sizes in
         self.held = 1.0  # strength in the last frame that shows it
+        self.beat = beat
         self.under = self._bare_picture(cuts)
 
     @cached_property
@@ -1657,10 +1730,10 @@ class Follower:
         ink, home = self._cut(self.bare, self.box) > 0, self._cut(self.home, self.box).astype(np.float32)
         return ink, home[ink], abs(float(home[ink].mean()) - float(home[~ink].mean())) if ink.any() and not ink.all() else 0.0
 
-    def unmoved(self, image: np.ndarray) -> bool:
+    def unmoved(self, image: np.ndarray, share: float = 0.25) -> bool:
         """Whether the letters' own pixels are as they were. What moves behind them does not change them."""
         ink, light, apart = self.own
-        return apart > 20 and float(np.abs(self._cut(image, self.box)[ink] - light).mean()) < 0.25 * apart
+        return apart > 20 and float(np.abs(self._cut(image, self.box)[ink] - light).mean()) < share * apart
 
     def _bare_picture(self, cuts: list[int]) -> np.ndarray | None:
         """What lies under the text: the far end of the window, or of the shot, when the text is not there."""
@@ -1975,7 +2048,8 @@ class Follower:
         between = [len(blank) > 0 and np.abs(blank - (cols[k] + cols[k + 1]) / 2).min() <= 1.5 for k in jumps]
         steps = np.unique(came.clip(early, late))
         steady = len(steps) > 0.75 * (steps[-1] - steps[0] + 1)  # a wipe moves in every frame, typing waits between letters
-        if along < 0 or steady and np.mean(between) < 0.6:
+        slow = (late - early) * self.beat > 900 and self._grew_by_letters()
+        if along < 0 or steady and np.mean(between) < 0.6 and not slow:
             return int(early), "wipe", int(late)
         return self._past_cursor(int(early), slice(cols[0], next((k for k in blank if k > cols[0]), x1 - x0))), "type", int(late)
 
@@ -2032,7 +2106,7 @@ class Follower:
         frames = {total - 1 - i: image for i, image in self.frames.items()}
         drift = self.drift[-1] - self.drift[::-1]
         line = replace(self.line, frame=total - 1 - self.line.frame)
-        if not Follower(back, line, frames, self.ratio, [total - c for c in self.cuts], drift).enter(close):
+        if not Follower(back, line, frames, self.ratio, [total - c for c in self.cuts], drift, self.beat).enter(close):
             return False
         track.exit, track.last = back.enter, total - back.first
         return True
@@ -2077,6 +2151,8 @@ def group(job: Job, tracks: list[Track]) -> list[Event]:
             data["words"] = [{"text": w, "start": float(ends[f]), "end": end} for w, f in words]
         if all(t.adrift for t in block):
             data["adrift"] = True
+        if block[0].fixed and len(block) == 1 and len(cuts) > 1:
+            data["role"] = "mark"
         if any(t.filmed for t in block):
             data["role"] = "scene"
         sure = min(x.conf for x in lines)
@@ -2292,6 +2368,20 @@ def roles(job: Job, events: list[Event]) -> None:
             d["role"] = "title"
 
 
+def drawn(job: Job) -> None:
+    """In shots that were drawn nothing stands in a scene. How a shot was made is known only at the end."""
+    shots, texts = job.of("shot"), job.of("text")
+    back = [e for e in texts if e.data["role"] == "scene" and (over := [s for s in shots if min(s.end, e.end) > max(s.start, e.start)]) and all(s.data.get("made") in ("graphics", "page") for s in over)]
+    if not back:
+        return
+    others = {id(e): e.data["role"] for e in texts if not any(e is b for b in back)}
+    for e in back:
+        del e.data["role"]
+    roles(job, texts)
+    for e in texts:
+        e.data["role"] = others.get(id(e), e.data["role"])
+
+
 def one_role(events: list[Event]) -> None:
     """The same words in the same place are the same thing each time they show: what they were for longest."""
     for e in sorted((e for e in events if e.data["role"] != "scene"), key=lambda e: e.start - e.end):
@@ -2373,7 +2463,7 @@ def tidy(events: list[Event], short: int) -> list[Event]:
         brief, letters = e.end - e.start < 500, len(_plain(d["text"]))
         if brief and d["role"] in ("ui", "label") and d["height"] < 0.035 * short:
             continue
-        if brief and d["role"] == "scene" and (letters < 2 or letters < 4 and e.conf < 0.9):
+        if brief and (letters < 4 and e.conf < 0.7 or d["role"] == "scene" and (letters < 2 or letters < 4 and e.conf < 0.9)):
             continue
         beside = [o for o in rows if o is not e and o.start <= e.start + 1 and o.end >= e.end - 1]
         above = next((k for k in kept if d["role"] == "ui" and len(beside) >= 8 and _next_row(k, e)), None)

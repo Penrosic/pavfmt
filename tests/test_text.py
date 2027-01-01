@@ -535,6 +535,76 @@ def test_a_video_is_parted_at_cuts_alone():
     assert text._parts(900, []) == text._parts(900, [20, 880]) == [0, 900]
 
 
+def test_nothing_stands_in_a_scene_that_was_drawn():
+    def said(start, role, **more):
+        return Event("text", "text", start, start + 2000, 1, 8, "text", {"text": "1/15", "role": role, "height": 60, "box": [100, 100, 90, 60], "enter": "cut", "exit": "cut"} | more)
+
+    texts = [said(0, "scene"), said(5000, "scene"), said(0, "ui", box=[600, 300, 90, 20], height=20)]
+    shots = [Event("picture", "shot", 0, 4000, data={"made": "graphics"}), Event("picture", "shot", 4000, 8000, data={})]
+    job = SimpleNamespace(media=SimpleNamespace(width=1920, height=1080, duration_ms=8000, frame_ms=33), of=lambda *kinds: texts if "text" in kinds else shots if "shot" in kinds else [])
+    text.drawn(job)
+    assert [e.data["role"] for e in texts] == ["title", "scene", "ui"]
+
+
+def test_letters_typed_in_small_print_are_a_change_and_a_cursor_is_not():
+    typed = [(10 + 4 * k, 7, 20 + k) for k in range(6)]
+    cursor = [(200 + 15 * k, 9, 40) for k in range(6)]
+    assert text._creeping(typed + cursor + [(400, 3, 5)], 30) == typed
+
+
+def test_a_line_typed_a_letter_a_frame_for_a_second_is_typed():
+    def draw(ink, i):  # 46 frames, two columns of letters apart by nearly nothing
+        return np.where(np.arange(480) < 100 + 4 * max(0, i - 4), ink, 0)
+
+    screen = Screen("INSTALLTHEEYES", draw)
+    (home,) = screen.track.lines
+    words = home.text
+    screen.track.lines = [text.replace(home, text=words[:5], frame=24), text.replace(home, text=words[:9], frame=34), text.replace(home, frame=58)]
+    text.follow(screen, [screen.track])
+    assert screen.track.enter == "type"
+
+
+def test_the_whole_line_is_told_not_what_was_typed_of_it_first():
+    screen = Screen("CLAUDEEYES", lambda ink, i: np.where(np.arange(480) < (230 if i < 20 else 480), ink, 0))
+    (home,) = screen.track.lines
+    half = text.replace(home, text="CLAUDE", box=home.box - (0, 0, home.box[2] - 230, 0), mask=home.mask[:, : int(230 - home.box[0])], frame=10)
+    (one,) = text.lay(screen, [Track([half], first=0, last=45), Track([text.replace(home, conf=0.96, frame=40)], first=20, last=60)])
+    assert one.full.text == "CLAUDEEYES" and (one.first, one.last) == (0, 60)
+
+
+def test_a_thing_that_is_held_still_wanders_a_little():
+    def told(steps):
+        screen = moving(Screen("NEWS", lambda ink, i: 0 * ink), 0)
+        screen.small = np.repeat(np.full((1, 270, 480), 70, np.uint8), 60, 0)
+        (home,) = screen.track.lines
+        x0, y0, x1, y1 = (int(v) for v in home.box)
+        for i in range(60):
+            screen.small[i, y0 : y1, x0 + steps[i] : x1 + steps[i]][home.mask > 0] = 250
+        track = Track([home], first=0, last=60)
+        return text._stands(track, text.Follower(track, home, {20: screen.small[20]}, 1, [], np.cumsum(screen.change)), screen.small)
+
+    assert told([0] * 60) and not told([(k // 3) % 3 - 1 for k in range(60)])
+
+
+def test_a_list_of_figures_that_is_read_differently_is_no_counter():
+    for said, number in (("1.2.3.4.5", False), ("3.4..5", False), ("12:07", True), ("1,250", True), ("3.5", True), ("00400", True), ("1:02:03.5", True)):
+        assert bool(text.FORM.fullmatch(said)) == number
+
+
+def test_a_mark_that_was_read_late_is_told_from_the_first_frame_that_shows_it():
+    screen = moving(Screen("NEWS", lambda ink, i: 0 * ink), 3)
+    (home,) = screen.track.lines
+    x0, y0, x1, y1 = (int(v) for v in home.box)
+    for i in range(4, 60):
+        screen.small[i, y0:y1, x0:x1][home.mask > 0] = 250
+    screen.of = lambda *kinds: [Event("picture", "cut", screen.times[30], screen.times[30])]
+    bit = text.replace(home, text="N WS", conf=0.8, frame=50)
+    drift, cuts = np.cumsum(screen.change), [30]
+    late, other = Track([text.replace(home, frame=k, conf=0.9 + k / 1000) for k in (40, 45)], first=38, last=60), Track([bit], first=49, last=56)
+    told = text._fixed([late, other], {id(late): True, id(other): True}, screen.small, 1, cuts, drift, 40)
+    assert [(t.full.text, t.first, t.last) for t in told] == [("NEWS", 4, 60)]
+
+
 def test_dropped_space_is_put_back():
     one = line("ABCD", (0, 0, 200, 60))
     one.mask = np.ones((60, 200), np.uint8)
