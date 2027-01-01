@@ -242,3 +242,24 @@ def test_no_part_of_a_shot_is_left_out_beside_its_fades():
     assert spans((0, 5000), (42, 1000), (4600, 5000)) == [(1000, 4600)]
     assert spans((0, 9000), (3000, 3400)) == [(0, 3000), (3400, 9000)]
     assert spans((1000, 5000), (1000, 1500), (5000, 5600)) == [(1500, 5000)]
+
+
+@pytest.mark.parametrize("fps", [1, 2, 3, 4, 5])
+def test_a_small_change_in_few_frames_a_second(tmp_path, fps):
+    ground = view(textured(1))
+    for count in (4, 5, 6, 8):
+        moved(tmp_path / f"{count}.mp4", [card(ground, 240, 300, 40, 40) if k % 2 else ground for k in range(count)], fps=fps)
+
+
+def test_a_moving_camera_at_one_frame_a_second():
+    s = SimpleNamespace(frame_ms=1000.0, ms=np.arange(8) * 1000.0)
+    assert motion._speeds(s, np.full(8, 0.01), np.ones(8)) == []
+
+
+@pytest.mark.parametrize("soft", [1, 5])  # frames each step takes
+def test_a_slow_flicker_starts_with_its_first_step(tmp_path, soft):
+    picture = view(textured(9)).astype(float)
+    dark = lambda k: sum(np.clip((k - at) / soft, 0, 1) - np.clip((k - at - 30) / soft, 0, 1) for at in (15, 75))  # a lamp that goes out twice, a second each
+    job = moved(tmp_path / "a.mp4", [(picture * (1 - 0.4 * dark(k))).astype(np.uint8) for k in range(135)])
+    (flicker,) = job.of("move", "appear", "vanish", "change")
+    assert flicker.start == pytest.approx(533, abs=34) and flicker.end == pytest.approx(3500 + soft * 33, abs=34) and flicker.data["times"] == 2

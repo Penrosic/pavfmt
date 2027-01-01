@@ -1073,11 +1073,12 @@ def _light(s: Stretch, whole: np.ndarray) -> list[Event]:
     out, level = [], s.level
     lit = whole | [False, *(s.light(k - 1, k) is not None for k in range(1, len(s)))]
     box, step = [0, 0, round(s.w * s.ratio), round(s.h * s.ratio)], np.diff(level, prepend=level[0])
-    lit_steps = np.flatnonzero(lit & (np.abs(step) > 2))
-    turns = np.array([b for a, b in zip(lit_steps, lit_steps[1:]) if step[a] * step[b] < 0 and s.ms[b] - s.ms[a] < LOOP_MS], int)
-    for many in np.split(turns, np.flatnonzero(np.diff(s.ms[turns]) > LOOP_MS) + 1):
+    steps = runs(lit & (np.abs(step) > 2))
+    lit_steps = [k for a, b in steps for k in range(a, b)]
+    turns = np.array([(a, b) for a, b in zip(lit_steps, lit_steps[1:]) if step[a] * step[b] < 0 and s.ms[b] - s.ms[a] < LOOP_MS], int).reshape(-1, 2)
+    for many in np.split(turns, np.flatnonzero(np.diff(s.ms[turns[:, 1]]) > LOOP_MS) + 1):
         if len(many) > 2:
-            a, b = many[0] - 1, many[-1]
+            a, b = next(p for p, q in steps if q > many[0, 0]), next(q - 1 for _, q in steps if q > many[-1, 1])  # a soft step takes several frames
             out.append(_event("change", s.ms[a], s.ms[b], 0.7, s.frame_ms, box=box, style="cut", times=len(many) // 2 + 1))
             lit[a : b + 2] = False
     for a, b in runs(bridged(lit, round(GAP_MS / s.frame_ms))):
@@ -1128,6 +1129,8 @@ def _pulses(s: Stretch, active: np.ndarray) -> tuple[list[Event], np.ndarray]:
     alike = np.fft.irfft(np.abs(np.fft.rfft(level, 2 * len(at), axis=0)) ** 2, axis=0)[: len(at)]
     alike /= np.maximum(alike[0], 1e-6) * np.maximum(1 - np.arange(len(at))[:, None] / seen.sum(0), 0.2)
     low, high = round(PULSE_MS / s.frame_ms), len(at) // 2
+    if low < 1 or high < low + 2:
+        return out, taken  # too few frames to see a beat
     inner = alike[low : high + 1]
     peak = np.where((inner[1:-1] >= inner[:-2]) & (inner[1:-1] > inner[2:]), inner[1:-1], 0)
     top = (peak > 0.7) & (peak > 0.9 * peak.max(0))  # twice the beat fits as well: the first one counts
@@ -1269,7 +1272,7 @@ def _speeds(s: Stretch, pace: np.ndarray, diff: np.ndarray) -> list[Event]:
     """Footage that runs at one speed and then at another. Told from the drift of the whole picture, so it stays a guess."""
     if np.median(pace) < SLOW:
         return []
-    frames = round(250 / s.frame_ms)
+    frames = max(1, round(250 / s.frame_ms))
     level = np.log(np.maximum(_smooth(rank_near(pace, frames // 2, frames), frames), 1e-6))
     slope = np.abs(np.gradient(level, s.ms))
     flats = [slice(a, b) for a, b in runs((slope < 0.0008) & (pace > SLOW / 2)) if s.ms[b - 1] - s.ms[a] > 500]
