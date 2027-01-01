@@ -20,6 +20,7 @@ Run the line as it stands. It first prints how to do that job well.
 | **Understand**: why it works, a breakdown | `pavfmt breakdown VIDEO` |
 | a shot list, a log, is it fit for children | `pavfmt log VIDEO` |
 | to ask about it in a chat on the web or a phone | `pavfmt chat VIDEO` |
+| to ask about videos in an app without a shell (Claude Desktop, the ChatGPT app, LM Studio) | `pavfmt help mcp; pavfmt mcp setup` |
 | chapters, questions about a long talk | `pavfmt find VIDEO` |
 | what videos share, does one more fit in | `pavfmt help style; pavfmt style A B C --check D` |
 | how two versions differ, is a copy right | `pavfmt help compare; pavfmt compare FIRST SECOND` |

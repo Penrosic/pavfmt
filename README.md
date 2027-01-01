@@ -19,6 +19,12 @@ Then give your agent the skill:
 | Gemini CLI | `gemini extensions install https://github.com/Penrosic/pavfmt` |
 | Cursor, Copilot, OpenCode, Windsurf and others | Copy the folder `skills/watch-video` to `~/.agents/skills/`, or to `.agents/skills/` in your project |
 
+An app without a shell, such as Claude Desktop, the ChatGPT app or LM Studio, takes pavfmt as an MCP server. This prints what to put into its settings, with the right path, and where:
+
+```
+pavfmt mcp setup
+```
+
 Now talk to it as you would to an editor who has seen the video:
 
 - "What happens in party.mp4?", "What is said at 0:12?", "Translate what they say."
@@ -45,6 +51,7 @@ pavfmt check reel.mp4                faults such as stray or doubled frames and 
 pavfmt export reel.mp4               subtitles, and the cuts as files for Premiere Pro, DaVinci Resolve and Final Cut Pro
 pavfmt style a.mp4 b.mp4 c.mp4       what several videos have in common
 pavfmt help check                    how to do a whole job well; `pavfmt help` lists the jobs
+pavfmt mcp setup                     all of this as tools for an AI app without a shell
 ```
 
 ## What comes out

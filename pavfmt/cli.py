@@ -46,6 +46,7 @@ pavfmt check VIDEO                        faults of a finished video: stray and 
 pavfmt export PACK                        subtitles, and the cuts as files for Premiere Pro, DaVinci Resolve and Final Cut Pro
 pavfmt style PACK PACK ...                what several videos have in common: habits, numbers, ranges
             [--check PACK]                where one more video leaves that style, and by how much
+pavfmt mcp setup                          how to give all this to an AI app without a shell
 
 pavfmt help NAME                          how to do a whole job well, for an AI: NAME is one of
             {", ".join(sorted(page.stem for page in GUIDE.glob("*.md")))}
@@ -403,6 +404,10 @@ def main(args: list[str] | None = None) -> None:
         name = next((a for a in args if a not in ("-h", "--help", "help")), "")
         page = GUIDE / f"{SAME.get(name, name)}.md"
         return print(page.read_text("utf-8") if page.is_file() else HELP)
+    if args[:1] == ["mcp"]:
+        from .mcp import serve
+
+        return print(serve(args[1:]))
     if args[0] == "--version":
         return print(tool())
     does = dict.fromkeys(("at", "listen", "look", "note"), closer) | dict.fromkeys(("export", "style"), whole) | dict.fromkeys(("compare", "check"), finished)

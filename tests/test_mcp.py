@@ -1,0 +1,324 @@
+import base64
+import io
+import json
+import os
+import re
+import subprocess
+import sys
+import time
+from contextlib import redirect_stdout
+from pathlib import Path
+from threading import Event
+from types import SimpleNamespace
+
+import pytest
+from test_pack import SHOTS, pack, timeline, video  # noqa: F401  (fixtures)
+
+from pavfmt import cli, mcp
+from pavfmt.pack import Pack
+
+NEW = {"_meta": {"io.modelcontextprotocol/protocolVersion": "2026-07-28", "io.modelcontextprotocol/clientCapabilities": {}}}
+
+
+class App:
+    """An AI app that talks to a server in this process."""
+
+    def __init__(self):
+        self.out = io.BytesIO()
+        self.server = mcp.Server(self.out)
+        self.number = 0
+
+    def heard(self) -> list[dict]:
+        return [json.loads(line) for line in self.out.getvalue().decode().splitlines()]
+
+    def ask(self, method: str, **params) -> int:
+        self.number += 1
+        self.server.take({"jsonrpc": "2.0", "id": self.number, "method": method, "params": params})
+        return self.number
+
+    def answer(self, number: int) -> dict:
+        for _ in range(1000):
+            if found := [m for m in self.heard() if m.get("id") == number]:
+                return found[0]
+            time.sleep(0.01)
+        raise AssertionError("no answer")
+
+    def call(self, name: str, _sign=None, **given) -> dict:
+        meta = NEW["_meta"] | ({"progressToken": _sign} if _sign else {})
+        return self.answer(self.ask("tools/call", name=name, arguments=given, _meta=meta))["result"]
+
+
+def said(result: dict) -> str:
+    return "\n".join(c["text"] for c in result["content"] if c["type"] == "text")
+
+
+@pytest.fixture
+def app() -> App:
+    return App()
+
+
+@pytest.fixture
+def slow(tmp_path, monkeypatch):
+    """A command that says what it is at and answers when it is let go. `slow.begun` counts how often it began."""
+    at = SimpleNamespace(reel=str(tmp_path / "reel.mp4"), other=str(tmp_path / "other.mp4"), begun=0, go=Event())
+
+    def work(job):
+        at.begun += 1
+        job.said.append("  speech: 1.0 s")
+        assert at.go.wait(20)
+        job.text, job.good = "# done", True
+
+    for path in (at.reel, at.other):
+        Path(path).write_bytes(path.encode())
+    monkeypatch.setattr(mcp.Job, "work", work)
+    monkeypatch.setattr(mcp, "WAIT", 0.3)
+    monkeypatch.setattr(mcp, "TICK", 0.05)
+    return at
+
+
+@pytest.fixture
+def here(monkeypatch):
+    """Commands run in this process, which is quicker."""
+
+    def work(job):
+        with redirect_stdout(io.TextIOWrapper(io.BytesIO(), encoding="utf-8")) as out:
+            try:
+                cli.main(job.args)
+                job.good = True
+            except SystemExit as said:
+                print(said.code)
+            out.flush()
+        job.text = out.buffer.getvalue().decode().strip()
+
+    monkeypatch.setattr(mcp.Job, "work", work)
+
+
+# The protocol
+
+
+def test_an_app_of_today_and_one_of_last_year_are_both_served(pack):  # noqa: F811
+    asked = [
+        {"id": 1, "method": "initialize", "params": {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "a", "version": "1"}}},
+        {"method": "notifications/initialized"},
+        {"id": "two", "method": "tools/list"},
+        {"id": 3, "method": "tools/call", "params": {"name": "look", "arguments": {"video": str(pack.folder), "what": ["1.2"]}}},
+        {"id": 4, "method": "server/discover", "params": NEW},
+    ]
+    server = subprocess.Popen([sys.executable, "-m", "pavfmt", "mcp"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, cwd=Path(mcp.__file__).parents[1])
+    server.stdin.write(b"".join(json.dumps({"jsonrpc": "2.0"} | m).encode() + b"\n" for m in asked))
+    server.stdin.flush()
+    heard = {m["id"]: m["result"] for m in (json.loads(server.stdout.readline()) for _ in range(4))}
+    assert server.communicate(timeout=20)[0] == b"" and server.returncode == 0  # it ends when the app closes the line
+    assert heard[1]["protocolVersion"] == "2025-06-18" and "watch" in heard[1]["instructions"] and "resultType" not in heard[1]
+    assert [t["name"] for t in heard["two"]["tools"]] == list(mcp.TOOLS)
+    text, name, picture = heard[3]["content"]
+    assert "frame 30 at 1.20" in text["text"] and name["text"] == "look/1.20.webp"
+    assert picture["mimeType"] == "image/webp" and base64.b64decode(picture["data"])[:4] == b"RIFF"
+    assert heard[4]["supportedVersions"] == ["2026-07-28"] and heard[4]["resultType"] == "complete"
+
+
+def test_requests_without_a_handshake(app):
+    listed = app.answer(app.ask("tools/list", **NEW))["result"]
+    assert listed["ttlMs"] >= 0 and listed["cacheScope"] == "public" and listed["resultType"] == "complete"
+    assert listed["_meta"]["io.modelcontextprotocol/serverInfo"]["name"] == "pavfmt"
+    for params, code in (({}, -32602), ({"_meta": {"io.modelcontextprotocol/protocolVersion": "2026-07-28"}}, -32602)):
+        assert app.answer(app.ask("tools/list", **params))["error"]["code"] == code
+    old = app.answer(app.ask("tools/list", _meta=NEW["_meta"] | {"io.modelcontextprotocol/protocolVersion": "1900-01-01"}))["error"]
+    assert old["code"] == -32022 and old["data"] == {"supported": ["2026-07-28"], "requested": "1900-01-01"}
+    assert app.answer(app.ask("resources/list", **NEW))["error"]["code"] == -32601
+    assert app.answer(app.ask("tools/call", name="dance", arguments={}, **NEW))["error"]["code"] == -32602
+    app.ask("subscriptions/listen", notifications={"toolsListChanged": True}, **NEW)
+    assert app.heard()[-1]["method"] == "notifications/subscriptions/acknowledged" and app.heard()[-1]["params"]["notifications"] == {}
+
+
+@pytest.mark.parametrize("line, code", [(b"{not json", -32700), (b"7", -32600), (b'{"jsonrpc": "2.0", "id": 1}', -32600), (b'{"jsonrpc": "2.0", "id": [1], "method": "ping"}', -32600), (b'{"id": 1, "method": "ping", "params": [1]}', -32600)])
+def test_a_broken_line_gets_an_error_and_stops_nothing(line, code):
+    out = io.BytesIO()
+    mcp.Server(out).serve(io.BytesIO(line + b'\n\n{"jsonrpc": "2.0", "id": 2, "method": "ping"}\n'))
+    first, second = map(json.loads, out.getvalue().splitlines())
+    assert first["error"]["code"] == code and second == {"jsonrpc": "2.0", "id": 2, "result": {}}
+
+
+# Long work
+
+
+def test_long_work_answers_in_time_goes_on_and_is_found_again(app, slow):
+    first = app.call("watch", _sign="t", video=slow.reel)
+    assert not first["isError"] and "not finished" in said(first) and "speech: 1.0 s" in said(first) and "Call watch again" in said(first)
+    steps = [m["params"] for m in app.heard() if m.get("method") == "notifications/progress"]
+    assert {s["progressToken"] for s in steps} == {"t"} and "speech" in steps[-1]["message"]
+    assert all(a["progress"] < b["progress"] for a, b in zip(steps, steps[1:])) and len(steps) > 2
+    waiting = app.ask("tools/call", name="watch", arguments={"video": slow.reel}, **NEW)
+    slow.go.set()
+    assert said(app.answer(waiting)["result"]).startswith("# done") and slow.begun == 1
+
+
+def test_what_ends_while_nobody_waits_is_told_to_the_next_who_asks(app, slow):
+    app.call("watch", video=slow.reel)
+    slow.go.set()
+    job = next(iter(app.server.jobs.values()))
+    assert job.over.wait(10)
+    assert "# done" in said(app.call("watch", video=slow.reel)) and not app.server.jobs
+    app.call("watch", video=slow.reel)
+    assert slow.begun == 2  # told once: after that the command decides what is still true
+
+
+def test_a_cancelled_request_gets_no_answer_and_its_work_is_kept(app, slow):
+    number = app.ask("tools/call", name="watch", arguments={"video": slow.reel}, **NEW)
+    app.server.take({"jsonrpc": "2.0", "method": "notifications/cancelled", "params": {"requestId": number}})
+    time.sleep(0.2)
+    slow.go.set()
+    assert "# done" in said(app.call("watch", video=slow.reel))
+    assert slow.begun == 1 and number not in [m.get("id") for m in app.heard()]
+
+
+def test_two_videos_are_measured_one_after_the_other(app, slow):
+    asked = [app.ask("tools/call", name="watch", arguments={"video": video}, **NEW) for video in (slow.reel, slow.other)]
+    told = [said(app.answer(n)["result"]) for n in asked]
+    assert slow.begun == 1 and "another video" in told[1]
+    slow.go.set()
+    assert all("# done" in said(app.call("watch", video=video)) for video in (slow.reel, slow.other))
+
+
+def test_a_command_that_dies_says_so(app, tmp_path, monkeypatch):
+    (tmp_path / "reel.mp4").touch()
+    monkeypatch.setattr(mcp, "COMMAND", [sys.executable, "-c", "import sys; print('  speech: 1 s', file=sys.stderr); raise ValueError('odd file')"])
+    result = app.call("watch", video=str(tmp_path / "reel.mp4"))
+    assert result["isError"] and "stopped without an answer" in said(result) and "ValueError: odd file" in said(result)
+
+
+def test_work_ends_with_the_app():
+    code = "import time; from pavfmt import cli, mcp; cli.main = lambda args: time.sleep(60); mcp.work([])"
+    worker = subprocess.Popen([sys.executable, "-c", code], stdin=subprocess.PIPE, cwd=Path(mcp.__file__).parents[1])
+    worker.stdin.close()
+    assert worker.wait(20) == 1
+
+
+def test_a_library_that_asks_about_the_standard_input_does_not_hang():
+    """On Windows that waits for as long as somebody reads from it, and some libraries do it while they load."""
+    code = "import os; from pavfmt import cli, mcp; cli.main = lambda args: print(os.read(0, 1)); mcp.work([])"
+    worker = subprocess.Popen([sys.executable, "-c", code], stdin=subprocess.PIPE, stdout=subprocess.PIPE, cwd=Path(mcp.__file__).parents[1])
+    try:
+        assert worker.wait(20) == 0 and worker.stdout.read().strip() == b"b''"
+    finally:
+        worker.kill()
+
+
+# Files
+
+
+def test_a_video_is_found_by_the_name_a_user_gives(tmp_path, monkeypatch):
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    monkeypatch.delenv("OneDrive", raising=False)
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "Downloads").mkdir()
+    reel = tmp_path / "Downloads" / "my reel.mp4"
+    reel.write_bytes(b"x")
+    for given in (str(reel), "my reel.mp4", f'"{reel}"', reel.as_uri(), "Downloads/my reel.mp4", " my reel.mp4 "):
+        assert mcp.locate(given) == str(reel)
+    for given in ("my reel.mov", "MY REEL", "my rel.mp4", str(tmp_path / "guessed" / "my reel.mp4"), str(tmp_path / "my reel.mp4")):
+        with pytest.raises(SystemExit, match="no file(.|\n)*like it:\n.*Downloads.*my reel.mp4\n.*full path"):
+            mcp.locate(given)
+    for given, says in (("https://example.org/a.mp4", "not links"), (str(tmp_path / "no" / "x.mp4"), "no file")):
+        with pytest.raises(SystemExit, match=says):
+            mcp.locate(given)
+    (tmp_path / "my reel.mp4").write_bytes(b"y")
+    with pytest.raises(SystemExit, match="Several files(.|\n)*Ask"):
+        mcp.locate("my reel.mp4")
+
+
+def test_only_the_pack_is_opened(app, pack, tmp_path):  # noqa: F811
+    shown = app.call("open", video=str(pack.folder), files=["brief.md", "stills/S01.webp"])
+    assert [c["type"] for c in shown["content"]] == ["text", "text", "text", "image"] and "# two shots.mp4" in said(shown)
+    for file, says in (("../two shots.mp4", "not in the pack"), (str(pack.folder.parent / "two shots.mp4"), "not in the pack"), ("timeline.json", "for programs"), ("sheets/09.webp", "no sheets/09.webp")):
+        result = app.call("open", video=str(pack.folder), files=[file])
+        assert result["isError"] and says in said(result)
+    (tmp_path / "new.mp4").touch()
+    assert "not measured yet" in said(app.call("open", video=str(tmp_path / "new.mp4"), files=["brief.md"]))
+
+
+def test_what_does_not_fit_into_one_answer_is_named(app, pack, monkeypatch):  # noqa: F811
+    size = len(base64.b64encode((pack.folder / "stills/S01.webp").read_bytes()))
+    monkeypatch.setattr(mcp, "BYTES", size + 10)
+    shown = app.call("open", video=str(pack.folder), files=["stills/S01.webp", "stills/S02.webp"])
+    assert [c["type"] for c in shown["content"]] == ["text", "image", "text"] and 'open with files ["stills/S02.webp"]' in said(shown)
+
+
+# Tools
+
+
+def test_the_brief_comes_with_its_sheets_and_what_is_wrong_in_words(app, here, pack):  # noqa: F811
+    shown = app.call("watch", video=str(pack.folder))
+    assert said(shown).startswith("# two shots.mp4") and str(pack.folder) in said(shown) and shown["content"][-1]["type"] == "image"
+    for name, given, says in (
+        ("at", {"video": str(pack.folder), "what": ["x:y"]}, "not said, shown or heard"),
+        ("look", {"video": str(pack.folder), "what": "1", "fps": -1}, "--fps needs"),
+        ("look", {"video": str(pack.folder)}, "look needs what"),
+        ("look", {"video": str(pack.folder), "when": "1"}, "look has no when"),
+        ("look", {"video": str(pack.folder), "what": {"a": 1}}, "what takes"),
+        ("look", {"video": str(pack.folder), "what": "1", "fps": "ten"}, "fps takes a number"),
+        ("at", {"video": "nowhere.mp4", "what": ["1"]}, "There is no file nowhere.mp4"),
+    ):  # fmt: skip
+        result = app.call(name, **given)
+        assert says in said(result) and result["isError"] == (name != "at" or "nowhere" in given["video"]), said(result)
+
+
+def test_notes_need_no_file(app, here, tmp_path):
+    made = Pack(tmp_path / "a.mp4.pavfmt", timeline(SHOTS, pictures=[{"file": "sheets/01.webp", "kind": "sheets", "start": 0, "end": 3000, "tokens": 9}]))
+    made.save()
+    (made.folder / "sheets").mkdir()
+    (made.folder / "sheets/01.webp").touch()
+    assert "S01" in said(app.call("note", video=str(made.folder)))
+    result = app.call("note", video=str(made.folder), lines=["S01 | sheets/01.webp | A grey page", "S02 | sheets/01.webp | Ein Mann grüßt"])
+    assert "2 saved" in said(result) and "Ein Mann grüßt" in (made.folder / "brief.md").read_text("utf-8")
+
+
+def test_arguments_become_a_command(tmp_path):
+    (one := tmp_path / "a.mp4").touch()
+    a = str(one)
+    for name, given, options, rest in (
+        ("watch", {"video": a}, [], [a]),
+        ("watch", {"video": a, "again": True, "sound": 2.0}, ["--again", "--sound=2"], [a]),
+        ("at", {"video": a, "what": 6.75}, [], [a, "6.75"]),
+        ("at", {"video": a, "what": ["--every"]}, [], [a, " --every"]),
+        ("look", {"video": a, "what": '["6.4-7.1", "two words"]', "every": "true", "diff": False, "box": [1, 2, 3, 4]}, ["--every", "--box=1,2,3,4"], [a, "6.4-7.1", "two words"]),
+        ("compare", {"copy": a, "original": a}, [], [a, a]),
+        ("style", {"videos": [a, a], "check": a}, [f"--check={a}"], [a, a]),
+        ("note", {"video": a, "lines": ["P3"]}, [], [a, "P3"]),
+    ):  # fmt: skip
+        assert mcp.command(name, given) == (options, rest)
+
+
+def test_every_tool_that_reads_a_pack_runs(app, here, pack):  # noqa: F811
+    for name in ("check", "export", "note"):
+        result = app.call(name, video=str(pack.folder))
+        assert not result["isError"], said(result)
+    assert not app.call("compare", original=str(pack.folder), copy=str(pack.folder))["isError"]
+    assert "two or more different videos" in said(app.call("style", videos=[str(pack.folder)] * 2))
+    sound = app.call("listen", video=str(pack.folder), what="0.5-1.5")
+    assert sound["content"][-1]["type"] == "image" and ".wav" in said(sound)
+
+
+def test_every_command_is_a_tool():
+    named = set(re.findall(r"^pavfmt ([a-z]+) ", cli.HELP, re.M)) | {"watch", "open", "help"}
+    assert named - {"mcp", "describe"} == set(mcp.TOOLS), "give a new command its row in mcp.TOOLS"  # to describe is `help` and `watch`
+
+
+def test_the_pages_of_the_commands_are_served(app):
+    assert "pages on: " in next(t["description"] for t in mcp.listed() if t["name"] == "help")
+    for file in Path(mcp.__file__).with_name("guide").iterdir():
+        assert said(app.call("help", page=file.stem)) == file.read_text("utf-8")
+    lost = app.call("help", page="../../README")
+    assert lost["isError"] and "There are " in said(lost)
+
+
+def test_what_an_ai_reads_first_is_short_enough():
+    """Apps cut the guide and each description at 2 KB."""
+    assert len(mcp.GUIDE.encode()) < 2000 and all(len(t["description"].encode()) < 1000 for t in mcp.listed())
+
+
+def test_a_person_is_told_how_to_set_it_up(capsys):
+    cli.main(["mcp", "setup"])
+    told = capsys.readouterr().out
+    entry = json.loads(re.search(r"^\{.*?^\}", told, re.M | re.S)[0])["mcpServers"]["pavfmt"]
+    assert entry["args"][-1] == "mcp" and os.path.isabs(entry["command"]) and "Claude Desktop" in told
