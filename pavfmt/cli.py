@@ -74,9 +74,11 @@ pavfmt reframe PACK [--to 9:16]           a vertical version that keeps people a
 pavfmt tidy VIDEO                         a talk to a camera without its pauses, "um"s and broken starts: a list of cuts to agree on
             [--also 12.3 14-17.5 "words"] take out these too: a place it asks about, a stretch or words of your own choice
             [--skip 40.2 stutter]         leave these in, by time or by kind; --only filler: nothing but that kind
+            [--every "you know" "like"]   and this, wherever it stands by itself
             [--pause 0.5]                 seconds of a long pause that stay
             [--save NEW.mp4 [--closer]]   make the video; --closer hides the jumps: every second piece of a face a little larger
 pavfmt captions VIDEO [--as srt|vtt|ass]  what is said as captions; ass lights up the word that is being said
+            --as txt                      the transcript, to read: times, who speaks, whole paragraphs
             [--fix "Joan Doe=Joanne Dow"] as heard=as it should be, everywhere
             [--save NEW.mp4]              the video with them in the picture, word by word lit up
 pavfmt talk VIDEO                         how somebody talks, in numbers: pace, pauses, fillers, melody, questions
@@ -682,7 +684,7 @@ def spoken(args: list[str]) -> str:
     p.add_argument("command")
     p.add_argument("video")
     if args[0] == "captions":
-        p.add_argument("--as", dest="kind", choices=("srt", "vtt", "ass"))
+        p.add_argument("--as", dest="kind", choices=("srt", "vtt", "ass", "txt"))
         p.add_argument("--fix", nargs="+", action="extend", default=[])
         p.add_argument("--save", type=Path)
         a = p.parse_args(args)
@@ -706,7 +708,7 @@ def spoken(args: list[str]) -> str:
         from .talk import talk
 
         return talk(Pack.open(complete(p.parse_args(args).video)).timeline)
-    for name in ("--also", "--skip", "--only"):
+    for name in ("--also", "--skip", "--only", "--every"):
         p.add_argument(name, nargs="+", action="extend", default=[])
     p.add_argument("--pause", type=float, default=0.5)
     p.add_argument("--closer", action="store_true")
@@ -718,7 +720,7 @@ def spoken(args: list[str]) -> str:
     with signs_of_life():
         pack = Pack.open(complete(a.video))
         refuse_parts(pack)
-        return tidy(pack, a.pause, *([part for g in given for part in re.split(",(?! )", g) if part] for given in (a.only, a.skip, a.also)), a.save, a.closer)
+        return tidy(pack, a.pause, *([part for g in given for part in re.split(",(?! )", g) if part] for given in (a.only, a.skip, a.also)), a.save, a.closer, a.every)
 
 
 def once_each(args: list[str]) -> str:

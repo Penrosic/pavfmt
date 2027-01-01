@@ -66,6 +66,13 @@ def test_a_shorter_pause_and_one_kind_alone(talk):
     assert times(Tidy(made(talk), rest=0.2, skip=["start", "filler"]))[1] == (3.2, 3.88, ("silence",))
 
 
+def test_habits_go_everywhere_when_asked_for(talk):
+    (start, end, kinds), = times(Tidy(made(talk), only=["filler"], every=["it is"]))
+    assert 5500 <= start * 1000 < 7500 and 8900 < end * 1000 <= 9400 and kinds == ("filler",)
+    with pytest.raises(SystemExit, match="nobody says that by itself"):
+        Tidy(made(talk), every=["bake"])
+
+
 def test_what_is_skipped_stays_and_what_is_asked_for_goes(talk):
     plan = Tidy(made(talk), skip=["8.7", "6-7"], also=["4-5.6"])
     assert times(plan) == [(0, 7.2, ("start", "part you asked for")), (10.4, 12, ("silence",))]

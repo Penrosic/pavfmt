@@ -74,6 +74,14 @@ def slips(words: list[dict]) -> list[Slip]:
     return sorted(found)
 
 
+def habits(words: list[dict], phrase: str) -> list[Slip]:
+    """Where somebody says this between two signs, as a habit and not as a part of the sentence: "it was, you know, late", but not "you know him"."""
+    want, said = tokens(phrase), [plain(w) for w in words]
+    sign = lambda k: not words[k]["data"]["text"][-1].isalnum()
+    here = lambda k: said[k : k + len(want)] == want and (not k or sign(k - 1) or words[k]["data"].get("speaker") != words[k - 1]["data"].get("speaker")) and sign(k + len(want) - 1)
+    return [Slip(k, k + len(want), "filler", True) for k in range(len(said) - len(want) + 1) if here(k)] if want else []
+
+
 class Line:
     """The talk without its fillers."""
 

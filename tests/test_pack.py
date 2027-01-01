@@ -1342,7 +1342,7 @@ def test_the_interrupt_key_ends_a_run_at_once_and_keeps_what_is_finished(tmp_pat
 
 @pytest.mark.parametrize("asked, first", [
     (["cmopare", "a", "b"], "There is no command cmopare, and no file of that name. Did you mean `pavfmt compare`?"), (["xyzzy"], "There is no command xyzzy, and no file of that name."),
-    (["a.mp4", "--part"], "--part: expected one argument"), (["captions", "a.mp4", "--as", "txt"], "--as: invalid choice: 'txt'"), (["tidy"], "Missing: video"), (["look"], "Missing: pack"),
+    (["a.mp4", "--part"], "--part: expected one argument"), (["captions", "a.mp4", "--as", "odt"], "--as: invalid choice: 'odt'"), (["tidy"], "Missing: video"), (["look"], "Missing: pack"),
     (["a.mp4", "b.mp4"], "Not understood: b.mp4"), (["breakdown"], "Say which video: pavfmt breakdown VIDEO"), (["gone.mp4"], "There is no file gone.mp4"),
     (["at", "{pack}", "1", "--every"], "--every goes with look"), (["listen", "{pack}", "1", "--fps", "3"], "--fps goes with look"), (["note", "{pack}", "S01 x", "--diff"], "--diff goes with look"),
 ])  # fmt: skip

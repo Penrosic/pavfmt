@@ -6,6 +6,7 @@
     pavfmt tidy VIDEO --also 18.6 41-44.5 "so what I" --skip 7.2     the same list with your changes
     pavfmt tidy VIDEO ... --save NEW.mp4       makes it: .mp4, or .m4a, .mp3, .wav for the sound alone. --closer: see below
     --only filler     "only the ums": one kind alone, and the pauses stay: silence filler stutter start take remark. --skip filler: all but that kind
+    --every "you know" "okay"     habits of speech, wherever they stand by themselves: it names those it heard often. Take them out when the user asks for fillers or a tight cut
     --pause 0.3       tighter: seconds of a long pause that stay, 0.5 without this
 
 1. Run it. The talk comes from top to bottom with the times of the original. A line that begins with a time stays. `-` goes. `?` is a question. `[12.88-14.44]` is silence that goes.

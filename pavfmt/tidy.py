@@ -24,7 +24,7 @@ from .export import Edit, final_cut, premiere
 from .hearing import butterworth, db, filtered, mel_bank, runs
 from .film import CLOSER, FILMS, HERTZ, SOUNDS, Track, film, hdr, new
 from .pack import Pack, typed, wordless, write
-from .slips import KINDS, STOP, Slip, slips
+from .slips import KINDS, STOP, Slip, habits, slips
 from .subtitles import captions, line_of, spoken, srt
 from .times import on_clock, read, when
 from .words import tokens
@@ -41,6 +41,7 @@ BEFORE, AFTER = 300, 600  # ms that stay before the first word and after the las
 CALM = 2000  # ms that a picture stays as large as it is
 BREATH = 300  # ms around a slip that belong to it
 ASKED = "part you asked for"
+HABITS = "you know", "like", "I mean", "okay", "right", "so", "well", "basically", "actually", "literally"  # what people say by habit. Who writes subtitles leaves out half of them: too few to cut them unasked
 
 
 def kind(given: str) -> str:
@@ -75,8 +76,8 @@ class SoundEdit:
 
 
 class Tidy:
-    def __init__(self, pack: Pack, rest: float = REST, only: list[str] = [], skip: list[str] = [], also: list[str] = []):
-        """`only` and `skip` are kinds of cuts. `skip` and `also` may be times too: what stays after all, and what goes too."""
+    def __init__(self, pack: Pack, rest: float = REST, only: list[str] = [], skip: list[str] = [], also: list[str] = [], every: list[str] = []):
+        """`only` and `skip` are kinds of cuts. `skip` and `also` may be times too: what stays after all, and what goes too. `every` are habits of speech that go everywhere, such as "you know"."""
         only, skip = ([kind(given) for given in some] for some in (only, skip))
         if wrong := [given for given in only if given not in KINDS] or [given for given in skip if given not in KINDS and not read(given)]:
             raise SystemExit(f"There is nothing called {wrong[0]} to cut. Kinds are {', '.join(KINDS)}, and --skip takes times too.")
@@ -91,7 +92,11 @@ class Tidy:
         self.edit = Edit(pack) if self.seen else SoundEdit(pack)
         self.length = float(self.edit.whole / self.edit.rate * 1000)
         self.kinds = [k for k in KINDS if (k in only or not only) and k not in skip]
-        self.slips = [s for s in slips(self.words) if s.kind in self.kinds]
+        habit = [s for phrase in every for s in habits(self.words, phrase)]
+        if lost := next((phrase for phrase in every if not habits(self.words, phrase)), ""):
+            raise SystemExit(f"--every “{lost}”: nobody says that by itself, between two commas or stops. --also takes out words inside a sentence.")
+        self.slips = [s for s in slips(self.words) if s.kind in self.kinds and not (s.kind != "filler" and any(h.first < s.stop and h.stop > s.first for h in habit))]
+        self.slips = sorted([*self.slips, *habit])
         self.gone = {i for s in self.slips if s.sure for i in range(s.first, s.stop)}
         self.wanted: list[tuple[float, float]] = []
         self.left: list[tuple[float, float]] = []
@@ -437,6 +442,13 @@ def summary(tidy: Tidy) -> str:
     return f"{name}: {clock(tidy.length)} s, {clock(tidy.length - saved)} s after {many(len(sure), 'cut')}: {told}."
 
 
+def habitual(plan: Tidy) -> str:
+    """What is said by habit and still stays."""
+    found = {phrase: n for phrase in HABITS if (n := sum(s.first not in plan.gone for s in habits(plan.words, phrase))) > 2}
+    told = listed([f"“{phrase}” {n} times" for phrase, n in sorted(found.items(), key=lambda row: -row[1])[:4]]) if found else ""
+    return f"Said by itself, maybe out of habit, and not cut: {told}. --every \"{max(found, key=found.get)}\" takes them all out." if found else ""
+
+
 def faults(plan: Tidy) -> str:
     """Sentences that stay and are much louder or quieter than the rest, or distorted."""
     found = []
@@ -491,8 +503,8 @@ def programs(plan: Tidy, folder: Path, name: str) -> dict[str, tuple[str, str]]:
     }
 
 
-def tidy(pack: Pack, rest: float, only: list[str], skip: list[str], also: list[str], save: Path | None, closer: bool = False) -> str:
-    plan = Tidy(pack, rest, only, skip, also)
+def tidy(pack: Pack, rest: float, only: list[str], skip: list[str], also: list[str], save: Path | None, closer: bool = False, every: list[str] = []) -> str:
+    plan = Tidy(pack, rest, only, skip, also, every)
     if save:
         if not any(c.sure for c in plan.cuts):
             raise SystemExit("There is nothing to cut.")
@@ -514,4 +526,4 @@ def tidy(pack: Pack, rest: float, only: list[str], skip: list[str], also: list[s
     made = files(plan) if any(c.sure for c in plan.cuts) else ""
     if plan.jumps:
         made += "\nThe picture jumps at the joins. With --closer every second piece of it is shown a little closer, as if by a second camera."
-    return "\n\n".join(filter(None, [summary(plan) + " Nothing has been cut yet.", text, faults(plan), made]))
+    return "\n\n".join(filter(None, [summary(plan) + " Nothing has been cut yet.", text, habitual(plan), faults(plan), made]))

@@ -3,6 +3,7 @@
     pavfmt captions VIDEO              subtitles as .srt
     pavfmt captions VIDEO --as vtt     for web pages. --save talk.vtt or talk.srt: under that name
     pavfmt captions VIDEO --save NEW.mp4      a new video with them in the picture, the word that is being said in yellow. --as ass: the file alone
+    pavfmt captions VIDEO --as txt     the transcript: paragraphs with a time and who speaks. Read it for "sum it up" of a long talk: an hour is about 13,000 tokens
     --fix "Joan Doe=Joanne Dow"        what was heard = what it should be. Kept: every later file and the brief have it too
     pavfmt export VIDEO --out FOLDER   the cuts for an editing program, with subtitles and one word at a time
 

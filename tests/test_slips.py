@@ -2,7 +2,7 @@ import re
 
 import pytest
 
-from pavfmt.slips import slips
+from pavfmt.slips import habits, slips
 
 FILLERS = {"um", "uh", "er"}
 
@@ -23,6 +23,11 @@ def talk(text: str, speaker="V1") -> list[dict]:
 def told(text: str) -> list[tuple[str, str, bool]]:
     words = talk(text)
     return [(s.kind, " ".join(w["data"]["text"] for w in words[s.first : s.stop]), s.sure) for s in slips(words)]
+
+
+def test_a_habit_stands_by_itself():
+    words = talk("You know, it was, you know, late. You know him. It was like, you know.")
+    assert [(s.first, s.stop) for s in habits(words, "you know")] == [(0, 2), (4, 6), (13, 15)] and habits(words, "like") == []
 
 
 def test_fillers_and_the_little_words_said_twice():

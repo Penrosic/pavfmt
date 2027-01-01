@@ -14,11 +14,12 @@ from .pack import Pack, wordless, write
 from .times import told as on_clock
 from .words import tokens
 
-KINDS = "srt", "vtt", "ass"
+KINDS = "srt", "vtt", "ass", "txt"
 TALL, WIDE = 24, 42  # signs in a line of an upright and of a wide picture
 DOUBT = 0.6  # words heard with less than this are told to be looked over
 GAP = 700  # ms of silence that end a caption
 LONGEST, SHORTEST, LINGER = 7000, 1000, 500  # ms. A caption stays a little after its last word, if the next one leaves it the time
+PARAGRAPH = 45_000  # ms of a transcript under one time
 SPEED = 17  # signs a second that everybody can read
 STOP, COMMA = re.compile(r"[.!?…。！？।؟۔][\"'”’)»]*$"), re.compile(r"[,;:–—،؛、，；：][\"'”’)»]*$")
 HESITATES = {"um", "umm", "uh", "uhm", "erm", "er", "euh", "äh", "ähm", "eeh", "ehm"}  # other fillers, such as "hmm" and "ah", may say something
@@ -66,7 +67,7 @@ def fluent(words: list[dict]) -> list[Said]:
     for w in words:
         text = w["data"]["text"]
         if hesitates(w):
-            capital |= not left and text[0].isupper()
+            capital |= text[0].isupper() and not (left and not STOP.search(left[-1].text))
             if left and (stop := STOP.search(text)):
                 left[-1] = left[-1]._replace(text=left[-1].text.rstrip(",;:") + stop[0])
             continue
@@ -187,6 +188,29 @@ def clock(ms: float, point: str = ",") -> str:
     return f"{seconds // 3600:02}:{seconds // 60 % 60:02}:{seconds % 60:02}{point}{ms:03}"
 
 
+def transcript(events: list[dict]) -> str:
+    """All that is said, to be read: a time and a name where somebody else begins, after a silence, and every minute or so."""
+    words = sorted((e for e in events if e["kind"] == "word"), key=lambda e: e["start"])
+    starts = [w["start"] for w in words]
+    names = {e["data"]["speaker"]: e["data"]["name"] for e in events if e["kind"] == "name" and e["data"].get("speaker")}
+    lines = sorted((e for e in events if e["kind"] == "speech"), key=lambda e: e["start"])
+    several = len({e["data"].get("speaker") for e in lines}) > 1
+    rows: list[str] = []
+    who, begun, until = None, 0.0, 0.0
+    for e in lines:
+        voice = e["data"].get("speaker")
+        own = fluent([w for w in words[bisect_left(starts, e["start"]) : bisect_left(starts, e["end"])] if w["data"].get("speaker") == voice])
+        if not own:
+            continue
+        if not rows or voice != who or e["start"] - until > 2000 or e["start"] - begun > PARAGRAPH:
+            rows.append(f"{on_clock(own[0].start // 1000 * 1000)} {f'{names.get(voice, voice)}: ' if several else ''}{text(own)}")
+            who, begun = voice, e["start"]
+        else:
+            rows[-1] += between(Said(0, 0, rows[-1]), own[0]) + text(own)
+        until = e["end"]
+    return "\n\n".join(rows) + "\n" if rows else ""
+
+
 def drawn(size: tuple[int, int]) -> tuple[int, int]:
     """Height of the letters in a picture, and how far over its foot the captions stand."""
     wide, high = size
@@ -263,15 +287,18 @@ def save(pack: Pack, kind: str, fixes: list[str] = [], out: Path | None = None) 
     cues = captions(spoken(events), line_of(size), source["duration"])
     if not cues:
         raise SystemExit(f"{wordless(pack.timeline)} There is nothing to write down.")
-    write(path, {"srt": srt, "vtt": vtt}[kind](cues) if kind != "ass" else ass(cues, size))
+    write(path, {"srt": srt, "vtt": vtt}[kind](cues) if kind in ("srt", "vtt") else transcript(events) if kind == "txt" else ass(cues, size))
     told = [f"ONLY {' to '.join(map(on_clock, source['part']))} was measured: these captions are for that part, in the times of the whole video. `pavfmt VIDEO` measures the rest."] if "part" in source else []
-    told.append(f"{many(len(cues), 'caption')} in {path}, at most two lines of {line_of(size)} signs.")
+    if kind == "txt":
+        told.append(f"The transcript is in {path}: {many(sum(len(part) for cue in cues for part in cue.lines), 'word')}, with times{' and who speaks' if len({e['data'].get('speaker') for e in events if e['kind'] == 'speech'}) > 1 else ''}.")
+    else:
+        told.append(f"{many(len(cues), 'caption')} in {path}, at most two lines of {line_of(size)} signs.")
     words = [e for e in events if e["kind"] == "word"]
     if unsure := [f"{on_clock(e['start'] // 1000 * 1000)} {e['data']['text'].strip(' .,;:!?…')}" for e in sorted(words, key=lambda e: not e["data"].get("doubt")) if e["data"].get("doubt") or e.get("conf", 1) < DOUBT]:
         told.append(f"Look over these words, they may be misheard: {', '.join(unsure[:30])}{f' and {len(unsure) - 30} more' if len(unsure) > 30 else ''}. --fix \"as heard=as it should be\" mends them everywhere.")
     if left := sum(map(hesitates, words)):
         told.append(f"Left out, as in published subtitles: {left} “um” and the like.")
-    if sum(e["kind"] == "text" and e["data"].get("role") == "caption" for e in events) > 2:
+    if kind != "txt" and sum(e["kind"] == "text" and e["data"].get("role") == "caption" for e in events) > 2:
         told.append("The picture shows captions already, so these would be there twice if they are burnt in.")
     elif kind == "ass" and (under := covered(events, cues, size)):
         at = list(dict.fromkeys(on_clock(e["start"] // 1000 * 1000) for e in under))
