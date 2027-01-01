@@ -375,7 +375,7 @@ def look_all(job: Job, reader: Reader) -> tuple[list[int], dict[int, list[Line]]
         moments = [start + i for i in reading_frames(places, job.media.frame_ms)]
         return moments, look(job, own, moments, places, start), own.glimpsed
 
-    with ThreadPoolExecutor(PARTS) as pool:
+    with ThreadPoolExecutor(1 if job.alone else PARTS) as pool:
         parts = list(pool.map(part, edges, edges[1:]))
     reader.glimpsed += [ms for *_, glimpsed in parts for ms in glimpsed]
     return [m for moments, *_ in parts for m in moments], {frame: lines for _, seen, _ in parts for frame, lines in seen.items()}

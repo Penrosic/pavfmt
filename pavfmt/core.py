@@ -46,6 +46,7 @@ class Job:
         self.warnings: list[str] = list(self.media.warnings)
         self.made: dict[Callable, Any] = {}
         self.locks: dict[Callable, Lock] = {}
+        self.alone = False  # one thing at a time, because memory is short
 
     def of(self, *kinds: str) -> list[Event]:
         return sorted((e for e in self.events if e.kind in kinds), key=lambda e: e.start)

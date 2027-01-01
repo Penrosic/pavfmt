@@ -51,6 +51,9 @@ QUIET = 30.0  # s without a word before the first sign of life
 at_work: set[str] = set()  # the stages that are running
 
 
+starved: list[str] = []  # the analysers for which memory was short
+
+
 def say(text: str) -> None:
     print(text, file=sys.stderr, flush=True)
 
@@ -71,6 +74,25 @@ def signs_of_life() -> Iterator[None]:
         yield
     finally:
         over.set()
+
+
+def run_all(job: Job, names: tuple[str, ...], saved: Path, mark: str, done: list[str]) -> None:
+    """Run all analysers, and those for which memory was short once more, one at a time, when the others have given theirs back."""
+    import copy
+
+    before = copy.deepcopy(job.events), list(job.absent), list(job.warnings)
+    starved.clear()
+    run(job, names, saved, mark, done)
+    if starved:
+        say("  memory was short: the rest once more, one at a time")
+        for name in starved:
+            for later in NEXT.get(name, ()):  # they worked without what it finds
+                for lost in (later, *NEXT.get(later, ())):
+                    (saved / f"{lost}.json").unlink(missing_ok=True)
+        job.events, job.absent, job.warnings = before
+        done.clear()
+        job.alone = True
+        run(job, names, saved, mark, done)
 
 
 def run(job: Job, names: tuple[str, ...], saved: Path, mark: str, done: list[str]) -> None:
@@ -96,7 +118,7 @@ def run(job: Job, names: tuple[str, ...], saved: Path, mark: str, done: list[str
         if went_well and name in NEXT:
             run(side, NEXT[name], saved, mark, done)
 
-    with ThreadPoolExecutor(len(names)) as pool:
+    with ThreadPoolExecutor(1 if job.alone else len(names)) as pool:
         list(pool.map(follow, sides, names))
     known = len(job.events)
     for side in sides:
@@ -136,6 +158,8 @@ def run_one(job: Job, name: str, saved: Path, mark: str, done: list[str]) -> boo
         job.events, job.absent = before, []
         job.warnings = [f"Measuring {brief.STAGES[name]} failed: {type(problem).__name__}: {problem}"[:300]]
         say(f"  {brief.STAGES[name]}: failed, {problem}"[:200])
+        if isinstance(problem, MemoryError) or "bad alloc" in str(problem):
+            starved.append(name)
         return True
     found = {"mark": mark, "events": [keep(e) for e in job.events], "absent": job.absent, "warnings": job.warnings}
     write(file, json.dumps(found, default=plain))
@@ -173,7 +197,7 @@ def measure(job: Job, video: Path, folder: Path) -> dict:
         for name, beside in AHEAD.items():
             if beside in names and not (saved / f"{name}.json").is_file():
                 early.submit(lambda name=name: job.once(import_module(f".{name}", __package__).ahead))  # what fails here fails again in its stage, which says so
-        run(job, names, saved, mark, done)
+        run_all(job, names, saved, mark, done)
     from . import captions, finish as shots_made, names as called, text  # not before the pictures are being read: text loads a lot
 
     for what, step in (

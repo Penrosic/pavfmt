@@ -825,7 +825,7 @@ class Screen:
     """A video of 270 x 480 pixels in memory, and the text on it as it was read in its frame 20."""
 
     keys = np.zeros(1)
-    frame_ms, width, height = 1000 / 30, 480, 270
+    frame_ms, width, height, alone = 1000 / 30, 480, 270, False
 
     def __init__(self, words: str, draw, light=(60, 120)):
         ground = cv2.GaussianBlur(np.random.default_rng(1).integers(*light, (270, 480), np.uint8), (0, 0), 4)

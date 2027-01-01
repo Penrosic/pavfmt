@@ -556,7 +556,7 @@ def test_a_failing_analyser_leaves_a_warning_and_the_rest_goes_on(tmp_path, monk
 
     parts = {".shots": shots, ".motion": broken, ".text": text, ".people": people}
     monkeypatch.setattr(cli, "import_module", lambda name, _: SimpleNamespace(run=parts[name]))
-    side, done = SimpleNamespace(events=[], absent=[], warnings=[], scan=None), []
+    side, done = SimpleNamespace(events=[], absent=[], warnings=[], scan=None, alone=False), []
     cli.run(side, ("shots",), tmp_path, "mark", done)
     assert [e.kind for e in side.events] == ["shot", "text"] and side.events[0].data == {"n": 1, "faces": 2}
     assert done[0] == "shots" and set(done) == {"shots", "text", "people"} and side.absent == ["cuts"]
@@ -566,7 +566,7 @@ def test_a_failing_analyser_leaves_a_warning_and_the_rest_goes_on(tmp_path, monk
         job.events.append(Event("picture", "move", 3, 4))
 
     monkeypatch.setattr(cli, "import_module", lambda name, _: SimpleNamespace(run={".motion": motion}[name]))
-    again = SimpleNamespace(events=[], absent=[], warnings=[], scan=None)  # only what failed is tried again
+    again = SimpleNamespace(events=[], absent=[], warnings=[], scan=None, alone=False)  # only what failed is tried again
     cli.run(again, ("shots",), tmp_path, "mark", [])
     assert [e.kind for e in again.events] == ["shot", "move", "text"] and again.events[0].data == {"n": 1, "faces": 2} and not again.warnings
 
@@ -580,7 +580,7 @@ def test_long_work_says_now_and_then_what_it_is_at(tmp_path, monkeypatch, capsys
     monkeypatch.setattr(cli, "import_module", lambda name, _: SimpleNamespace(run=lambda job: time.sleep(0.5 if name == ".text" else 0)))
     monkeypatch.setattr(cli, "NEXT", {"shots": ("motion", "text")})
     with cli.signs_of_life():
-        cli.run(SimpleNamespace(events=[], absent=[], warnings=[], scan=None), ("shots",), tmp_path, "mark", [])
+        cli.run(SimpleNamespace(events=[], absent=[], warnings=[], scan=None, alone=False), ("shots",), tmp_path, "mark", [])
     told = [line for line in capsys.readouterr().err.splitlines() if "still at" in line]
     assert 1 <= len(told) <= 6 and told[-1].endswith("still at words on screen")  # after 50, 150, 350 ms and so on, the first perhaps before the stage has begun
 
@@ -1073,6 +1073,31 @@ def test_over_a_picture_that_moves_only_texts_laid_on_it_and_drawn_pages_keep_th
     sift(job)
     assert job.events[6:] == [title, still, page, perhaps] and [e.conf for e in job.events[6:]] == [0.95, 0.95, 0.5, 0.5]
     assert not any("loose" in e.data for e in job.events)
+
+
+def test_a_stage_that_ran_out_of_memory_runs_again_by_itself(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    from pavfmt import cli
+    from pavfmt.core import Event
+
+    ran, short = [], {"text": MemoryError("no room"), "speech": RuntimeError("Status Message: bad allocation"), "people": ValueError("a fault of its own")}
+
+    def stage(name):
+        def work(job):
+            ran.append((name, job.alone, [e.kind for e in job.events]))
+            if problem := short.pop(name, None) if name != "people" else short[name]:
+                raise problem
+            job.events.append(Event("picture", name, 0, 1))
+
+        return SimpleNamespace(run=work)
+
+    monkeypatch.setattr(cli, "import_module", lambda name, _: stage(name[1:]))
+    job = SimpleNamespace(events=[], absent=[], warnings=[], scan=None, mono16=None, alone=False)
+    cli.run_all(job, ("shots", "speech"), tmp_path, "mark", done := [])
+    assert {e.kind for e in job.events} == {"shots", "motion", "text", "speech", "music", "sound"} == set(done) and len(done) == 6
+    assert len(job.warnings) == 1 and "a fault of its own" in job.warnings[0]
+    assert [name for name, alone, _ in ran if alone] == ["text", "people", "speech", "music", "sound"] and ("music", True, ["speech"]) in ran  # what built on the words starts over
 
 
 def test_no_note_from_one_stage_to_the_next_is_left_in_the_timeline():
