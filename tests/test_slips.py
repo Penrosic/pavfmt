@@ -79,6 +79,12 @@ def test_three_takes_leave_the_last():
         "But try it. |1| Try it for a month.",
         "That is who we are. |1| That is what we do.",
         "The light was on. |1| The light was still on at noon.",
+        "I know where you went and I know where you slept.",
+        "Is it a goat or is it a sheep?",
+        "There is no boat because there is no boatman.",
+        "Three and one is four. And four and one is five.",
+        "A day to be born, and a day to die. |0.7| A day to plant, and a day to dig.",
+        "Let me start with a word about my aunt. Hold on to your coats. Sorry for the noise.",
     ],
 )
 def test_who_repeats_himself_on_purpose_loses_nothing(text):
@@ -91,6 +97,31 @@ def test_a_whole_sentence_said_twice_is_a_question():
 
 def test_a_remark_to_himself_that_repeats_nothing_is_a_question():
     assert told("The lid goes here. |1.2| Sorry, one more time. |1.2| Turn it to the left.") == [("remark", "Sorry, one more time.", False)]
+
+
+@pytest.mark.parametrize(
+    "text, words",
+    [
+        ("See how small you have to be to be carried.", "to be"),
+        ("What you see is what you see.", "What you see is"),
+        ("I know where you went and |0.8| I know where you slept.", "I know where you went and"),
+        ("I hope we can, I hope we can.", "I hope we can,"),
+    ],
+)
+def test_words_that_may_well_be_meant_are_a_question(text, words):
+    assert told(text) == [("start", words, False)]
+
+
+@pytest.mark.parametrize("remark", ["No, wait, wrong.", "Can I start that again?"])
+def test_more_ways_to_say_that_it_went_wrong(remark):
+    first = f"The old mill is open on Monday. |1| {remark}"
+    assert told(f"{first} |1| The old mill is open on Sunday.") == [("take", first.replace("|1| ", ""), True)]
+
+
+@pytest.mark.parametrize("more", ["at night. |1| Where was I?", "in the, no."])
+def test_a_take_that_comes_again_after_something_else_is_a_question(more):
+    first = f"Our small lamp finds every single book you have lost {more}"
+    assert told(f"{first} |1| Our small lamp finds every single book you have lost in a minute.") == [("take", first.replace("|1| ", ""), False)]
 
 
 def test_two_people_saying_the_same_are_no_slip():
