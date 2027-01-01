@@ -380,6 +380,15 @@ def test_a_graphic_goes_on_while_it_is_pale_and_past_what_was_misread():
     assert (one.first, one.last, one.full.text) == (0, 60, "ANIMATION")
 
 
+def test_a_graphic_is_followed_back_to_where_it_came():
+    screen = Screen("ANIMATION", lambda ink, i: ink * (i >= 7))
+    (home,) = screen.track.lines
+    (one,) = text.lay(screen, [Track([text.replace(home, frame=40)], first=33, last=60)])
+    assert (one.first, one.last) == (7, 60)
+    (one,) = text.lay(screen, [Track([text.replace(home, frame=40)], first=33, last=60, enter="fade")])
+    assert one.first == 33  # how it came is known
+
+
 def test_print_in_the_scene_is_one_text_for_a_shot():
     def sign(words, start, end, conf=0.97, height=40):
         return Event("text", "text", start, end, conf, 8, "text", {"text": words, "role": "scene", "height": height, "box": [0, 0, 9, 9]})
@@ -424,6 +433,106 @@ def test_the_same_words_in_the_same_place_have_one_role():
     told = [label("ANIMATION", 0, 16000, "mark"), label("ANIMATION", 37000, 39000, "label"), label("ANIMATION", 20000, 21000, "label", x=200), label("LIVE", 30000, 31000, "label")]
     text.one_role(told)
     assert [e.data["role"] for e in told] == ["mark", "mark", "label", "label"]
+
+
+def test_stretches_read_side_by_side_give_what_one_reading_gives(monkeypatch):
+    class Eyes(text.Reader):
+        net = finder = None
+
+        def find(self, bgr, ratio):
+            y, x = np.nonzero(bgr[..., 0] > 200)
+            return [np.float32([[x.min(), y.min()], [x.max() + 1, y.min()], [x.max() + 1, y.max() + 1], [x.min(), y.max() + 1]])] if len(x) else []
+
+        def read(self, crops, model):
+            return [("WIDE" if c.shape[1] > 150 else "ONE", 0.97, np.linspace(0.1, 0.9, 4 if c.shape[1] > 150 else 3)) for c in crops]
+
+    screen = Screen("", lambda ink, i: ink)
+    screen.small = np.full((60, 270, 480), 60, np.uint8)
+    for i in range(60):  # one text, then another from frame 25 on
+        screen.small[i, 100:130, 100 : 300 if i >= 25 else 190 : 6] = 250
+    screen.change = np.append(0, np.abs(np.diff(screen.small.astype(float), axis=0)).max((1, 2)))
+    screen.frames = lambda width=None, fmt="rgb24", pick=(): (Frame(i, screen.times[i], np.repeat(screen.small[i][..., None], 3, 2)) for i in sorted(pick))
+    screen.luma, screen.duration_ms = screen.small, 2000
+    screen.of = lambda *kinds: [Event("picture", "cut", screen.times[25], screen.times[25])]
+    assert text._parts(60, [25]) == [0, 25, 60]
+    said = []
+    for parts in (1, 3):
+        monkeypatch.setattr(text, "PARTS", parts)
+        moments, lines = text.look_all(screen, Eyes())
+        said.append([(t.lines[0].text, t.lines[0].frame < 25) for t in text.link(screen, lines, moments)])
+    assert said[0] == said[1] == [("ONE", True), ("WIDE", False)]
+
+
+def test_how_small_print_left_is_not_asked(monkeypatch):
+    asked = []
+    monkeypatch.setattr(text.Follower, "strengths", lambda self, box: asked.append(1) or {})
+    screen = Screen("GOODBYE", lambda ink, i: ink * (14 <= i < 40))
+    screen.track.lines[0].height = 4
+    text.follow(screen, [screen.track])
+    assert (screen.track.first, screen.track.last) == (14, 40) and not asked
+
+
+def test_a_list_that_scrolls_over_a_photo_is_not_in_the_photo():
+    screen = moving(Screen("EXIT", lambda ink, i: 0 * ink), 0)
+    screen.small[:] = screen.small[0]  # the photo stands still, the words go up over it
+    (home,) = screen.track.lines
+    x0, y0, x1, y1 = (int(v) for v in home.box)
+    for i in range(60):
+        screen.small[i, y0 + 40 - 2 * i : y1 + 40 - 2 * i, x0:x1][home.mask > 0] = 250
+    home = text.replace(home, box=home.box + (0, 0, 0, 0), crop=np.random.default_rng(6).integers(60, 120, (48, 160, 3), np.uint8))
+    (one,) = text.lay(screen, [Track([home], first=5, last=45, enter="slide", exit="slide")])
+    assert not one.filmed and (one.enter, one.exit) == ("cut", "cut")
+
+
+def test_without_small_copies_the_places_of_the_readings_tell_what_moves():
+    def told(steps):
+        lines = [line("EXIT", (100 + d, 50, 200 + d, 80), 10 * k) for k, d in enumerate(steps)]
+        for k, one in enumerate(lines):
+            one.found, one.ink = one.box, np.full((32, 64), k, np.uint8)
+            one.crop = np.random.default_rng(k).integers(60, 120, (48, 160, 3), np.uint8)
+        return text._lay_by_place([Track(lines, first=0, last=50, enter="slide", exit="slide")])[0]
+
+    assert told([0, 20, 44, 70, 95]).filmed and told([0, 20, 44, 70, 95]).enter == "cut"
+    assert not told([-60, 0, 0, 1, 0]).filmed and told([-60, 0, 0, 1, 0]).enter == "slide"
+
+
+def test_a_sign_in_a_still_shot_has_the_dull_light_of_a_thing():
+    def track(low, high, first, last, y=50):
+        crop = np.random.default_rng(3).integers(low, high, (48, 160, 3), np.uint8)
+        return Track([text.replace(line("TOKUMARU", (100, y, 300, y + 30), first), crop=crop)], first=first, last=last)
+
+    sign, title, short = track(40, 130, 0, 27), track(0, 255, 0, 27), track(40, 130, 5, 20)
+    assert [text._belongs_to(t, [0, 27, 90], [t]) for t in (sign, title, short)] == [True, False, False]
+    assert not text._belongs_to(sign, [0, 90], [sign]) and not text._belongs_to(sign, [0, 27, 90], [sign, track(40, 130, 30, 60)])
+
+
+def test_the_better_reader_gives_up_on_scribble_but_not_on_large_letters():
+    asked = []
+
+    class Eyes(text.Reader):
+        def read(self, crops, model):
+            asked.extend([model] * len(crops))
+            return [("?", 0.2, np.zeros(1))] * len(crops)
+
+    eyes, rng = Eyes(), np.random.default_rng(1)
+    small, large = (lambda: rng.integers(0, 255, (24, 160, 3), np.uint8)), rng.integers(0, 255, (80, 300, 3), np.uint8)
+    for k in range(20):
+        text._draft(eyes, [small()], [np.array([50 * k, 0, 50 * k + 160, 24])], 3000.0 * k)
+    assert 4 <= asked.count(text.READ) <= 9
+    before = asked.count(text.READ)
+    text._draft(eyes, [large], [np.array([0, 300, 300, 380])], 90_000.0)
+    assert asked.count(text.READ) == before + 1
+
+
+@pytest.mark.parametrize(("size", "width"), [((1246, 720), 1246), ((1920, 1080), 960), ((1080, 1920), 540), ((480, 854), 480), ((2560, 1440), 853)])
+def test_small_print_is_followed_in_a_whole_fraction_of_the_size(size, width):
+    assert text._follow_width(*size) == width
+
+
+def test_a_video_is_parted_at_cuts_alone():
+    assert text._parts(900, [310, 590, 20]) == [0, 310, 590, 900]
+    assert text._parts(900, [310]) == [0, 310, 900]
+    assert text._parts(900, []) == text._parts(900, [20, 880]) == [0, 900]
 
 
 def test_dropped_space_is_put_back():

@@ -11,6 +11,7 @@ import json
 import re
 from bisect import bisect_left, bisect_right
 from collections import Counter, deque
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field, replace
 from difflib import SequenceMatcher
 from functools import cache, cached_property, lru_cache, wraps
@@ -32,6 +33,7 @@ DRAFT = "PaddlePaddle/PP-OCRv6_tiny_rec_onnx", "2612ab37152ae0a677521bae4e1e3d4f
 READ = "PaddlePaddle/PP-OCRv6_small_rec_onnx", "b8f84f0b80c529de40b4fbb3544b84fa7233a513"
 READ_HINDI = "PaddlePaddle/devanagari_PP-OCRv5_mobile_rec_onnx", "251aec19e36739540d35e2cc943f6aa7503b98e5"
 KEPT = 120_000  # ms, in longer videos what was read is kept as it comes: a run that is cut off need not read it again
+PARTS = 3  # stretches of a video read side by side
 THREADS = 2  # four are a third faster and cost a third more CPU
 SIDE = 960  # longest side the line finder sees, or half size if that is more
 SMALL = 0.018  # of the short side: how letters no taller than this came and went is not worth a close look
@@ -41,6 +43,7 @@ FOLLOW = 540  # short side small lines are followed at. Letters of READABLE px o
 READABLE = 2.5
 QUIET = 2.2  # largest change of a 15 px block between two frames that still leaves every letter as it was
 SURE = 0.8
+VAIN = 4  # lines in a row the Hindi reader could not read either, before it is kept for large letters
 CROWD = 50  # lines read in one frame
 LABELS = 100  # small interface texts told for a minute of video
 FULL = 15  # small lines on screen from which on only what stays and reads well is kept
@@ -120,6 +123,7 @@ def answered_once(form):
 
 class Reader:
     vain = 0  # lines the Hindi reader could not read either, in a row
+    hopeless = 0  # lines none of the better readers could read, in a row
 
     def __init__(self, kept: Kept | None = None):
         self.kept = kept
@@ -136,6 +140,12 @@ class Reader:
         known = yaml.load(listed, getattr(yaml, "CSafeLoader", yaml.SafeLoader))  # the loader in Python takes seconds for 18,000 letters
         letters = ["", *map(str, known["PostProcess"]["character_dict"]), " "]
         return models.session(models.fetch(repo, "inference.onnx", revision), THREADS), letters
+
+    def again(self) -> Reader:
+        """The same models for another stretch of the video. What it reads must not hang on what the others happened to read first."""
+        other = copy.copy(self)
+        other.net, other.asked, other.glimpsed, other.vain, other.hopeless = self.net, [], [], VAIN // 2, 0
+        return other
 
     @answered_once(lambda answer: [np.float32(corners) for corners in answer])
     def find(self, bgr: np.ndarray, ratio: float) -> list[np.ndarray]:
@@ -227,9 +237,8 @@ def smaller(job: Job, by: float) -> Job:
 
 
 def texts(job: Job, reader: Reader) -> list[Event]:
-    places = stroke_changes(job)
-    moments = reading_frames(places, job.media.frame_ms)
-    tracks = count(job, reader, roll(job, link(job, look(job, reader, moments, places), moments)))
+    moments, lines = look_all(job, reader)
+    tracks = count(job, reader, roll(job, link(job, lines, moments)))
     short = min(job.media.width, job.media.height)
     tracks = fair_copy(reader, thin_out(tracks, short, job.media.frame_ms), short)
     follow(job, tracks)
@@ -275,19 +284,20 @@ def _changed(one: np.ndarray, two: np.ndarray) -> float:
     return float(cv2.resize(gap, (max(1, gap.shape[1] // 15), max(1, gap.shape[0] // 15)), interpolation=cv2.INTER_AREA).max())
 
 
-def stroke_changes(job: Job) -> np.ndarray:
-    """For each frame, the places that gained or lost strokes since the one before, camera movement aside."""
+def stroke_changes(job: Job, start: int = 0, end: int | None = None) -> np.ndarray:
+    """For each frame from `start` on, the places that gained or lost strokes since the one before, camera movement aside."""
     media, scan = job.media, job.scan
+    span = range(start, len(media.times) if end is None else end)
     if scan.small is not None:
-        pictures = enumerate(scan.small)
+        pictures = ((i, scan.small[i]) for i in span)
     else:
         width = round(media.width * min(1, GATE / min(media.width, media.height)))
-        pictures = ((f.index, f.image) for f in media.frames(width=width, fmt="gray"))
+        pictures = ((f.index, f.image) for f in media.frames(width=width, fmt="gray", pick=span))
     found, before, last, drift, near = None, None, None, 0.0, np.ones((3, 3), np.uint8)
     for i, picture in pictures:
         h, w = picture.shape
         if found is None:
-            found = np.zeros((len(media.times), h // 9, w // 9), bool)
+            found = np.zeros((len(span), h // 9, w // 9), bool)
         drift += scan.change[i]
         if before and (drift < QUIET or scan.change[i] < QUIET and _changed(picture, last) < QUIET):
             continue
@@ -305,9 +315,9 @@ def stroke_changes(job: Job) -> np.ndarray:
                     fresh = cv2.max(fresh, cv2.min(other, cv2.max(old, new)))
             places = cv2.resize(np.float32(fresh), found.shape[:0:-1], interpolation=cv2.INTER_AREA) > 0.14
             if places.sum() >= 2:
-                found[i] = places
+                found[i - start] = places
         before, last = now, picture
-    return found
+    return np.zeros((len(span), 1, 1), bool) if found is None else found
 
 
 def reading_frames(places: np.ndarray, frame_ms: float) -> list[int]:
@@ -331,17 +341,40 @@ def reading_frames(places: np.ndarray, frame_ms: float) -> list[int]:
 # Reading
 
 
-def look(job: Job, reader: Reader, moments: list[int], places: np.ndarray) -> dict[int, list[Line]]:
-    """Every line in the frames asked for. After a full look only the parts whose strokes changed are looked at again,
+def _parts(total: int, cuts: list[int]) -> list[int]:
+    """Where stretches of a video part, about as long as each other, each at a cut. Within a shot what is known of its lines must not be lost."""
+    near = [min((c for c in cuts if abs(c - total * k / PARTS) < total / (2 * PARTS)), key=lambda c: abs(c - total * k / PARTS), default=0) for k in range(1, PARTS)]
+    return sorted({0, *near, total})
+
+
+def look_all(job: Job, reader: Reader) -> tuple[list[int], dict[int, list[Line]]]:
+    """The frames worth reading and the lines in them. Stretches of the video are read side by side. They part at cuts: all is new there anyway."""
+    total = len(job.media.times)
+    cuts = [int(np.searchsorted(job.media.times, e.start - 1)) for e in job.of("cut")]
+    edges = _parts(total, cuts)
+
+    def part(start: int, end: int) -> tuple[list[int], dict[int, list[Line]], list[float]]:
+        places, own = stroke_changes(job, start, end), reader.again()
+        moments = [start + i for i in reading_frames(places, job.media.frame_ms)]
+        return moments, look(job, own, moments, places, start), own.glimpsed
+
+    with ThreadPoolExecutor(PARTS) as pool:
+        parts = list(pool.map(part, edges, edges[1:]))
+    reader.glimpsed += [ms for *_, glimpsed in parts for ms in glimpsed]
+    return [m for moments, *_ in parts for m in moments], {frame: lines for _, seen, _ in parts for frame, lines in seen.items()}
+
+
+def look(job: Job, reader: Reader, moments: list[int], places: np.ndarray, start: int = 0) -> dict[int, list[Line]]:
+    """Every line in the frames asked for. `places` begins with frame `start`. After a full look only the parts whose strokes changed are looked at again,
     and a line that looks like one read before is not read again."""
     media, found = job.media, {}
     known: list[Line] = []
     read: dict[int, deque[Line]] = {}
-    asked, whole = -1, -(10**9)
+    asked, whole = start - 1, -(10**9)
     picture = inside_bars(job, 0, media.duration_ms)
     for frame in early(media.frames(pick=set(moments))):
         bgr = frame.image[..., ::-1]
-        areas = _areas(places[asked + 1 : frame.index + 1].any(0), known, bgr.shape)
+        areas = _areas(places[asked + 1 - start : frame.index + 1 - start].any(0), known, bgr.shape)
         areas += [_whole_lines(k.box, [k], bgr.shape) for k in known if _ran_on(k, bgr) and not any(_touch(k.box, a) for a in areas)]
         share = sum(np.prod(a[2:] - a[:2]) for a in areas) / np.prod(picture[2:] - picture[:2])
         patience = 4000 if areas else 1900  # a still picture is looked at whole once, in case a part was read half faded
@@ -380,16 +413,16 @@ def look(job: Job, reader: Reader, moments: list[int], places: np.ndarray) -> di
 
 def _once(found: list[np.ndarray]) -> list[np.ndarray]:
     """Lines without those that are another one again, or a part of it."""
-    kept: list[np.ndarray] = []
-    for corners in sorted(found, key=lambda c: np.ptp(c[:, 0]), reverse=True):
-        a = _bounds(corners)
-        for b in map(_bounds, kept):
-            both = np.prod((np.minimum(a[2:], b[2:]) - np.maximum(a[:2], b[:2])).clip(0))
-            if _overlap(a, b) > 0.5 or both > 0.8 * np.prod(a[2:] - a[:2]) and b[3] - b[1] < 1.6 * (a[3] - a[1]):
-                break
-        else:
-            kept.append(corners)
-    return kept
+    order = sorted(found, key=lambda c: np.ptp(c[:, 0]), reverse=True)
+    boxes, kept = np.array([_bounds(c) for c in order]).reshape(-1, 4), []
+    sizes, tall = np.prod(boxes[:, 2:] - boxes[:, :2], axis=1), boxes[:, 3] - boxes[:, 1]
+    for k, a in enumerate(boxes):
+        b = boxes[kept]
+        both = np.prod((np.minimum(a[2:], b[:, 2:]) - np.maximum(a[:2], b[:, :2])).clip(0), axis=1)
+        again = both > 0.5 * np.maximum(sizes[k] + sizes[kept] - both, 1)
+        if not (again | (both > 0.8 * sizes[k]) & (tall[kept] < 1.6 * tall[k])).any():
+            kept.append(k)
+    return [order[k] for k in kept]
 
 
 def _labelled(lines: list[Line], before: list[Line]) -> list[Line]:
@@ -549,12 +582,13 @@ def _draft(reader: Reader, crops: list[np.ndarray], boxes: list[np.ndarray], ms:
     lost = sorted(lost, key=lambda i: -crops[i].shape[0])[: 3 if len(crops) <= CROWD // 2 else 0]
     reader.asked = [known for known in reader.asked if ms - known[0] < 2000]
     better = {i: next((r for _, box, ink, r in reader.asked if _overlap(box, boxes[i]) > 0.4 and _alike(ink, _inked(crops[i])) > 0.5), None) for i in lost}
-    fresh = [i for i in lost if not better[i]]
+    fresh = [i for i in lost if not better[i] and (reader.hopeless < 2 * VAIN or crops[i].shape[0] > 45)]
     for i, reading in zip(fresh, _fair(reader, [crops[i] for i in fresh])):
         better[i] = reading
+        reader.hopeless = reader.hopeless + 1 if reading[1] < 0.6 else 0
         reader.asked.append((ms, boxes[i], _inked(crops[i]), reading))
     for i, reading in better.items():
-        if reading[1] > found[i][1]:
+        if reading and reading[1] > found[i][1]:
             found[i] = reading
     return found
 
@@ -563,7 +597,7 @@ def _fair(reader: Reader, crops: list[np.ndarray]) -> list[Reading]:
     """The best reading there is. After a few lines in vain, the Hindi reader is kept for large letters."""
     found = reader.read(crops, READ) if crops else []
     lost = [i for i, (_, conf, _) in enumerate(found) if conf < 0.7 and crops[i].shape[1] > 1.3 * crops[i].shape[0]]
-    if reader.vain >= 4:
+    if reader.vain >= VAIN:
         lost = [i for i in lost if crops[i].shape[0] > 45]
     for i, other in zip(lost, reader.read([crops[i] for i in lost], READ_HINDI) if lost else []):
         reader.vain += 1
@@ -925,7 +959,8 @@ def link(job: Job, seen: dict[int, list[Line]], moments: list[int]) -> list[Trac
 def roll(job: Job, tracks: list[Track]) -> list[Track]:
     """Tell a line that runs through the picture, such as a news ticker, as one text, put together from the parts that were read."""
     strips: list[list[tuple[Line, float, Track]]] = []
-    for line, track in sorted(((x, t) for t in tracks for x in t.lines), key=lambda p: p[0].frame):
+    moving = [t for t in tracks if len(t.lines) < 3 or abs(t.lines[-1].middle[0] - t.lines[0].middle[0]) > 0.5 * t.lines[0].tall]  # what stands still is no such line
+    for line, track in sorted(((x, t) for t in moving for x in t.lines), key=lambda p: p[0].frame):
         for strip in strips:
             old = strip[-1][0]
             level = abs(old.middle[1] - line.middle[1]) < 0.3 * line.tall and 0.75 < old.height / max(line.height, 1) < 1.33
@@ -1207,6 +1242,11 @@ def _steady(said: list[str], ms: list[float]) -> list[int] | None:
 # Exact times
 
 
+def _follow_width(width: int, height: int) -> int:
+    """About FOLLOW on the short side. A whole fraction: any other takes twenty times as long to make."""
+    return width // max(1, round(min(width, height) / FOLLOW))
+
+
 def follow(job: Job, tracks: list[Track]) -> None:
     """Find the frame each word arrives and each line leaves. Large letters are followed in the scan's copies, small ones
     in one more pass over the frames that matter."""
@@ -1218,7 +1258,8 @@ def follow(job: Job, tracks: list[Track]) -> None:
     work = []
     for track in (t for t in tracks if not t.rolls):
         lines = track.lines
-        work.append((max(track.before, lines[0].frame - reach), lines[0].frame, track, None, lines[0]))
+        slight = track.full.height < SMALL * min(media.width, media.height)
+        work.append((max(track.before, lines[0].frame - (reach // 3 if slight else reach)), lines[0].frame, track, None, lines[0]))
         for old, new in zip(lines, lines[1:]):
             if not track.counts and len(_plain(new.text)) > len(_plain(old.text)) and _same(old, new) == "grown":
                 work.append((max(old.frame, new.frame - reach), new.frame, track, old, new))
@@ -1226,7 +1267,7 @@ def follow(job: Job, tracks: list[Track]) -> None:
         whole = max(len(x.text) for x in early)
         rest = max((x for x in early if len(x.text) >= whole - 1), key=lambda x: (x.conf > SURE, x.frame))
         track.filmed = _filmed(job, track, cuts)
-        if not track.filmed and (track.crowd <= FULL or track.full.height > 0.03 * min(media.width, media.height)):
+        if not track.filmed and not slight and (track.crowd <= FULL or track.full.height > 0.03 * min(media.width, media.height)):
             work.append((max(track.before, lines[0].frame - reach), rest.frame, track, "enter", rest))
         late = lines[-1:] if track.counts else [x for x in lines if x.frame >= lines[-1].frame - 2 * reach]
         late = [x for x in late if len(x.text) >= max(len(y.text) for y in late) - 1]
@@ -1253,7 +1294,7 @@ def follow(job: Job, tracks: list[Track]) -> None:
         if not told and line.height > SMALL * min(media.width, media.height):
             closer += [(a, b, *w[2:]) if w[3] == how == "leave" else w for w in work if w[2] is track and (w[3] == "leave") == (how == "leave")]
     closer = deque(sorted(closer, key=lambda w: w[1]))
-    width = min(media.width, round(media.width * FOLLOW / min(media.width, media.height)))
+    width = _follow_width(media.width, media.height)
     needed = {i for a, b, *_ in closer for i in range(a, b + 1)}
     held: dict[int, np.ndarray] = {}
     for frame in media.frames(width=width, fmt="gray", pick=needed):
@@ -1402,36 +1443,93 @@ def _faded(track: Track) -> int | None:
 
 def lay(job: Job, tracks: list[Track]) -> list[Track]:
     """Tell what was laid over the picture from print in the scene. The first keeps its place on the screen whatever goes on
-    behind it, and is followed past cuts and pale stretches. The second goes where things and the camera go: it has no style
-    of its own, and neither has what stands beside it on the same board."""
+    behind it, or moves and leaves what is behind it where it is. It is followed past cuts and pale stretches. The second goes
+    where things and the camera go, and what is round it goes along: it has no style of its own, and neither has what stands
+    beside it on the same board."""
     small, times = job.scan.small, job.media.times
     if small is None:
-        return tracks
+        return _lay_by_place(tracks)
     ratio, cuts, drift = job.media.width / small.shape[2], [int(np.searchsorted(times, e.start - 1)) for e in job.of("cut")], np.cumsum(job.scan.change)
-    stands = {}
+    stands, over = {}, set()
     for track in tracks:
         if track.rolls or track.counts or track.last - track.first < 3:
             continue
         line = _resting(track)
         follower = Follower(track, line, {line.frame: small[line.frame]}, ratio, cuts, drift)
         stands[id(track)] = None if track.filmed or line.height / ratio < 2 else _stands(track, follower, small)
+        if stands[id(track)] is False and not _goes_along(track, follower, small):
+            over.add(id(track))
     sure = [t for t in tracks if stands.get(id(t))]
     for track in (t for t in tracks if stands.get(id(t)) is False and not any(_in_series(t, o) for o in sure)):
-        track.filmed = track.crowd <= FULL and _footage(small[_resting(track).frame]) and _on_things(_resting(track))
+        track.filmed = id(track) not in over and track.crowd <= FULL and _footage(small[_resting(track).frame]) and _on_things(_resting(track))
         track.adrift = not track.filmed
         track.enter, track.exit = (way if way != "slide" else "cut" for way in (track.enter, track.exit))  # it never comes to rest: that is the picture moving
+    for track in sure:
+        if _belongs_to(track, [0, *cuts, len(small)], tracks) and _footage(small[_resting(track).frame]):
+            track.filmed, stands[id(track)] = True, None
+    sure = [t for t in sure if not t.filmed]
     for track in list(tracks):  # a second text in the place of one that stands there
         if any(o is not track and _plain(track.full.text) in _plain(o.full.text) and _covered(track.full.box, o.full.box) > 0.5 and o.first <= track.first + 2 and track.last <= o.last + 2 for o in sure):
             tracks = [t for t in tracks if t is not track]
             sure = [t for t in sure if t is not track]
-    for track in tracks:  # the rest of a board
-        if not track.filmed and not track.rolls and not stands.get(id(track)) and any(o.filmed and _beside(track, o, cuts) for o in tracks) and _footage(small[_resting(track).frame]):
-            track.filmed = track.last - track.first < 3 or not any(track.first < c < track.last for c in cuts)
+    for track in tracks:  # the rest of a board, or of a list that is drawn over the picture
+        beside = [o for o in tracks if o is not track and (o.filmed or id(o) in over) and _beside(track, o, cuts)] if not track.rolls and not stands.get(id(track)) else []
+        if beside and not any(id(o) in over for o in beside):
+            if _footage(small[_resting(track).frame]):
+                track.filmed = track.last - track.first < 3 or not any(track.first < c < track.last for c in cuts)
+        elif beside and track.adrift is False and stands.get(id(track)) is False:
+            track.filmed = False
     for track in tracks:
         if track.filmed:
             track.enter = track.exit = "cut"
             track.words = [(w, track.first) for w, _ in track.words]
+            track.adrift = False
     return _carried_on(tracks, stands, small, ratio, cuts, drift, round(2500 / job.media.frame_ms))
+
+
+def _lay_by_place(tracks: list[Track]) -> list[Track]:
+    """The same from where each look found the line. All there is for videos too long to keep small copies of."""
+    for track in tracks:
+        places = [(x.found[:2] + x.found[2:]) / 2 for k, x in enumerate(track.lines) if x.found is not None and (not k or x.ink is not track.lines[k - 1].ink)]
+        if track.filmed or track.rolls or track.counts or len(places) < 3:
+            continue
+        away = np.abs(np.array(places) - np.median(places, axis=0)).max(1)
+        if (away > 0.25 * _resting(track).tall).mean() > 0.4:
+            track.filmed = track.crowd <= FULL and _on_things(_resting(track))
+            track.adrift = not track.filmed
+            track.enter, track.exit = (way if track.adrift and way != "slide" else "cut" for way in (track.enter, track.exit))
+    return tracks
+
+
+def _belongs_to(track: Track, edges: list[int], tracks: list[Track]) -> bool:
+    """Whether a line that stands still is on a thing in a shot with a still camera: it is there just as long as the shot, in
+    no series and nowhere else, and has the dull light of a thing. What is laid over stands out with all there is."""
+    fills = any(abs(track.first - a) <= 2 and abs(track.last - b) <= 2 for a, b in zip(edges, edges[1:])) and len(edges) > 2
+    if not fills or any(_in_series(track, o) for o in tracks if o is not track):
+        return False
+    grey = cv2.cvtColor(_resting(track).crop, cv2.COLOR_BGR2GRAY)
+    return float(np.percentile(grey, 97)) - float(np.percentile(grey, 3)) < 120 and _on_things(_resting(track))
+
+
+def _goes_along(track: Track, follower: Follower, small: np.ndarray) -> bool:
+    """Whether what is round the letters moves as they do. Where it stays behind, they are drawn over it."""
+    (x0, y0, x1, y1), (h, w), home = follower.box, small.shape[1:], follower.home
+    room, reach, seen = max(4, (y1 - y0) // 2), max(6, int(0.06 * max(small.shape[1:]))), []
+    for i in np.unique(np.linspace(track.first, min(track.last, len(small)) - 1, 14).astype(int)):
+        like, _, place = follower.find(small[i], follower.box, np.zeros(2), reach)
+        dx, dy = (int(v) for v in place)
+        left, top, right, low = max(x0 - room, -dx, 0), max(y0 - room, -dy, 0), min(x1 + room, w, w - dx), min(y1 + room, h, h - dy)
+        if like < 0.6 or max(abs(dx), abs(dy)) < 2 or right - left < 6 or low - top < 6:
+            continue
+        ring = np.ones((low - top, right - left), bool)
+        ring[max(0, y0 - top) : y1 - top, max(0, x0 - left) : x1 - left] = False
+        here, there, stayed = (v[ring].astype(np.float32) for v in (home[top:low, left:right], small[i][top + dy : low + dy, left + dx : right + dx], small[i][top:low, left:right]))
+        if ring.sum() > 20 and min(v.std() for v in (here, there, stayed)) > 4:
+            seen.append((np.corrcoef(here, there)[0, 1], np.corrcoef(here, stayed)[0, 1]))
+    if len(seen) < 3:
+        return True
+    along, stayed = np.median(seen, axis=0)
+    return not (along < 0.6 and stayed > along + 0.1)
 
 
 def _stands(track: Track, follower: Follower, small: np.ndarray) -> bool | None:
@@ -1443,16 +1541,14 @@ def _stands(track: Track, follower: Follower, small: np.ndarray) -> bool | None:
     asked = [i for i in np.unique(np.linspace(begin, end - 1, 14).astype(int)) if abs(i - home) > 2]
     if len(asked) < 3:
         return None
-    reach, ink = max(6, int(0.06 * max(small.shape[1:]))), follower._cut(follower.bare, follower.box) > 0
-    letters = follower._cut(follower.home, follower.box)[ink].astype(np.float32)
-    apart = abs(float(letters.mean()) - float(follower._cut(follower.home, follower.box)[~ink].mean())) if ink.any() and not ink.all() else 0
-    found = [follower.find(small[i], follower.box, np.zeros(2), reach) for i in asked]
-    places = np.array([place for like, _, place in found if like > 0.6] or [np.zeros(2)])
-    usual = np.median(places, axis=0)  # the line may have been read on its way there
-    still = 0
-    for i, (like, _, place) in zip(asked, found):
-        same = apart > 20 and np.abs(follower._cut(small[i], follower.box)[ink] - letters).mean() < 0.25 * apart  # what moves behind the letters does not change them
-        still += bool(same or like > 0.4 and np.abs(place - usual).max() <= 1)
+    moved = [i for i in asked if not follower.unmoved(small[i])]
+    if len(moved) <= 0.4 * len(asked):
+        return True
+    reach = max(6, int(0.06 * max(small.shape[1:])))
+    found = [follower.find(small[i], follower.box, np.zeros(2), reach) for i in moved]
+    places = [place for like, _, place in found if like > 0.6] + [np.zeros(2)] * (len(asked) - len(moved))
+    usual = np.median(places or [np.zeros(2)], axis=0)  # the line may have been read on its way there
+    still = len(asked) - len(moved) + sum(bool(like > 0.4 and np.abs(place - usual).max() <= 1) for like, _, place in found)
     return still >= 0.6 * len(asked)
 
 
@@ -1464,6 +1560,8 @@ def _in_series(one: Track, two: Track) -> bool:
 
 
 def _there_still(follower: Follower, image: np.ndarray) -> bool:
+    if follower.unmoved(image):
+        return True
     like, strength, place = follower.find(image, follower.box, np.zeros(2), 1)
     return like > 0.75 and strength > 0.2 and np.abs(place).max() <= 1
 
@@ -1502,11 +1600,16 @@ def _carried_on(tracks: list[Track], stands: dict, small: np.ndarray, ratio: flo
     place meanwhile is the same text."""
     gone: set[int] = set()
     for track in sorted(tracks, key=lambda t: t.first):
-        if id(track) in gone or not stands.get(id(track)) or track.last >= len(small):
+        if id(track) in gone or not stands.get(id(track)):
             continue
         line = _resting(track)
         follower = Follower(track, line, {line.frame: small[line.frame]}, ratio, cuts, drift)
         last, taken, step = track.last - 1, [], max(1, patience // 25)
+        if track.enter == "cut":  # small print is not looked for far back when it is first read
+            while (seen := next((i for i in range(track.first - step, max(track.first - patience, 0) - 1, -step) if _there_still(follower, small[i])), None)) is not None:
+                track.first = seen
+            while track.first > 0 and _there_still(follower, small[track.first - 1]):
+                track.first -= 1
         while True:
             while (seen := next((i for i in range(last + step, min(last + patience, len(small) - 1) + 1, step) if _there_still(follower, small[i])), None)) is not None:
                 last = seen
@@ -1547,6 +1650,17 @@ class Follower:
         self.less: dict[int, Follower] = {}  # smaller copies to try sizes in
         self.held = 1.0  # strength in the last frame that shows it
         self.under = self._bare_picture(cuts)
+
+    @cached_property
+    def own(self) -> tuple[np.ndarray, np.ndarray, float]:
+        """Where its letters are, how light they are, and how far that is from what is round them."""
+        ink, home = self._cut(self.bare, self.box) > 0, self._cut(self.home, self.box).astype(np.float32)
+        return ink, home[ink], abs(float(home[ink].mean()) - float(home[~ink].mean())) if ink.any() and not ink.all() else 0.0
+
+    def unmoved(self, image: np.ndarray) -> bool:
+        """Whether the letters' own pixels are as they were. What moves behind them does not change them."""
+        ink, light, apart = self.own
+        return apart > 20 and float(np.abs(self._cut(image, self.box)[ink] - light).mean()) < 0.25 * apart
 
     def _bare_picture(self, cuts: list[int]) -> np.ndarray | None:
         """What lies under the text: the far end of the window, or of the shot, when the text is not there."""
@@ -1910,7 +2024,8 @@ class Follower:
     def exit(self, close: bool) -> bool:
         """How the line left: the way it would come in if time ran backwards."""
         track, total = self.track, len(self.drift)
-        if track.filmed or track.last >= total or track.last in self.cuts:
+        small_print = self.line.height < SMALL * self.ratio * min(self.home.shape)
+        if track.filmed or small_print or track.last >= total or track.last in self.cuts:
             return True
         lines = [replace(x, frame=total - 1 - x.frame) for x in reversed(track.lines) if x.frame < track.last]
         track.back = back = Track(lines, first=total - track.last)
@@ -2218,8 +2333,8 @@ def voiced(job: Job) -> None:
 def one_sign(events: list[Event], cuts: list[float]) -> list[Event]:
     """Print in the scene, and what drifts about in a drawn picture, is one text from when to when it can be read in a shot,
     however often it was lost between. Bits of a word and doubtful readings are no texts."""
-    drifts = {_plain(e.data["text"]) for e in events if e.data.pop("adrift", False)}  # also where it stood for a moment
-    loose = [e for e in events if e.data["role"] == "scene" or _plain(e.data["text"]) in drifts]
+    drifts = {_plain(e.data["text"]) for e in events if e.data.pop("adrift", False)}  # also where it stood for a moment, or only a part was read
+    loose = [e for e in events if e.data["role"] == "scene" or (said := _plain(e.data["text"])) in drifts or len(said) > 2 and any(said in d for d in drifts)]
     known, before = {id(e) for e in loose}, 0
     while len(loose) != before:  # what was joined may reach further now
         before, kept = len(loose), []
