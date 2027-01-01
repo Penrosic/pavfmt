@@ -36,9 +36,11 @@ while any(item.type in ("video_read_call", "video_metadata_call") for item in an
 print(answer.output_text)
 ```
 
+It mostly asks for many tiny frames and then for a crop or the sound. When it gives no size, all frames of one answer together are kept to about 3,000 tokens, and only one or two come as large as they are.
+
 **Gemini, Claude, and models behind a chat API** get the same as a function of your own. `pavfmt mcp video_read --for=gemini` (or `claude`, `chat`) prints it for the list of tools. When the model calls it, `pavfmt mcp video_read VIDEO --for=gemini` takes the arguments of the call as JSON on standard input and prints the content of the result: `result` for Gemini, `content` of a `tool_result` for Claude, `content` of a tool message for the rest. Only Gemini takes the sound too.
 
-Tried for real: GPT. The other forms follow what their makers write and were not tried.
+Tried for real: GPT, and two open models behind a chat API, which take pictures in a tool message. The forms for Gemini and Claude follow what their makers write and were not tried.
 
 ## When it does not work
 - The app says that the server failed: compare the path in the app's file with what `pavfmt mcp setup` prints, then read the app's log. Claude Desktop writes `mcp-server-pavfmt.log` in `%APPDATA%\Claude\logs` or `~/Library/Logs/Claude`.

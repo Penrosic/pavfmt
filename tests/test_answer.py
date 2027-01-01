@@ -42,6 +42,17 @@ def test_a_crop_is_cut_out_of_the_original_before_it_is_made_small(video):  # no
     assert "audio" not in told and image(told["frames"][0]).min() > 200
 
 
+def test_frames_without_a_size_stay_small_and_a_crop_keeps_its_own(video):  # noqa: F811
+    size = lambda **more: [image(f).shape[1::-1] for f in json.loads(answer(video, json.dumps(call(modalities=["frames"], start_seconds=0, end_seconds=3, **more))))["output"]["frames"]]
+    many = size(frames={"fps": 25})
+    assert len(many) == 75 and len(many) * -(-many[0][0] // 32) * -(-many[0][1] // 32) * 1.2 <= 3000 and abs(many[0][0] / many[0][1] - SIZE[0] / SIZE[1]) < 0.06
+    assert size(frames={"fps": 0.5}) == [SIZE] * 2
+    assert size(frames={"fps": 0.5, "crop": {"x": 40, "y": 100, "width": 100, "height": 40}}) == [(100, 40)] * 2
+    from pavfmt.answer import fitting
+
+    assert fitting(1080, 1920, 116)[1] < 200 and fitting(4, 4, 9999) == (4, 4)
+
+
 def test_what_the_video_is_and_every_call_of_a_response(video, capsys, tmp_path):  # noqa: F811
     asked = [{"type": "reasoning"}, {"type": "video_metadata_call", "call_id": "m", "video_id": "clip"}, call(call_id="r", modalities=["audio"])]
     (tmp_path / "asked.json").write_text(json.dumps(asked), "utf-8")

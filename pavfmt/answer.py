@@ -9,6 +9,7 @@ import base64
 import io
 import json
 import wave
+from math import ceil
 from typing import TYPE_CHECKING
 
 import cv2
@@ -22,11 +23,12 @@ if TYPE_CHECKING:
 RATE = 24_000  # Hz of the sound
 PIXELS = 400_000_000  # of all frames of one answer, before they are packed
 SOUND = 600  # s of sound in one answer
+TOKENS = 3000  # of all frames of one answer for which the AI gave no size
 
 
 TOOL = {
     "name": "video_read",
-    "description": "Look at a stretch of the video and listen to it. Frames come with their exact times in seconds. Many small frames find a moment, a few large ones or a crop show a detail.",
+    "description": "Look at a stretch of the video and listen to it. Frames come with their exact times in seconds. Many small frames find a moment, a few large ones or a crop show a detail. Without a size they come as small as their number asks for.",
     "parameters": {
         "type": "object",
         "properties": {
@@ -101,15 +103,16 @@ def read(media: Media, call: dict) -> dict | str:
         start, end, wants = float(call["start_seconds"]), min(float(call["end_seconds"]), length), {*call["modalities"]}
         shape = call.get("frames") or {}
         fps, size, crop = float(shape.get("fps", 1)), shape.get("size") or {}, shape.get("crop")
-        size = int(size.get("width", media.width)), int(size.get("height", media.height))
         crop = [int(crop[k]) for k in ("x", "y", "width", "height")] if crop else [0, 0, media.width, media.height]
+        size = (int(size["width"]), int(size["height"])) if size else ()
     except (KeyError, TypeError, ValueError):
         return "This read was not understood: it needs start_seconds, end_seconds and modalities, and for frames fps, size and, if wanted, crop with x, y, width and height."
     if not 0 <= start < end:
         return f"The video is {length:.3f} seconds long. Ask for a stretch inside it."
-    if fps <= 0 or min(size) < 1 or min(crop[2:]) < 1 or crop[0] >= media.width or crop[1] >= media.height:
+    if fps <= 0 or min(size, default=1) < 1 or min(crop[2:]) < 1 or crop[0] >= media.width or crop[1] >= media.height:
         return f"The frames asked for have no size or lie outside the picture of {media.width}x{media.height}."
     times = start + np.arange(np.ceil((end - start) * fps - 1e-6)) / fps
+    size = size or fitting(*crop[2:], len(times))
     if "frames" in wants and len(times) * size[0] * size[1] > PIXELS or "audio" in wants and end - start > SOUND:
         return "Result too large; request a shorter interval, fewer frames a second or smaller frames."
     found = {}
@@ -118,6 +121,15 @@ def read(media: Media, call: dict) -> dict | str:
     if "audio" in wants and media.has_audio and end - start >= 0.0125:
         found["audio"] = {"start_seconds": start, "audio_url": f"data:audio/wav;base64,{base64.b64encode(sound(media, start, end)).decode()}"}
     return found or "There is nothing of that kind in this stretch: " + ("the video has no sound." if not media.has_audio else "the file has no picture.")
+
+
+def fitting(wide: int, high: int, count: int) -> tuple[int, int]:
+    """A size for frames of which the AI said none: as they are for one or two, else so small that all of them together cost no more than TOKENS. Full size for a whole clip costs a hundred times as much."""
+    w, h, scale = wide, high, 1.0
+    while count > 2 and count * ceil(w / 32) * ceil(h / 32) * 1.2 > TOKENS and max(w, h) > 32:
+        scale *= 0.95
+        w, h = max(8, round(wide * scale)), max(8, round(high * scale))
+    return w, h
 
 
 def pictures(media: Media, times: np.ndarray, size: tuple[int, int], crop: list[int]) -> list[dict]:
