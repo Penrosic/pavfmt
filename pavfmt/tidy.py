@@ -518,7 +518,8 @@ def tidy(pack: Pack, rest: float, only: list[str], skip: list[str], also: list[s
         if not any(c.sure for c in plan.cuts):
             raise SystemExit("There is nothing to cut.")
         seen = save.suffix.lower() in FILMS
-        with new(save, (*FILMS, *SOUNDS) if plan.seen else tuple(SOUNDS)) as part:
+        again = ", in place of the one before" if save.exists() else ""
+        with new(save, (*FILMS, *SOUNDS) if plan.seen else tuple(SOUNDS), pack.folder) as part:
             if seen:
                 film(pack.media, plan.edit.own, plan.kept, plan.sound(), part, closer=plan.closer if closer else lambda ms: None)
             else:
@@ -527,7 +528,7 @@ def tidy(pack: Pack, rest: float, only: list[str], skip: list[str], also: list[s
         if closer and not plan.jumps:
             jumps = " Nothing is shown closer: no shot with a face is joined within."
         said = " ".join(e["data"]["text"] for e in plan.after()["events"] if e["kind"] == "word")
-        return f"{summary(plan)}\nSaved as {save}.{jumps} {pack.media.path.name} is as it was.{hdr(pack.media) if seen else ''}\nNow it says, and that needs no measuring again: {textwrap.shorten(said, 3000, placeholder=' …')}"
+        return f"{summary(plan)}\nSaved as {save}{again}.{jumps} {pack.media.path.name} is as it was.{hdr(pack.media) if seen else ''}\nNow it says, and that needs no measuring again: {textwrap.shorten(said, 3000, placeholder=' …')}"
     text = listing(plan)
     write(pack.folder / "tidy" / "cuts.txt", f"{summary(plan)}\n{text}\n")
     if len(text) > LIMIT:

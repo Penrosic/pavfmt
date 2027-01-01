@@ -196,8 +196,15 @@ def test_a_program_that_counts_from_the_start_of_the_file_gets_such_times(talk):
 def test_nothing_is_written_over(talk, tmp_path):
     with pytest.raises(SystemExit, match="is there already"):
         main(["tidy", str(made(talk).folder), "--save", str(talk)])
-    main(["tidy", str(made(talk).folder), "--save", str(tmp_path / "new.mp4")])
+    pack = made(talk).folder
+    main(["tidy", str(pack), "--save", str(tmp_path / "new.mp4")])
     assert Media(tmp_path / "new.mp4").duration_ms == pytest.approx(4240, abs=45)
+    main(["tidy", str(pack), "--keep", "7.5-9.8", "--save", str(tmp_path / "new.mp4")])  # another try
+    assert Media(tmp_path / "new.mp4").duration_ms < 3000
+    with (tmp_path / "new.mp4").open("ab") as file:  # the user worked on it
+        file.write(b"more")
+    with pytest.raises(SystemExit, match="changed it since"):
+        main(["tidy", str(pack), "--save", str(tmp_path / "new.mp4")])
 
 
 def test_a_video_without_a_voice_says_so(talk):

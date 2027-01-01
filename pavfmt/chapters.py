@@ -157,6 +157,6 @@ def titled(pack: Pack, given: list[str], save: Path | None) -> str:
     if save:
         from .film import with_chapters
 
-        with_chapters(pack.media.path, rows, length, save)
+        with_chapters(pack, rows, save)
         said.append(f"{save} is {source['file']} with these chapters in it: picture and sound are the same. {source['file']} is as it was.")
     return "\n\n".join(said)

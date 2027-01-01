@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from collections.abc import Callable, Iterable, Iterator
 from contextlib import contextmanager
 from fractions import Fraction
@@ -13,6 +14,7 @@ import numpy as np
 from av.filter import Graph
 
 from .media import HDR, Media, early
+from .pack import Pack, stamp, write
 
 FILMS, SOUNDS = (".mp4", ".mov", ".mkv"), {".m4a": "aac", ".mp3": "libmp3lame", ".wav": "pcm_s16le"}  # what can be written, and how
 HERTZ = 48000
@@ -20,15 +22,20 @@ CLOSER = 1.12  # times as large: enough to look like a second camera, too little
 
 
 @contextmanager
-def new(path: Path, known: Iterable[str]) -> Iterator[Path]:
-    """A place to write to that gets its right name when all is done: whoever stops it finds no half video."""
-    if path.exists():
-        raise SystemExit(f"{path} is there already. Give a name that is free: nothing is overwritten.")
+def new(path: Path, known: Iterable[str], pack: Path) -> Iterator[Path]:
+    """A place to write to that gets its right name when all is done: whoever stops it finds no half video.
+
+    What pavfmt made itself from this `pack`, and nobody has changed since, gives way to the next try. Nothing else does."""
+    file, name = pack / "made.json", str(path.resolve())
+    made = json.loads(file.read_text("utf-8")) if file.is_file() else {}
+    if path.exists() and made.get(name) != stamp(path):
+        raise SystemExit(f"{path} is there already, and pavfmt did not make it, or somebody has changed it since. Give a name that is free: nothing is overwritten.")
     if path.suffix.lower() not in known or not path.parent.is_dir():
         raise SystemExit(f"Cannot save as {path}. Give a name that ends in {' or '.join(known)}, in a folder that is there.")
     part = path.with_name(f"{path.stem}.part{path.suffix}")
     yield part
     part.replace(path)
+    write(file, json.dumps(made | {name: stamp(path)}))
 
 
 def film(media: Media, rate: Fraction, parts: Iterable[tuple[int, int]], sound: Iterator[np.ndarray], path: Path, captions: Path | None = None, closer: Callable[[float], tuple[float, float] | None] = lambda ms: None) -> None:
@@ -94,9 +101,10 @@ def hdr(media: Media) -> str:
     return "\nThe original is HDR, the new one is not. To keep it, work in an editing program." if bright else ""
 
 
-def with_chapters(video: Path, rows: list[tuple[float, str]], length: float, path: Path) -> None:
+def with_chapters(pack: Pack, rows: list[tuple[float, str]], path: Path) -> None:
     """A copy of a video or recording with chapters in it, each (ms, title). Nothing is encoded again."""
-    with new(path, {video.suffix.lower()}) as part, av.open(str(video)) as old, av.open(str(part), "w") as box:
+    video, length = pack.media.path, pack.timeline["source"]["duration"]
+    with new(path, {video.suffix.lower()}, pack.folder) as part, av.open(str(video)) as old, av.open(str(part), "w") as box:
         tracks = {s.index: box.add_stream_from_template(s) for s in old.streams if s.type in ("video", "audio", "subtitle")}
         ends = [*(at for at, _ in rows[1:]), length]
         box.set_chapters([{"id": n, "start": round(at), "end": round(end), "time_base": Fraction(1, 1000), "metadata": {"title": title}} for n, ((at, title), end) in enumerate(zip(rows, ends))])

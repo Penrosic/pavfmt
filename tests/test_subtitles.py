@@ -108,7 +108,8 @@ def test_a_fix_is_kept_for_every_later_file(tmp_path, capsys):
     main(["captions", video, "--save", str(new)])
     assert "Ask Joanne van Dow, or Li. Joanne van Dow knows." in " ".join(row for row in new.read_text("utf-8").split("\n") if row.strip("0123456789") and "-->" not in row)
     assert str(new) in capsys.readouterr().out
-    for given, says in ((["--fix", "Jane=Joan"], "Not heard.*Jane"), (["--fix", "Jane"], "--fix takes"), (["--save", str(new)], "there already")):
+    (tmp_path / "mine.srt").write_text("by hand", "utf-8")
+    for given, says in ((["--fix", "Jane=Joan"], "Not heard.*Jane"), (["--fix", "Jane"], "--fix takes"), (["--save", str(tmp_path / "mine.srt")], "there already")):
         with pytest.raises(SystemExit, match=says):
             main(["captions", video, *given])
 

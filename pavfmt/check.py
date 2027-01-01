@@ -200,7 +200,7 @@ class Check:
             if not any(cover.same(track, other) for other in places):
                 places.append(track)
         mute = [(p.start, p.end) for p in found if not (p.box or p.line)]
-        cover.save(film, places, mute, out)
+        cover.save(film, places, mute, out, self.pack.folder)
         done = [f"{many(len(places), 'place')} blurred in every frame"] * bool(places) + [f"{many(len(mute), 'stretch', 'stretches')} silent"] * bool(mute)
         return f"{out} has {listed(done or ['nothing private that had to be covered'])}, and nothing else of what was in the file. Look at it before you share it: pavfmt check {path(out)}"
 

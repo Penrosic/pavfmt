@@ -302,15 +302,20 @@ def save(pack: Pack, kind: str, fixes: list[str] = [], out: Path | None = None, 
         raise SystemExit(f"{source['file']} has no picture to burn captions into. Take --as srt.")
     path = pack.folder / "export" / f"{name}.{kind}"
     if out and out.suffix.lower()[1:] in KINDS:
-        if out.exists():
-            raise SystemExit(f"{out} is there already. Give a name that is free: nothing is overwritten.")
         path, kind, film = out, out.suffix.lower()[1:], None
     events = mend(pack, fixes).timeline["events"]
     talk = spoken(events)
     cues = few(talk, source["duration"]) if kind == "ass" and look == "words" else captions(talk, line_of(size), source["duration"])
     if not cues:
         raise SystemExit(f"{wordless(pack.timeline)} There is nothing to write down.")
-    write(path, {"srt": srt, "vtt": vtt}[kind](cues) if kind in ("srt", "vtt") else transcript(events) if kind == "txt" else ass(cues, size, look, place))
+    made = {"srt": srt, "vtt": vtt}[kind](cues) if kind in ("srt", "vtt") else transcript(events) if kind == "txt" else ass(cues, size, look, place)
+    if path == out:
+        from .film import new
+
+        with new(path, (path.suffix.lower(),), pack.folder) as part:
+            part.write_text(made, "utf-8", newline="\n")
+    else:
+        write(path, made)
     told = [f"ONLY {' to '.join(map(on_clock, source['part']))} was measured: these captions are for that part, in the times of the whole video. `pavfmt VIDEO` measures the rest."] if "part" in source else []
     if kind == "txt":
         told.append(f"The transcript is in {path}: {many(sum(len(part) for cue in cues for part in cue.lines), 'word')}, with times{' and who speaks' if len({e['data'].get('speaker') for e in events if e['kind'] == 'speech'}) > 1 else ''}.")
@@ -348,5 +353,5 @@ def burn(pack: Pack, captions: Path, path: Path) -> None:
     parts = [(a, min(a + step, count)) for a in range(0, count, step)]
     sound = media.audio(HERTZ, 2)
     place = lambda frame: round(frame * HERTZ / edit.own)
-    with new(path, FILMS) as part:
+    with new(path, FILMS, pack.folder) as part:
         film(media, edit.own, parts, (sound[place(a) : place(b)] for a, b in parts), part, captions)

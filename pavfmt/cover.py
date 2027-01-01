@@ -230,7 +230,7 @@ def _blur(part: np.ndarray) -> None:
         part[:] = cv2.resize(few, (w, h), interpolation=cv2.INTER_LINEAR)
 
 
-def save(media: Media, covers: list[list[Place]], mute: list[tuple[float, float]], path: Path) -> None:
+def save(media: Media, covers: list[list[Place]], mute: list[tuple[float, float]], path: Path, pack: Path) -> None:
     """A new video, or recording, in which these places are blurred and these stretches are silent, and that carries nothing else."""
     from .export import frame, rates
     from .film import FILMS, HERTZ, SOUNDS, Track, film, new
@@ -239,7 +239,7 @@ def save(media: Media, covers: list[list[Place]], mute: list[tuple[float, float]
     for start, end in mute:
         sound[max(0, round((start - SPARE) * HERTZ / 1000)) : round((end + SPARE) * HERTZ / 1000)] = 0
     if not media.has_picture:
-        with new(path, SOUNDS) as part, av.open(str(part), "w") as box:
+        with new(path, SOUNDS, pack) as part, av.open(str(part), "w") as box:
             track = Track(box, SOUNDS[path.suffix.lower()])
             track.add(sound)
             track.end()
@@ -248,5 +248,5 @@ def save(media: Media, covers: list[list[Place]], mute: list[tuple[float, float]
     count, step = max(frame(media.times[-1], rate) + 1, frame(media.duration_ms, rate)), round(5 * rate)
     parts = [(a, min(a + step, count)) for a in range(0, count, step)]
     place = lambda n: round(n * HERTZ / rate)
-    with new(path, FILMS) as part:
+    with new(path, FILMS, pack) as part:
         film(Covered(media, covers), rate, parts, (sound[place(a) : place(b)] for a, b in parts), part)

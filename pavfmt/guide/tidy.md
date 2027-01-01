@@ -14,7 +14,7 @@
    Answer every `?`: `--also 18.6` takes it out, otherwise it stays. Repeating for effect is no slip, nor is a "yeah" that answers. `--skip 7.2` puts back what should not go.
 3. Run it again with all your `--also` and `--skip` in one command, since it remembers nothing. Read once more: what stays must be a whole, fluent talk.
 4. Tell the user what goes, how much shorter it gets and where you were unsure. `NAME.m4a` lets them hear it first. Save when they have agreed, or have told you to go ahead.
-5. `--save` never touches the original. It takes about as long as the video plays, and then prints what is said in it: you need not measure it again. Editing programs take the files that the output names, and every cut can still be moved there. In LosslessCut "smart cut" has to be on.
+5. `--save` never touches the original, and another try may have the same name. It takes about as long as the video plays, and then prints what is said in it: you need not measure it again. Editing programs take the files that the output names, and every cut can still be moved there. In LosslessCut "smart cut" has to be on.
 
 Silence stays by itself while the picture changes or music plays on, and an "um" there goes alone. What is listed as louder, quieter or distorted is not mended: tell the user. It does not see the picture: a hand before the lens is for you to find on the sheets. In one long shot of a face the picture jumps a little at each cut. `--closer` hides that: every second piece is shown 12% larger, as if by a second camera. Offer it, and take it when the user wants the video ready to post.
 

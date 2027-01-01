@@ -66,7 +66,7 @@ def test_the_new_film_has_the_cover_where_the_thing_is_and_silence_where_it_is_s
         for stream in (sound, None):
             box.mux(track.encode(stream))
     places = [cover.Place(1000 / FPS * k, 60, 200 - 2 * k, 120, 16) for k in range(FPS)]
-    cover.save(Media(file), [places], [(300, 500)], out)
+    cover.save(Media(file), [places], [(300, 500)], out, tmp_path)
     film = Media(out)
     for frame in film.frames(fmt="gray"):
         row = 200 - 2 * frame.index
