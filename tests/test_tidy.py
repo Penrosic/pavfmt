@@ -62,7 +62,7 @@ def test_cuts_lie_on_frames_in_the_quiet_and_leave_a_natural_pause(talk):
 
 
 def test_a_shorter_pause_and_one_kind_alone(talk):
-    assert times(Tidy(made(talk), only=["filler"])) == [(8.24, 9.24, ("filler",))]
+    assert times(Tidy(made(talk), only=["filler"])) == [(8.36, 9.12, ("filler",))]  # a pause of half a second was there without it too
     assert times(Tidy(made(talk), rest=0.2, skip=["start", "filler"]))[1] == (3.2, 3.88, ("silence",))
 
 
@@ -87,6 +87,26 @@ def test_silence_stays_while_something_happens_and_goes_when_asked(talk):
     assert "Silence that stays, because something happens in the picture: 5.76-7.24" in listing(Tidy(made(talk, click)))
     assert (5.76, 7.24, ("silence",)) in times(Tidy(made(talk, click), also=["6"]))
     assert all(why == ("silence",) for *_, why in times(Tidy(made(talk, event("music", -1, 12001, "music")), only=["silence"]), sure=False))
+
+
+def test_a_slip_beside_something_that_happens_goes_alone(talk):
+    plan = Tidy(made(talk, event("appear", 9150, 9250)))
+    (start, end), = [(c.start, c.end) for c in plan.cuts if c.kinds == ("filler",) and c.sure]
+    assert 8440 <= start <= 8640 and 8880 <= end <= 9080
+
+
+def test_the_sentences_of_the_new_video_hold_only_what_is_still_said(talk):
+    assert [e["data"]["text"] for e in Tidy(made(talk)).after()["events"] if e["kind"] == "speech"] == ["Today I want to bake.", "It is, easy."]
+
+
+def test_the_list_says_who_speaks_where_several_do(talk):
+    pack = made(talk)
+    assert "V1: " not in listing(Tidy(pack))
+    for e in pack.timeline["events"]:
+        if e["kind"] in ("word", "speech") and e["start"] >= 7500:
+            e["data"]["speaker"] = "V2"
+    pack.timeline["events"].append(event("name", 0, 0, name="Nora", sure=True, speaker="V2"))
+    assert "  4.00  V1: Today I want to bake." in listing(Tidy(pack)) and "  7.50  Nora: It is," in listing(Tidy(pack))
 
 
 def test_a_word_that_is_heard_at_another_time_is_a_question(talk):

@@ -23,7 +23,7 @@ from .chapters import chapters
 from .export import Edit, final_cut, premiere
 from .hearing import butterworth, db, filtered, mel_bank, runs
 from .film import FILMS, HERTZ, SOUNDS, Track, film, hdr, new
-from .pack import Pack, typed, write
+from .pack import Pack, typed, wordless, write
 from .slips import KINDS, STOP, Slip, slips
 from .subtitles import captions, line_of, spoken, srt
 from .times import on_clock, read, when
@@ -38,6 +38,7 @@ SHOWN = {"cut", "transition", "text"}  # events that a cut must not take out una
 STIRS = {"appear", "vanish", "change", "move", "camera"}  # these too, where nobody is seen who may just have moved
 LOUDER = 8  # dB over or under the rest of the talk that everybody hears
 BEFORE, AFTER = 300, 600  # ms that stay before the first word and after the last
+BREATH = 300  # ms around a slip that belong to it
 ASKED = "part you asked for"
 
 
@@ -83,7 +84,7 @@ class Tidy:
         self.events = pack.timeline["events"]
         self.words = sorted((e for e in self.events if e["kind"] == "word"), key=lambda e: e["start"])
         if not self.words:
-            raise SystemExit(f"Nobody talks in {pack.timeline['source']['file']}, as measured: there is nothing to tidy.")
+            raise SystemExit(f"{wordless(pack.timeline)} There is nothing to tidy.")
         self.pack, self.rest = pack, rest * 1000
         self.seen = pack.timeline["source"].get("picture", True)
         self.edit = Edit(pack) if self.seen else SoundEdit(pack)
@@ -205,13 +206,17 @@ class Tidy:
 
     # ---- what goes
 
-    def place(self, before: int, after: int) -> tuple[float, float, bool] | None:
-        """What to take out between two words that stay, and whether both ends of it are quiet. `before` is -1 ahead of the first word."""
+    def place(self, before: int, after: int, bare: bool = False) -> tuple[float, float, bool] | None:
+        """What to take out between two words that stay, and whether both ends of it are quiet. `before` is -1 ahead of the first word.
+
+        `bare`: only what is said there, and nothing of the silence around it."""
         inner = self.words[before + 1 : after]
         left = max((w["end"] for i, w in enumerate(self.words[max(0, before - 9) : before + 1], max(0, before - 9)) if i not in self.gone), default=0.0)  # another voice may still talk
         right = self.words[after]["start"] if after < len(self.words) else self.length
         first = inner[0]["start"] + 30 if inner else right
         last = max(w["end"] for w in inner) - 30 if inner else left
+        if bare:
+            left, right = max(left, first - BREATH), min(right, last + BREATH)
         if before < 0:
             start, lead = 0.0, BEFORE
         elif after == len(self.words):
@@ -219,6 +224,8 @@ class Tidy:
         else:
             text, rest = self.words[before]["data"]["text"], self.rest
             rest *= 1 if STOP.search(text) else 0.6 if text[-1] in ",;:，、；：،" else 0.4
+            if bare or "silence" not in self.kinds:  # the longer of the two pauses was there without the slip too
+                rest = max(rest, first - left, right - last)
             lag = min(first - left, rest / 2)
             lead = min(right - last, rest - lag)
             lag = min(first - left, rest - lead)
@@ -248,6 +255,9 @@ class Tidy:
             if not inner and not asked and (end - start < SAVES or "silence" not in self.kinds or any(cut.touches(a, b) for a, b in self.left)):
                 continue
             doubt = "" if asked else self.doubt(cut, clean)
+            if doubt == PICTURE and inner:  # the silence beside a slip may be the useful part
+                a, b, clean = min(found, self.place(before, after, bare=True) or found, key=lambda f: f[1] - f[0])
+                cut, doubt = cut._replace(start=a, end=b), self.doubt(cut._replace(start=a, end=b), clean, SHOWN)
             yield cut._replace(why=" · ".join(filter(None, [*(text for _, text in parts), doubt])), sure=not doubt)
         for s in self.slips:
             if not s.sure and s.first not in self.gone:
@@ -255,13 +265,13 @@ class Tidy:
                 if found := self.place(before, after):
                     yield Cut(*found[:2], (s.kind,), self.tell(s.first - 1, s.stop, [s])[0][1], False, before, after)
 
-    def doubt(self, cut: Cut, clean: bool) -> str:
-        """Why this may be a bad cut."""
+    def doubt(self, cut: Cut, clean: bool, kinds: set[str] = SHOWN | STIRS) -> str:
+        """Why this may be a bad cut. `kinds` are the events that it must not take out."""
         inside = [e for e in self.events if cut.start + 50 < e["start"] < cut.end - 50]
         if any(e["kind"] == "music" and e["start"] < cut.start and e["end"] > cut.end for e in self.events):
             return MUSIC
         inner = self.words[cut.before + 1 : cut.after]
-        if any(e["kind"] in SHOWN or not inner and e["kind"] in STIRS and not self.faces(e["start"]) for e in inside):
+        if any(e["kind"] in kinds and (e["kind"] in SHOWN or not self.faces(e["start"])) for e in inside):
             return PICTURE  # the silence after a click is the useful part of a screen recording
         if inner and all(self.noise(w["start"], w["end"]) < 40 for w in inner):  # the recogniser heard it, but not then
             near = self.words[min(cut.after, len(self.words) - 1)]
@@ -309,7 +319,13 @@ class Tidy:
             at, end = self.then(e["start"]), self.then(e["end"])
             if at == end and e["end"] > e["start"]:
                 continue
+            e0, e1 = e["start"], e["end"]
             e = e | {"start": at, "end": end}
+            if e["kind"] == "speech":
+                stays = [w["data"]["text"] for i, w in enumerate(self.words) if i not in self.gone and e0 <= w["start"] < e1 and w["data"].get("speaker") == e["data"].get("speaker")]
+                if not stays:
+                    continue
+                e["data"] = e["data"] | {"text": " ".join(stays)}
             if e["kind"] == "word":
                 text = e["data"]["text"]
                 text = text[:1].upper() + text[1:] if STOP.search(last) else text  # the middle of a sentence may begin one now
@@ -362,13 +378,16 @@ def listing(tidy: Tidy) -> str:
     """The talk from top to bottom with the cuts where they come."""
     lines, line, said = [], "", tidy.words
     first = {-1: "silence before the first word"}
+    voices = {w["data"].get("speaker") for w in said}
+    names = {e["data"]["speaker"]: e["data"]["name"] for e in tidy.events if e["kind"] == "name" and e["data"].get("speaker")}
+    who = lambda w: f"{names.get(w['data'].get('speaker'), w['data'].get('speaker'))}: " if len(voices) > 1 else ""
     row = lambda sign, c: f"{sign} {clock(c.start)}-{clock(c.end)}  {(c.end - c.start) / 1000:.2f} s  {c.why or first.get(c.before) or 'silence'}"
     told = {c.before: c for c in tidy.cuts if c.sure}
     asks = {c.before + 1: c for c in tidy.cuts if not c.sure and c.kinds != ("silence",)}
     stops = {e["end"] for e in tidy.events if e["kind"] == "speech"} | {said[c.after - 1]["end"] for c in asks.values()}
     for i in range(-1, len(said)):  # -1: before the first word
         if i >= 0 and i not in tidy.gone:
-            line = f"{line} {said[i]['data']['text']}" if line else f"  {clock(said[i]['start'])}{on_clock(said[i]['start'])}  {said[i]['data']['text']}"
+            line = f"{line} {said[i]['data']['text']}" if line else f"  {clock(said[i]['start'])}{on_clock(said[i]['start'])}  {who(said[i])}{said[i]['data']['text']}"
         cut, ask = told.get(i), asks.get(i + 1)
         if cut and not cut.why and line:
             line += f" [{clock(cut.start)}-{clock(cut.end)}]"
@@ -424,7 +443,7 @@ def files(plan: Tidy) -> str:
     made = {
         f"{name}.srt": ("captions for what is left", srt(captions(spoken(after["events"]), line_of(plan.edit.size)))),
         "chapters.txt": ("chapters for it, without titles", chapters(after)),
-        f"{name}.csv": ("LosslessCut", "".join(f"{float(a / plan.edit.own):.3f},{float(b / plan.edit.own):.3f},{n}\n" for n, (a, b) in enumerate(plan.kept, 1))),
+        f"{name}.csv": ("LosslessCut, with its smart cut on: else it cuts at key frames, seconds off", "".join(f"{float(a / plan.edit.own):.3f},{float(b / plan.edit.own):.3f},{n}\n" for n, (a, b) in enumerate(plan.kept, 1))),
     }
     if plan.seen:
         made |= programs(plan, folder, name)
