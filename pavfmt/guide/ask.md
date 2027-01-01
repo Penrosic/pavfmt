@@ -5,7 +5,7 @@
     pavfmt ask VIDEO "when does she say the price?"
     pavfmt ask VIDEO "how many cuts are there?" "what is written in the last shot?"     several at once
 
-It prints only the lines of the brief that bear on the question, each with its time: about 200 tokens instead of thousands. Use it for a question about a video that has a pack already, for a follow-up, and whenever there is little room to read. For "what is this video about?" or several questions of different kinds read the brief: `pavfmt VIDEO`.
+It prints only the lines of the brief that bear on the question, each with its time: about 400 tokens instead of some 3,000. Use it for a question about a video that has a pack already, for a follow-up, and whenever there is little room to read. For "what is this video about?", or from about six questions on, the whole brief is cheaper and surer: `pavfmt VIDEO`.
 
 **How to ask.** In the user's own words, in any language. It understands times (`at 12 s`, `between 0:20 and 0:35`, `in the third shot`, `at the end`), what kind of thing is meant (cuts, text, speech, sounds, music, camera, movement, people, colours, clicks), first, last, how many, and the words that matter. Put exact words in quotes: `"when is “blue kettles” said?"`. If people speak another language than the user, add their word for it.
 

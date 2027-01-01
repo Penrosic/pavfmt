@@ -202,7 +202,7 @@ TOOLS = {
     ),
     "ask": Tool(
         "Ask one thing about a video",
-        "Only the few lines that bear on a question, with their times: about 200 tokens instead of the whole brief. For a question about a video that was watched before, and for follow-up questions. In the user's own words, in any language.",
+        "Only the few lines that bear on a question, with their times: about 400 tokens instead of the whole brief. For a question about a video that was watched before, and for follow-up questions. In the user's own words, in any language.",
         {"video": VIDEO, "question": several('The question as the user puts it, such as "when does she say the price?". Several questions are answered one after the other.')},
         reads=True,
     ),
