@@ -588,3 +588,12 @@ def test_a_card_that_glides_again_and_again_over_a_page_is_followed_each_time_an
     assert not job.of("camera")
     runs = [e for e in job.of("move") if e.data["box_to"][0] > 180]
     assert len(runs) == 3 and all(e.data["box_to"][:2] == pytest.approx([270, 120], abs=6) and e.conf > 0.9 for e in runs)
+
+
+@pytest.mark.parametrize("ground", [np.full((H, W), 40, np.uint8), view(textured(3))], ids=["page", "photo"])
+def test_something_small_on_a_long_steady_way_is_one_move(tmp_path, ground):
+    job = moved(tmp_path / "a.mp4", [card(ground, 40 + 400 * np.clip((k - 15) / 180, 0, 1), 320, 30, 30) for k in range(210)])
+    (move,) = job.of("move")
+    assert move.start == pytest.approx(500, abs=70) and move.end == pytest.approx(6500, abs=70) and move.data["ease"] == "linear"
+    assert move.data["box_from"] == pytest.approx([25, 305, 30, 30], abs=5) and move.data["box_to"] == pytest.approx([425, 305, 30, 30], abs=5)
+    assert not job.of("appear", "vanish", "change", "camera")

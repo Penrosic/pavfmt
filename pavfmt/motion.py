@@ -344,8 +344,8 @@ def _slowly(s: Stretch, active: np.ndarray) -> np.ndarray:
     return out
 
 
-def _tubes(s: Stretch, active: np.ndarray) -> tuple[list[Tube], np.ndarray, np.ndarray]:
-    """Tubes, the cells that are hardly ever at rest, and the frames where the whole picture changed."""
+def _tubes(s: Stretch, active: np.ndarray) -> tuple[list[Tube], list[Event], np.ndarray, np.ndarray]:
+    """Tubes, the long steady moves among them, the cells that are hardly ever at rest, and the frames where the whole picture changed."""
     reach = max(1, round(GAP_MS / s.frame_ms / 2))
     near = np.stack([cv2.dilate(x, BLOCK) for x in highest_near(active, 2 * reach + 1)])
     low = active > np.maximum(np.maximum(FAINT, 2.5 * np.median(active[1:], 0)), SMEAR * near)
@@ -355,9 +355,11 @@ def _tubes(s: Stretch, active: np.ndarray) -> tuple[list[Tube], np.ndarray, np.n
     grown = np.pad(_spread(low), ((reach, reach), (0, 0), (0, 0))).astype(np.uint8)
     closed = cv2.morphologyEx(grown.reshape(len(grown), -1), cv2.MORPH_CLOSE, np.ones((2 * reach + 1, 1), np.uint8))  # over time
     labels = _patches(closed.reshape(grown.shape)[reach:-reach]) * low
-    tubes = []
+    tubes, steady = [], []
     for tube, k in _cut_out(s, active, labels):
-        if tube.cells.mean() > 0.6 or s.ms[tube.last] - s.ms[tube.first] > LONG_MS:
+        if s.ms[tube.last] - s.ms[tube.first] > LONG_MS and (move := _steady(s, tube, labels == k)):
+            steady.append(move)
+        elif tube.cells.mean() > 0.6 or s.ms[tube.last] - s.ms[tube.first] > LONG_MS:
             # Many things in a row grew together. Busy and quiet stretches are taken apart and looked at on their own.
             mine = labels == k
             count = mine.sum((1, 2))
@@ -372,7 +374,34 @@ def _tubes(s: Stretch, active: np.ndarray) -> tuple[list[Tube], np.ndarray, np.n
         sides = [active[max(tube.first - 5, 1) : tube.first - 1], active[tube.last + 2 : tube.last + 6]]
         tube.busy = active[:, tube.cells].max(1) > FAINT / 2
         tube.calm = min((float(np.median(x.mean(0)[tube.cells])) for x in sides if len(x)), default=0.0)
-    return tubes, restless, whole
+    return tubes, steady, restless, whole
+
+
+def _steady(s: Stretch, tube: Tube, mine: np.ndarray) -> Event | None:
+    """One small thing that goes its way for long, at one speed and in one size. None if that is not what the patch is."""
+    a, b, span = tube.first, tube.last, s.ms[tube.last] - s.ms[tube.first]
+    frame, *at = np.nonzero(mine[a : b + 1])
+    frames, row = np.unique(frame, return_inverse=True)
+    beside = cv2.resize(tube.cells.astype(np.uint8), (s.w, s.h), interpolation=cv2.INTER_NEAREST) == 0
+    if len(frames) < 0.8 * (b - a + 1) or (cv2.absdiff(s.luma[a - 1], s.luma[b])[beside] > CLEAR).mean() > 0.01:  # not by the camera's path: alone on a plain page the thing itself bends it
+        return None
+    low, high = np.full((len(frames), 2), 1 << 30), np.zeros((len(frames), 2), int)
+    np.minimum.at(low, row, np.stack(at[::-1], 1))
+    np.maximum.at(high, row, np.stack(at[::-1], 1) + 1)
+    middle, size = (low + high) * CELL / 2, np.percentile((high - low) * CELL, (10, 50, 90), axis=0)
+    t = (s.ms[a + frames] - s.ms[a]) / span
+    way, begin = np.polyfit(t, middle, 1)
+    off = np.linalg.norm(middle - begin - t[:, None] * way, axis=1)
+    if size[1].max() > min(s.w, s.h) / 4 or np.ptp(size[::2], 0).max() > 2 * CELL or np.percentile(off, 90) > CELL or np.hypot(*way) < 3 * size[1].max():
+        return None
+    boxes = []
+    for i, far, centre in ((a - 1, b, begin), (b, a - 1, begin + way)):  # its outline, where it is at one end and not at the other
+        x0, y0, x1, y1 = (int(v) for v in np.clip([*(centre - size[1] / 2 - CELL), *(centre + size[1] / 2 + CELL)], 0, (s.w, s.h) * 2))
+        there = cv2.absdiff(s.luma[i], s.luma[far])[y0:y1, x0:x1]
+        mask = np.zeros((s.h, s.w), bool)
+        mask[y0:y1, x0:x1] = there > max(CLEAR, 0.5 * there.max(initial=0))
+        boxes.append(_mask_box(mask, s.ratio) if mask.any() else _box(centre - 0.5, size[1], s.ratio))
+    return _event("move", s.ms[a - 1], s.ms[b], 0.9, s.frame_ms, box_from=boxes[0], box_to=boxes[1], ease="linear", off=round(float(np.median(off)) * s.ratio, 1))
 
 
 def _spread(mask: np.ndarray) -> np.ndarray:
@@ -1109,9 +1138,9 @@ def _things(s: Stretch, active: np.ndarray, sways: bool) -> tuple[list[Event], d
     if not alive:
         pulses, taken = _pulses(s, active)
         active = np.where(taken, 0, _slowly(s, active))
-    tubes, restless, whole = _tubes(s, active)
+    tubes, steady, restless, whole = _tubes(s, active)
     filmed = bare < 0.1  # large parts of what is drawn have no grain at all
-    events, living = [], restless.copy()
+    events, living = [] if alive else steady, restless.copy()
     fit = [t for t in tubes if s.ms[t.last] - s.ms[t.first] <= LONG_MS and restless[t.cells].mean() <= 0.6 and (t.calm < STILL or t.peak > 90) and t.cells.mean() < 0.6]
     most = 6 + round(3 * (s.ms[-1] - s.ms[0]) / 1000)
     worthy = {id(t) for t in sorted(fit, key=lambda t: -t.peak * np.sqrt(t.cells.sum()) / (1 + t.calm))[:most]}
