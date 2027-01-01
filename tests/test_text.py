@@ -528,3 +528,26 @@ def test_small_lines_that_say_what_is_said_are_captions():
         words = [Event("voice", "word", e.start + 300 * k, e.start + 300 * k + 250, data={"text": w}) for e in named for k, w in enumerate(e.data["text"].split())]
         text.voiced(played([*words, *named]))
         assert [e.data["role"] for e in named] == ["ui"] * 3
+
+
+def test_a_sharp_sign_without_a_number_is_no_counter():
+    screen = Screen("", lambda ink, i: ink)
+    screen.times, screen.small, screen.frames = np.arange(400) * screen.frame_ms, None, lambda pick: iter(())
+    once = line("C#", (100, 100, 148, 130), 200)
+    once.found = once.box
+    assert [t.counts for t in text.count(screen, None, [Track([once], before=195, after=205)])] == [None]
+
+
+def test_a_sharp_sign_is_not_mixed_up_with_a_number():
+    screen = Screen("", lambda ink, i: ink)
+    screen.times = np.arange(200) * screen.frame_ms
+    lines = [line(words, (100, 100, 180, 160), 10 + 10 * k) for k, words in enumerate(("#5", "#6", "8 7", "#8", "#9"))]
+    assert text._counted(screen, [Track(lines, before=9, after=60)], []).counts["to"] == "9"
+
+
+@pytest.mark.parametrize("first", ["counter", "word"])
+def test_a_counter_read_as_letters_once_stays_a_counter(first):
+    counter = Track([line("12%", (100, 100, 200, 160), 10), line("97%", (100, 100, 200, 160), 60)], first=10, last=61, counts={"from": "12", "to": "97", "per_second": 50.0, "which": 0})
+    word = Track([line("IOO", (100, 100, 200, 160), 40, conf=0.999)], first=11 if first == "counter" else 9, last=61)
+    (one,) = text._whole([counter, word], 30, 30)
+    assert text._told(one) == "12 \u2192 97%"

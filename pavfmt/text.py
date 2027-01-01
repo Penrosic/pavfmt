@@ -719,8 +719,8 @@ def _other_number(old: Line, new: Line) -> bool:
 
 
 def _around(text: str) -> str:
-    """What stands around the numbers. Marks and gaps come and go from reading to reading."""
-    return re.sub(r"[^\w#%$€£¥]", "", NUMBER.sub("#", text))
+    """What stands around the numbers, each of them a 0. Marks and gaps come and go from reading to reading."""
+    return re.sub(r"[^\w#%$€£¥]", "", NUMBER.sub("0", text))
 
 
 def link(job: Job, seen: dict[int, list[Line]], moments: list[int]) -> list[Track]:
@@ -823,7 +823,7 @@ def _passes_by(job: Job, track: Track, tracks: list[Track]) -> bool:
     """A number by itself that is soon lost again, such as the display of something held in a hand."""
     line, short, small = track.lines[0], 1000 / job.media.frame_ms, job.scan.small
     beside = sum(t.lines[0].frame <= line.frame < t.after for t in tracks)
-    alone = len(_around(line.text)) < 3 and "#" in _around(line.text) and track.after - line.frame < short and beside < 5
+    alone = len(_around(line.text)) < 3 and "0" in _around(line.text) and track.after - line.frame < short and beside < 5
     if not alone or small is None:
         return alone
     # A label that comes and goes is still in between. What runs, or is held in a hand, is not.
@@ -1547,7 +1547,8 @@ def _whole(tracks: list[Track], bridge: int, small: float) -> list[Track]:
             lost = gap <= (4 if a == b else 2) or (len(other.text) > 5 and other.height < small and gap < bridge)
             # Two readings of one place at one time are one text, whatever they say.
             if near and (together or lost and not (_flipped(other, line) or _other_number(other, line)) and SequenceMatcher(None, a, b).ratio() > 0.85):
-                old.best = max(old.full, track.full, key=lambda x: x.conf)
+                old.best = max(old, track, key=lambda t: (bool(t.counts), t.full.conf)).full  # what runs is told by its own line
+                old.counts = old.counts or track.counts
                 old.lines, old.last = old.lines + track.lines, max(old.last, track.last)
                 break
         else:
