@@ -127,8 +127,9 @@ def voice_chance(sound: np.ndarray, first: Callable[[], object] = lambda: None) 
     """Chance of a voice for every 32 ms. Reads 30 s at a time, each with a second of run-up. Calls `first` once at the first sure voice."""
     run = models.session(Path(__file__).parent / "weights" / "silero_vad_16k_sequence.onnx", 1).run
     size, lead = 938, 31
-    before = np.append(np.zeros(64), np.resize(sound, lead * STEP))  # out of silence, any sound that sets in passes for a voice
-    padded = np.concatenate([before, sound, np.zeros(-len(sound) % STEP)]).astype(np.float32)
+    padded = np.zeros(64 + (lead - (-len(sound) // STEP)) * STEP, np.float32)
+    padded[64 : 64 + lead * STEP] = np.resize(sound, lead * STEP)  # out of silence, any sound that sets in passes for a voice
+    padded[64 + lead * STEP :][: len(sound)] = sound
     rows, state = np.lib.stride_tricks.sliding_window_view(padded, 64 + STEP)[::STEP], np.zeros((1, 1, 128), np.float32)
     out = []
     for at in range(0, len(rows) - lead, size):

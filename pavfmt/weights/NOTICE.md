@@ -29,7 +29,7 @@ SOFTWARE.
 
 ## silero_vad_16k_sequence.onnx
 
-Silero VAD, `src/silero_vad/data/silero_vad_16k_sequence.onnx` of version 6.3, unchanged.
+Silero VAD, `src/silero_vad/data/silero_vad_16k_sequence.onnx`, unchanged.
 Source: https://github.com/snakers4/silero-vad
 
 MIT License
