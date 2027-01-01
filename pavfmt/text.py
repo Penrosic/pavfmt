@@ -221,6 +221,8 @@ def run(job: Job, read: Callable[[Job, Reader], list[Event]] | None = None) -> N
         e.data["box"], e.data["height"] = [round(v * by, 1) for v in e.data["box"]], round(e.data["height"] * by)
         if "scrolls" in e.data:
             e.data["scrolls"]["per_second"] = round(e.data["scrolls"]["per_second"] * by)
+        if "path" in e.data:
+            e.data["path"] = [[ms, round(x * by), round(y * by)] for ms, x, y in e.data["path"]]
     job.events += events
 
 
@@ -247,11 +249,13 @@ def smaller(job: Job, by: float) -> Job:
 
 def texts(job: Job, reader: Reader) -> list[Event]:
     moments, lines = look_all(job, reader)
-    tracks = count(job, reader, roll(job, link(job, lines, moments)))
+    page = page_steps(job, lines, moments)
+    tracks = count(job, reader, roll(job, link(job, lines, moments, page)))
     short = min(job.media.width, job.media.height)
     tracks = fair_copy(reader, thin_out(tracks, short, job.media.frame_ms), short)
-    follow(job, tracks)
+    follow(job, tracks, page)
     settle(job, tracks)
+    scroll(job, tracks, page)
     tracks = lay(job, tracks)
     events = group(job, tracks)
     roles(job, events)
@@ -390,12 +394,19 @@ def look(job: Job, reader: Reader, moments: list[int], places: np.ndarray, start
     and a line that looks like one read before is not read again."""
     media, found = job.media, {}
     known: list[Line] = []
+    outside: list[Line] = []  # lines that a scroll took over the edge, where they would be now
     read: dict[int, deque[Line]] = {}
     asked, whole = start - 1, -(10**9)
     picture = inside_bars(job, 0, media.duration_ms)
     for frame in early(media.frames(pick=set(moments))):
         bgr = frame.image[..., ::-1]
-        areas = _areas(places[asked + 1 - start : frame.index + 1 - start].any(0), known, bgr.shape)
+        steps = job.scan.step[asked + 1 : frame.index + 1]
+        changed = places[asked + 1 - start : frame.index + 1 - start]
+        if page := _carried(known, outside, steps, bgr) if _drawn(job.scan, frame.index) else None:
+            known, outside, lost = page
+            areas = [_whole_lines(a, known, bgr.shape) for a in lost] + _areas(_places_now(changed, steps, bgr.shape), known, bgr.shape)
+        else:
+            areas = _areas(changed.any(0), known, bgr.shape)
         areas += [_whole_lines(k.box, [k], bgr.shape) for k in known if _ran_on(k, bgr) and not any(_touch(k.box, a) for a in areas)]
         share = sum(np.prod(a[2:] - a[:2]) for a in areas) / np.prod(picture[2:] - picture[:2])
         patience = 4000 if areas else 1900  # a still picture is looked at whole once, in case a part was read half faded
@@ -407,6 +418,7 @@ def look(job: Job, reader: Reader, moments: list[int], places: np.ndarray, start
             more, areas[k] = _search(reader, bgr, area, picture, known)
             corners_here = _once(corners_here + more)
         fresh, lines = [], [replace(k, frame=frame.index) for k in known if not any(_touch(k.box, a) for a in areas)]
+        corners_here = [c for c in corners_here if not any(_covered(_bounds(c), x.found) > 0.7 for x in outside)]  # what is left of them at the edge
         for corners in _worth_reading(corners_here, min(bgr.shape[:2])):
             tilt = float(np.degrees(np.arctan2(*(corners[1] - corners[0])[::-1])))
             for crop, box in _rows(*_upright(bgr, corners)):
@@ -430,6 +442,76 @@ def look(job: Job, reader: Reader, moments: list[int], places: np.ndarray, start
         known = lines = _labelled(lines, known)
         found[frame.index] = [line for line in lines if _believable(line) or _may_count(line)]
     return found
+
+
+def _places_now(places: np.ndarray, steps: np.ndarray, shape: tuple[int, ...]) -> np.ndarray:
+    """Where something changed since the look before. A page that scrolls has carried it on since."""
+    changed = places.any(0)
+    cell = np.array([shape[1] / places.shape[2], shape[0] / places.shape[1]])
+    for i in np.flatnonzero(places.any((1, 2))):
+        rows, cols = np.nonzero(places[i])
+        x, y = (np.column_stack([cols, rows]) + 0.5 + steps[i + 1 :, :2].sum(0) / cell).astype(int).T
+        seen = (x >= 0) & (y >= 0) & (x < places.shape[2]) & (y < places.shape[1])
+        changed[y[seen], x[seen]] = True
+    return changed
+
+
+def _drawn(scan, frame: int) -> bool:
+    """Whether a frame shows a screen or a drawn picture, where a page can scroll, and not film."""
+    return not _footage((scan.luma if scan.small is None else scan.small)[frame])
+
+
+def _carried(known: list[Line], outside: list[Line], steps: np.ndarray, bgr: np.ndarray) -> tuple[list[Line], list[Line], list[np.ndarray]] | None:
+    """The lines where a page that scrolls has taken them since the look before, those it has taken over the edge, and the places of those that
+    are not where they should be. What is laid over the page stays where it was. None when that is most of them: then no page scrolls."""
+    way = steps[:, :2].sum(0)
+    if not known or np.abs(way).max() < 1 or not _straight(steps)[np.abs(steps[:, :2]).max(1) > 0.5].all():
+        return None
+    (h, w), kept, gone, lost, along, stay = bgr.shape[:2], [], [], [], 0, 0
+    for line in known + outside:
+        goal = line.found + np.tile(way, 2)
+        if abs(line.tilt) >= 4:  # its picture was turned level, so it cannot be compared in place
+            (kept if (goal > 0).all() and goal[2] < w and goal[3] < h else gone).append(_put(line, goal))
+            continue
+        for box, room in ((goal, 0.02 * np.abs(way).max() + 3), (line.found, 0)):
+            if (place := _at(line, box, room, bgr)) is not None:
+                kept.append(_put(line, place))
+                went = np.abs(place - line.found).max() > max(1.5, np.abs(place - goal).max())
+                along, stay = along + went, stay + (not went)
+                break
+        else:
+            if (goal > -1).all() and goal[2] < w + 1 and goal[3] < h + 1:  # where it stood, `places` tells what came instead
+                lost.append(goal)
+            else:
+                gone.append(_put(line, goal))
+    if not along and not stay:  # nothing is where it was nor where it should be: all is new
+        return [], gone[-200:], [np.array([0, 0, w, h])]
+    return (kept, gone[-200:], lost) if along > 2 or along > stay else None
+
+
+def _at(line: Line, box: np.ndarray, room: float, bgr: np.ndarray) -> np.ndarray | None:
+    """The box within `room` of this one in which the line stands, whole and with the same letters."""
+    (h, w), tall = bgr.shape[:2], box[3] - box[1]
+    x0, y0, x1, y1 = np.array([*np.floor(box[:2] - room), *np.ceil(box[2:] + room)]).clip(0, (w, h, w, h)).astype(int)
+    scale = line.ink.shape[0] / tall
+    if min(x1 - x0, y1 - y0) < 4 or (y1 - y0) * scale < line.ink.shape[0] - 1 or (x1 - x0) * scale < line.ink.shape[1] - 1:
+        return None  # not whole in the picture
+    size = max(line.ink.shape[1], round((x1 - x0) * scale)), max(line.ink.shape[0], round((y1 - y0) * scale))
+    near = cv2.resize(cv2.cvtColor(bgr[y0:y1, x0:x1], cv2.COLOR_BGR2GRAY), size)
+    _, _, _, (x, y) = cv2.minMaxLoc(cv2.matchTemplate(near, line.ink, cv2.TM_CCOEFF_NORMED))
+    if _alike(line.ink, near[y : y + line.ink.shape[0], x : x + line.ink.shape[1]]) < 0.8:  # letters between two pixels look a little softer
+        return None
+    return np.array([x0 + x / scale, y0 + y / scale, x0 + x / scale + box[2] - box[0], y0 + y / scale + tall])
+
+
+def _put(line: Line, place: np.ndarray) -> Line:
+    """The same line with the finder's box at another place, in another size if the picture grew."""
+    grow = (place[2] - place[0]) / (line.found[2] - line.found[0])
+    if abs(grow - 1) < 0.01 and np.abs(place[:2] - line.found[:2]).max() < 1.5:
+        return line
+    x, y = (lambda v, to=to, of=of: to + (np.asarray(v) - of) * grow for to, of in zip(place, line.found[:2]))
+    box = np.array([x(line.box[0]), y(line.box[1]), x(line.box[2]), y(line.box[3])])
+    return replace(line, box=box, found=np.asarray(place, float), at=list(x(line.at)), edge=tuple(x(line.edge)), height=line.height * grow)
 
 
 def _once(found: list[np.ndarray]) -> list[np.ndarray]:
@@ -864,6 +946,7 @@ class Track:
     crowd: int = 0  # small lines on screen with it
     counts: dict | None = None  # first and last value and speed of a number that runs
     rolls: dict | None = None  # way and speed of a line that runs through the picture
+    path: list[tuple[int, float, float]] | None = None  # how far from its resting place it is at these frames, when it goes with a page that scrolls
     fixed: bool = False  # a mark that stands there through most of the video, whatever is shown
     adrift: bool = False  # it never rests in a picture that is drawn
     filmed: bool = False  # print in the scene: it comes and goes with the picture, not in a style of its own
@@ -947,13 +1030,28 @@ def _around(text: str) -> str:
     return re.sub(r"[^\w#%$€£¥]", "", NUMBER.sub("0", text)).lower()
 
 
-def link(job: Job, seen: dict[int, list[Line]], moments: list[int]) -> list[Track]:
+def _both_places(page: np.ndarray | None, line: Line, frame: int) -> list[Line]:
+    """A line where it was read, and where a scroll since then has taken it."""
+    if line.found is None or page is None:
+        return [line]
+    way = page[line.frame + 1 : frame + 1].sum(0)
+    return [line, _put(line, line.found + np.tile(way, 2))] if np.abs(way).max() > 2 else [line]
+
+
+def link(job: Job, seen: dict[int, list[Line]], moments: list[int], page: np.ndarray | None = None) -> list[Track]:
     done: list[Track] = []
     live: list[Track] = []
     missed: dict[int, int] = {}
     for place, moment in enumerate(moments):
         lines = list(seen.get(moment, []))
-        pairs = [(np.abs(t.lines[-1].middle - line.middle).sum(), k, i) for k, t in enumerate(live) for i, line in enumerate(lines) if _same(t.lines[-1], line) and not any(_other_number(x, line) for x in t.lines[-3:])]
+        olds = [_both_places(page, t.lines[-1], moment) for t in live]
+        pairs = [
+            (near, k, i)
+            for k, t in enumerate(live)
+            for i, line in enumerate(lines)
+            for near, old in [min(((np.abs(x.middle - line.middle).sum(), x) for x in olds[k]), key=lambda v: v[0])]
+            if _same(old, line) and not any(_other_number(x, line) for x in t.lines[-3:])
+        ]
         used_t, used_l = set(), set()
         for _, k, i in sorted(pairs):
             if k not in used_t and i not in used_l:
@@ -1282,7 +1380,7 @@ def _follow_width(width: int, height: int) -> int:
     return width // max(1, round(min(width, height) / FOLLOW))
 
 
-def follow(job: Job, tracks: list[Track]) -> None:
+def follow(job: Job, tracks: list[Track], page: np.ndarray | None = None) -> None:
     """Find the frame each word arrives and each line leaves. Large letters are followed in the scan's copies, small ones
     in one more pass over the frames that matter."""
     media, small = job.media, job.scan.small
@@ -1301,7 +1399,7 @@ def follow(job: Job, tracks: list[Track]) -> None:
         early = lines[:1] if track.counts else [x for x in lines if x.frame <= lines[0].frame + 2 * reach]
         whole = max(len(x.text) for x in early)
         rest = max((x for x in early if len(x.text) >= whole - 1), key=lambda x: (x.conf > SURE, x.frame))
-        track.filmed = _filmed(job, track, cuts)
+        track.filmed = _filmed(job, track, cuts, page)
         if not track.filmed and not slight and (track.crowd <= FULL or track.full.height > 0.03 * min(media.width, media.height)):
             work.append((max(track.before, lines[0].frame - reach), rest.frame, track, "enter", rest))
         late = lines[-1:] if track.counts else [x for x in lines if x.frame >= lines[-1].frame - 2 * reach]
@@ -1487,7 +1585,7 @@ def lay(job: Job, tracks: list[Track]) -> list[Track]:
     ratio, cuts, drift = job.media.width / small.shape[2], [int(np.searchsorted(times, e.start - 1)) for e in job.of("cut")], np.cumsum(job.scan.change)
     stands, over = {}, set()
     for track in tracks:
-        if track.rolls or track.counts or track.last - track.first < 3:
+        if track.rolls or track.counts or track.path or track.last - track.first < 3:
             continue
         line = _resting(track)
         follower = Follower(track, line, {line.frame: small[line.frame]}, ratio, cuts, drift)
@@ -1513,7 +1611,7 @@ def lay(job: Job, tracks: list[Track]) -> list[Track]:
             tracks = [t for t in tracks if t is not track]
             sure = [t for t in sure if t is not track]
     for track in tracks:  # the rest of a board, or of a list that is drawn over the picture
-        beside = [o for o in tracks if o is not track and (o.filmed or id(o) in over) and _beside(track, o, cuts)] if not track.rolls and not stands.get(id(track)) else []
+        beside = [o for o in tracks if o is not track and (o.filmed or id(o) in over) and _beside(track, o, cuts)] if not (track.rolls or track.path or stands.get(id(track))) else []
         if beside and not any(id(o) in over for o in beside):
             if _footage(small[_resting(track).frame]):
                 track.filmed = track.last - track.first < 3 or not any(track.first < c < track.last for c in cuts)
@@ -2187,6 +2285,202 @@ class Follower:
         return True
 
 
+# Pages that scroll
+
+
+def page_steps(job: Job, seen: dict[int, list[Line]], moments: list[int]) -> np.ndarray:
+    """How far a page goes across and down with each frame. It is drawn, it slides straight along, and its lines go with it. Where only a part of
+    the screen scrolls the camera steps do not tell: then the part that changes is followed by itself."""
+    scan = job.scan
+    steps = np.where(_straight(scan.step)[:, None], scan.step[:, :2], 0)
+    cuts = [int(np.searchsorted(job.media.times, e.start - 1)) for e in job.of("cut")]
+    proven = dict.fromkeys(range(len(cuts) + 1), False)
+    spans: list[tuple[int, int, list[Line] | None, list[Line] | None]] = []
+    for a, b in zip(moments, moments[1:]):
+        one, two = ([x for x in seen.get(m, ()) if x.found is not None] for m in (a, b))
+        parted = [c for c in cuts if a < c <= b]  # a page is followed up to a cut and from it on
+        spans += [(a, parted[0] - 1, one, None), (parted[-1], b, None, two)] if parted else [(a, b, one, two)]
+    for a, b, one, two in spans:
+        if not one and not two or scan.change[a + 1 : b + 1].max(initial=0) < QUIET or not _drawn(scan, b):
+            continue
+        along = _along(job, one, two, steps[a + 1 : b + 1])
+        if along < 3 and (more := _along(job, one, two, pane := _pane_steps(scan, a, b))) > along:
+            along, steps[a + 1 : b + 1] = more, pane
+        proven[bisect_right(cuts, b)] |= along > 2  # one line that moves is no page
+    for k, (a, b) in enumerate(zip([0, *cuts], [*cuts, len(steps)])):
+        if not proven[k]:
+            steps[a:b] = 0
+    return steps
+
+
+def _along(job: Job, one: list[Line] | None, two: list[Line] | None, moves: np.ndarray) -> int:
+    """How many lines go the way of these steps and are no longer where they were. None, when those of one look that should still be in the picture
+    at the next are not where the steps take them, and none when lines only come or only go: that is a panel that slides in or out. Past a cut
+    nothing is known of the other look, so it is not given."""
+    far = np.cumsum(moves, axis=0)
+    enough = min(8, 0.6 * np.abs(far).max())
+    after, before = (np.flatnonzero(np.abs(x).max(1) > enough) for x in (far, far - far[-1]))
+    if enough < 0.9 or not len(before):
+        return 0
+    size = np.array([job.media.width, job.media.height])
+
+    def go(lines: list[Line], on: int, way: np.ndarray) -> int | None:
+        inside = [x for x in lines if ((x.found[:2] + x.found[2:]) / 2 + way > 0).all() and ((x.found[:2] + x.found[2:]) / 2 + way < size).all()]
+        return sum(_likeness(job, x, x.found + np.tile(way, 2), x.frame + on) > max(0.5, _likeness(job, x, x.found, x.frame + on)) for x in inside[:20]) if inside else None
+
+    through = [n for n in (go(one or [], len(far), far[-1]), go(two or [], -len(far), -far[-1])) if n is not None]
+    if through and not max(through):
+        return 0
+    counts = []
+    if one is not None:
+        counts.append(go(one, 1 + after[0], far[after[0]]) or 0)
+    if two is not None:
+        counts.append(go(two, 1 + before[-1] - len(far), far[before[-1]] - far[-1]) or 0)
+    return max(counts) if all(counts) else 0
+
+
+def _straight(steps: np.ndarray) -> np.ndarray:
+    across, along = np.sort(np.abs(steps[:, :2]), axis=1).T
+    return (across < 0.05 * along + 0.6) & (np.abs(steps[:, 2:]).max(1) < 0.002)
+
+
+def _pane_steps(scan, a: int, b: int) -> np.ndarray:
+    """The steps of the part of the screen that changes between two looks, as far as it slides."""
+    if scan.small is None or scan.change[a + 1 : b + 1].max() < 30:
+        return np.zeros((b - a, 2))
+    small = scan.small[a : b + 1]
+    busy = cv2.morphologyEx((np.ptp(small[:: max(1, len(small) // 8)], axis=0) > 16).astype(np.uint8), cv2.MORPH_CLOSE, np.ones((25, 25), np.uint8))
+    x, y, w, h, _ = max(cv2.connectedComponentsWithStats(busy)[2][1:], key=lambda part: part[4], default=(0, 0, 0, 0, 0))
+    steps = np.zeros((b - a, 2))
+    if min(w, h) < 60:
+        return steps
+    part = np.ascontiguousarray(small[:, y : y + h, x : x + w])
+    for i, (one, two) in enumerate(zip(part, part[1:])):
+        if scan.change[a + 1 + i] > QUIET:
+            steps[i] = np.multiply(_slid(one, two), scan.media.width / small.shape[2])
+    return steps
+
+
+def _slid(one: np.ndarray, two: np.ndarray) -> tuple[float, float]:
+    """How far a picture slid straight across or down, by where each of its halves lies now. Nothing when neither is found again."""
+    (h, w), best = one.shape, (0.8, 0.0, 0.0)
+    for y, x, rows, cols in ((0, 0, h // 2, w), (h - h // 2, 0, h // 2, w), (0, 0, h, w // 2), (0, w - w // 2, h, w // 2)):
+        like = cv2.matchTemplate(two, one[y : y + rows, x : x + cols], cv2.TM_CCOEFF_NORMED).ravel()
+        k = int(like.argmax())
+        near = like[max(0, k - 1) : k + 2]
+        beside = (near[2] - near[0]) / (2 * (2 * near[1] - near[0] - near[2]) + 1e-9) if len(near) == 3 else 0.0  # the top of the curve, between two pixels
+        if like[k] > best[0] + 0.01:
+            best = (float(like[k]), 0.0, k + beside - y) if cols == w else (float(like[k]), k + beside - x, 0.0)
+    return best[1:]
+
+
+def scroll(job: Job, tracks: list[Track], steps: np.ndarray) -> None:
+    """A line that goes with a page comes when the scroll brings it in and ends when it takes it out. Between it is one text that moves."""
+    total = len(job.media.times)
+    if np.abs(steps).sum(0).max() < 8:
+        return
+    shift, edges = _page(steps, tracks), [0, *(int(np.searchsorted(job.media.times, e.start - 1)) for e in job.of("cut")), total]
+    stay: list[Track] = []
+    for track in sorted(tracks, key=lambda t: t.first - t.last):
+        lines = [x for x in track.lines if x.found is not None]
+        again = any(
+            o.first <= track.first and o.last >= track.last and _plain(o.full.text) in _plain(track.full.text) and any(_covered(_resting(o).box, x.box) > 0.5 for x in lines)
+            for o in stay
+        )
+        if track.rolls or track.counts or again or not lines:
+            continue
+        rest = max((x for x in lines if len(x.text) >= len(track.full.text) - 1), key=lambda x: x is _resting(track), default=lines[-1])
+        box, far = rest.found, 0.5 * track.full.tall
+        places = np.array([x.found[:2] for x in lines if len(x.text) >= len(rest.text) - 1])
+        gone = np.array([shift[x.frame] for x in lines if len(x.text) >= len(rest.text) - 1])
+        if np.ptp(gone, axis=0).max() > far:
+            along = np.ptp(places - gone, axis=0).max() < 0.5 * np.ptp(gone, axis=0).max()
+        else:  # it was only read while the page stood, so a frame in which the page is elsewhere tells
+            away = np.flatnonzero(np.abs(shift - shift[rest.frame]).max(1) > far)
+            near = [away[away < lines[0].frame][-1:], away[away > lines[-1].frame][:1]]
+            along = any(_likeness(job, rest, box + np.tile(shift[i] - shift[rest.frame], 2), i) > max(0.5, _likeness(job, rest, box, i)) for k in near for i in k)
+        if not along:
+            stay.append(track)
+            continue
+
+        def edge_of(frames: range, looked: int) -> int | None:
+            """The first of these frames in which a scroll has it out of sight."""
+            for i in frames:
+                if _likeness(job, rest, box + np.tile(shift[i] - shift[rest.frame], 2), i) < 0.5:
+                    return i if _moves(shift, i) else None
+                if job.scan.small is None and (i - looked) * frames.step > 0 and not _moves(shift, i):
+                    return None  # nothing but the look that missed it tells
+            return None
+
+        read, seen = lines[0].frame, lines[-1].frame
+        if (i := edge_of(range(read - 1, max(e for e in edges if e <= read) - 1, -1), track.before)) is not None:
+            track.first, track.enter, track.ready = i + 1, "scroll", 0
+            track.words = [(w, i + 1) for w, _ in track.words]
+        if (i := edge_of(range(seen + 1, min(e for e in edges if e > seen)), track.after)) is not None:
+            track.last, track.exit, track.back = i, "scroll", None
+        track.enter, track.exit = ("cut" if way == "slide" else way for way in (track.enter, track.exit))  # that was the page
+        way = shift[track.first : max(track.last, track.first + 1)] - shift[rest.frame]
+        if np.ptp(way, axis=0).max() > far:
+            track.path = [(track.first + k, *map(float, way[k])) for k in _corners(way)]
+            track.best = _put(track.full, track.full.found - np.tile(shift[track.full.frame], 2))  # its place on the page
+
+
+def _page(steps: np.ndarray, tracks: list[Track]) -> np.ndarray:
+    """How far the page has moved by each frame. The lines on it tell more exactly than the camera steps how far it went between two looks."""
+    went: dict[tuple[int, int], list[np.ndarray]] = {}
+    for track in tracks:
+        for a, b in zip(track.lines, track.lines[1:]):
+            if a.found is not None and b.found is not None and _plain(a.text) == _plain(b.text):
+                went.setdefault((a.frame, b.frame), []).append(b.found[:2] - a.found[:2])
+    steps = steps.copy()
+    for (a, b), moves in went.items():
+        told = steps[a + 1 : b + 1].sum(0)
+        near = [m for m in moves if np.abs(m - told).max() < 0.1 * np.abs(told).max() + 3]
+        if (axis := int(np.abs(told).argmax())) is not None and abs(told[axis]) > 8 and near:
+            steps[a + 1 : b + 1, axis] *= np.median([m[axis] for m in near]) / told[axis]
+    return np.cumsum(steps, axis=0)
+
+
+def _likeness(job: Job, line: Line, box: np.ndarray, frame: int) -> float:
+    """How much the picture at a place looks like a line, from 0 to 1. With its middle out of the picture it is not there."""
+    w, h = job.media.width, job.media.height
+    x, y = (box[:2] + box[2:]) / 2
+    if not (0 < x < w and 0 < y < h):
+        return 0.0
+    small = job.scan.small
+    if small is None:
+        return 0.5  # too long a video to look back
+    ratio = w / small.shape[2]
+    cut = np.maximum([-box[0], -box[1], box[2] - w, box[3] - h], 0)  # what hangs over the edge
+    here, home = ((b + (cut[0], cut[1], -cut[2], -cut[3])) / ratio for b in (box, line.found))
+    size = np.maximum(np.round(here[2:] - here[:2]).astype(int), 2)
+    x0, y0 = np.round(home[:2]).astype(int).clip(0)
+    mine = small[line.frame, y0 : y0 + size[1], x0 : x0 + size[0]]
+    x0, y0 = np.round(here[:2]).astype(int).clip(0)
+    near = small[frame, max(0, y0 - 2) : y0 + size[1] + 2, max(0, x0 - 2) : x0 + size[0] + 2]
+    if mine.shape[0] > near.shape[0] or mine.shape[1] > near.shape[1]:
+        return 0.5
+    return float(cv2.matchTemplate(near, mine, cv2.TM_CCOEFF_NORMED).max())
+
+
+def _moves(shift: np.ndarray, frame: int) -> bool:
+    return bool(np.ptp(shift[max(0, frame - 3) : frame + 3], axis=0).max() > 1)
+
+
+def _corners(way: np.ndarray, slack: float = 3) -> list[int]:
+    """The fewest points of a way between which it runs straight."""
+    kept, open_ = {0, len(way) - 1}, [(0, len(way) - 1)]
+    while open_:
+        a, b = open_.pop()
+        line = way[a] + np.linspace(0, 1, b - a + 1)[:, None] * (way[b] - way[a])
+        off = np.abs(way[a : b + 1] - line).max(1)
+        if b - a > 1 and off.max() > slack:
+            k = a + int(off.argmax())
+            kept.add(k)
+            open_ += [(a, k), (k, b)]
+    return sorted(kept)
+
+
 # Events
 
 
@@ -2226,6 +2520,9 @@ def group(job: Job, tracks: list[Track]) -> list[Event]:
         spread = max(f for _, f in words) - min(f for _, f in words) if words else 0
         if spread > (0 if block[0].enter in ("cut", "type") else 3) and block[0].enter not in ("wipe", "slide", "pop"):
             data["words"] = [{"text": w, "start": float(ends[f]), "end": end} for w, f in words]
+        if path := block[0].path:
+            way = [[round(float(ends[i])), round(box[0] + dx), round(box[1] + dy)] for i, dx, dy in path]
+            data["path"] = way[way[0][1:] == way[1][1:] : len(way) - (way[-1][1:] == way[-2][1:])]  # before and after it stands
         if all(t.adrift for t in block):
             data["adrift"] = True
         if block[0].fixed and len(block) == 1 and len(cuts) > 1:
@@ -2255,13 +2552,13 @@ def _told(track: Track) -> str:
     return text
 
 
-def _filmed(job: Job, track: Track, cuts: list[int]) -> bool:
+def _filmed(job: Job, track: Track, cuts: list[int], page: np.ndarray | None = None) -> bool:
     """Whether the text is part of what was filmed: it stands askew, or goes where the camera takes it."""
     if abs(np.median([line.tilt for line in track.lines])) > 4:
         return True
     two = track.lines[-1]
     one = next(line for line in track.lines if line.text == two.text)  # a line that grows moves its middle by itself
-    if track.crowd > 4 or any(one.frame < c <= two.frame for c in cuts):
+    if track.crowd > 4 or page is not None and np.abs(page[one.frame + 1 : two.frame + 1]).sum() > 1 or any(one.frame < c <= two.frame for c in cuts):
         return False  # what goes along on a full screen is scrolled
     middle = np.array([job.media.width, job.media.height]) / 2
     at = complex(*(one.middle - middle))

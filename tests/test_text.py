@@ -703,6 +703,97 @@ def test_a_quick_wipe_over_several_words_is_no_word_by_word():
     assert {drawn(lambda i, pace=pace: 90 + pace * max(0, i - 5)) for pace in (50, 62, 78)} == {"wipe"}
 
 
+class Page:
+    """A screen of 480 x 270 pixels: five lines on a page that scrolls from frame 20 to 40, under a head that stands."""
+
+    keys, frame_ms, width, height, alone = np.zeros(1), 1000 / 30, 480, 270, False
+
+    def __init__(self, far: int, head: int):
+        page = np.full((900, 480), 235, np.uint8)
+        for k in range(9):
+            cv2.putText(page, f"ROW {'ABCDEFGHI'[k]} {k * 37 + 11}", (40, 60 + 60 * k), cv2.FONT_HERSHEY_DUPLEX, 0.8, 30, 2, cv2.LINE_AA)
+        self.top = np.interp(np.arange(60), (20, 40), (0, far)).round().astype(int)
+        self.small = np.stack([page[t : t + 270] for t in self.top])
+        self.small[:, :head, :] = 90
+        cv2.putText(bar := np.full((head, 480), 90, np.uint8), "LEDGER", (40, head - 8), cv2.FONT_HERSHEY_DUPLEX, 0.8, 250, 2, cv2.LINE_AA) if head else None
+        if head:
+            self.small[:, :head] = bar
+        self.times, self.media, self.scan = np.arange(60) * self.frame_ms, self, self
+        moved = np.append(0, np.diff(self.top))
+        self.change, self.diff = np.where(moved, 80.0, 0), np.where(moved, 9.0, 0)
+        self.step = np.zeros((60, 4))
+        if not head:
+            self.step[:, 1] = -moved
+        self.tracks = []
+
+    def row(self, k: int, *frames: int, before: int = 0, after: int = 60) -> Track:
+        lines = [line(f"ROW {'ABCDEFGHI'[k]} {k * 37 + 11}", (40, 40 + 60 * k - self.top[i], 190, 64 + 60 * k - self.top[i]), i) for i in frames]
+        for x in lines:
+            x.found = x.box
+        return Track(lines, before=before, after=after, first=frames[0], last=after)
+
+    def of(self, *kinds):
+        return []
+
+
+def test_a_page_that_scrolls_takes_texts_out_and_brings_others_in():
+    for head in (0, 30):  # the whole picture moves, or what is below a head that stands
+        screen = Page(180, head)
+        gone, stays, comes = screen.row(1, 2, 19, after=45), screen.row(3, 2, 19, 45), screen.row(6, 45, before=19)
+        tracks = [gone, stays, comes, screen.row(2, 2, 19, after=45), screen.row(4, 45), screen.row(5, 45, before=19)]
+        seen = {m: [x for t in tracks for x in t.lines if x.frame == m] for m in (2, 19, 45)}
+        text.scroll(screen, tracks, text.page_steps(screen, seen, [2, 19, 45]))
+        assert (stays.enter, stays.exit, [round(y) for _, _, y in (stays.path[0], stays.path[-1])]) == ("cut", "cut", [0, -180])
+        assert gone.exit == "scroll" and abs(gone.last - (20 + (112 - head) / 9)) <= 1  # its middle stood 112 px below the top
+        assert comes.enter == "scroll" and abs(comes.first - (20 + (412 - 270) / 9)) <= 1
+        half = np.diff(screen.top, prepend=0)[20:46, None] * (0, -0.5)
+        assert text._along(screen, seen[19], seen[45], 2 * half) > 2 and text._along(screen, seen[19], seen[45], half) == 0
+        assert text._along(screen, [], seen[45], 2 * half) == 0  # they only come: a panel that slides in
+
+
+def test_a_scroll_in_a_shot_that_is_read_once_is_followed_to_both_cuts():
+    screen = Page(200, 0)
+    screen.of = lambda *kinds: [Event("picture", "cut", screen.times[i], screen.times[i], 1, 1, "shots", {}) for i in (22, 38)] if "cut" in kinds else []
+    rows = [screen.row(k, 30, before=10, after=50) for k in (2, 3, 4)]
+    steps = text.page_steps(screen, {10: [], 30: [t.lines[0] for t in rows], 50: []}, [10, 30, 50])
+    assert steps[23:38, 1].tolist() == [-10.0] * 15 and not steps[:22].any() and not steps[38:].any()
+    text.scroll(screen, rows, steps)
+    assert all(t.path for t in rows)
+
+
+def test_a_text_laid_over_a_page_that_moves_does_not_scroll():
+    screen = Page(200, 0)
+    for i in range(42, 60):  # it comes when the page has just come to rest
+        cv2.putText(screen.small[i], "OVERLAY", (40, 200), cv2.FONT_HERSHEY_DUPLEX, 0.8, 0, 3, cv2.LINE_AA)
+    laid = Track([line("OVERLAY", (40, 180, 190, 204), 45)], before=29, after=60, first=42, last=60)
+    laid.lines[0].found = laid.lines[0].box
+    bar = [line("OVERLAY", (250, 180, 390, 204), i) for i in (2, 19, 45)]
+    more = [text.replace(bar[0], frame=i, box=bar[0].box + (0, d, 0, d)) for i, d in ((38, 20), (45, 0))]  # read beside it as if it moved
+    for x in bar + more:
+        x.found = x.box
+    stands, twice = Track(bar, after=60, first=0, last=60), Track(more, before=30, after=60, first=38, last=60)
+    text.scroll(screen, [laid, twice, stands, screen.row(3, 2, 19, 45)], screen.step[:, :2])
+    assert (laid.enter, laid.exit, laid.first, laid.last, laid.path) == ("cut", "cut", 42, 60, None)
+    assert stands.path is None and twice.path is None
+
+
+def test_lines_are_carried_with_the_page_between_two_looks():
+    screen = Page(200, 0)
+    bgr = [cv2.cvtColor(screen.small[i], cv2.COLOR_GRAY2BGR) for i in (19, 26)]
+    lines = [line(f"row {k}", (40, 40 + 60 * k, 190, 64 + 60 * k), 19) for k in (0, 1, 2, 3)]
+    for x in lines:
+        x.found = x.box.astype(float)
+        x.ink = text._inked(bgr[0][int(x.box[1]) : int(x.box[3]), 40:190])
+    kept, outside, lost = text._carried(lines, [], screen.step[20:27], bgr[1])
+    assert [(x.text, round(float(x.box[1]))) for x in kept] == [("row 1", 40), ("row 2", 100), ("row 3", 160)] and [x.text for x in outside] == ["row 0"] and not lost
+    back, outside, _ = text._carried(kept, outside, np.array([[0, 30, 0, 0]]), cv2.cvtColor(screen.small[23], cv2.COLOR_GRAY2BGR))
+    assert sorted((x.text, round(float(x.box[1]))) for x in back) == [("row 0", 10), ("row 1", 70), ("row 2", 130), ("row 3", 190)] and not outside
+    still = cv2.cvtColor(screen.small[19], cv2.COLOR_GRAY2BGR)
+    assert text._carried(lines, [], np.array([[0, -60, 0, 0]]), still) is None  # the camera went on and they did not
+    kept, outside, _ = text._carried(lines[:2], [], screen.step[20:27], bgr[1])
+    assert [x.text for x in kept] == ["row 1"] and [x.text for x in outside] == ["row 0"]  # few lines, but none that stays
+
+
 def test_dropped_space_is_put_back():
     one = line("ABCD", (0, 0, 200, 60))
     one.mask = np.ones((60, 200), np.uint8)
@@ -869,7 +960,7 @@ class Screen:
         self.change = np.append(0, [cv2.resize(g, (32, 18), interpolation=cv2.INTER_AREA).max() for g in gaps])
         x, y, w, h = cv2.boundingRect(ink)
         self.media = self.scan = self
-        self.step = np.zeros((60, 4))
+        self.step, self.diff = np.zeros((60, 4)), np.zeros(60)
         one = line(words, (x, y, x + w, y + h), 20, height=h)
         one.found = one.box
         one.mask = (ink[y : y + h, x : x + w] > 100).astype(np.uint8)
