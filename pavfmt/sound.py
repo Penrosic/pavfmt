@@ -116,16 +116,16 @@ def fades(level: np.ndarray, job: Job, power: np.ndarray) -> list[tuple[str, flo
     _, edges, cells = beat_cells(power, beats, start, end)
     still = lambda a, b: level[max(int(a / 10), 0) : max(int(b / 10), 0)].max(initial=-120) < -60
 
-    def best(kind: str, fits: list[tuple], bar: tuple[float, float] | None) -> list[tuple[str, float, float]]:
+    def best(kind: str, fits: list[tuple], bar: tuple[float, float, float] | None) -> list[tuple[str, float, float]]:
         off, *fit = min(((off, a, b) for k, a, b, off in fits if k == kind), default=(np.inf,))
         held = 0 if kind == "fade_out" else 1  # which end of it meets the full level
-        if bar and (off > CLEAR or abs(fit[held] - bar[held]) <= 300):
-            fit = bar
+        if bar and (off > max(CLEAR, bar[2]) or abs(fit[held] - bar[held]) <= 300):
+            fit = bar[:2]
         return [(kind, *fit)] if fit else []
 
     fits = level_fades(level) + level_fades(alone)
     first = song_end(-edges[::-1], cells[::-1], bar_of(music[0])) if still(start - 600, start - 300) else None
-    found = best("fade_in", fits, first and (-first[1], -first[0]))
+    found = best("fade_in", fits, first and (-first[1], -first[0], first[2]))
     for a, b in silences(level):  # the song may be over before the sound is
         if b - a >= 300 and start + 3000 < a < end - 1000:
             until, count = int(a / 10), int(np.searchsorted(edges, a))
@@ -218,10 +218,10 @@ def played_down(number: np.ndarray, level: np.ndarray, alone: np.ndarray, bar: i
     return np.interp(np.arange(len(level)), here[np.isfinite(moved)], moved[np.isfinite(moved)])
 
 
-def song_end(edges: np.ndarray, level: np.ndarray, bar: int) -> tuple[float, float] | None:
-    """(start, end) of a straight fade at the end of the music, read against the same places in the two bars before it."""
+def song_end(edges: np.ndarray, level: np.ndarray, bar: int) -> tuple[float, float, float] | None:
+    """(start, end, dB it is off) of a straight fade at the end of the music, read against the same places in the two bars before it."""
     last = np.flatnonzero(level.max(1) > max(level.max() - 55, -75))[-1] + 1
-    level, edges, best = level[:last], edges[: last + 1], (np.inf, None)
+    level, edges, best = level[:last], edges[: last + 1], (np.inf, np.inf, None, None)
     for s in range(max(bar, int(np.searchsorted(edges, edges[-1] - 6500))), last - 5):
         length = edges[-1] - edges[s]
         if not 400 <= length <= 6500:
@@ -237,8 +237,12 @@ def song_end(edges: np.ndarray, level: np.ndarray, bar: int) -> tuple[float, flo
         miss = np.abs(line[bar:] - 20 * np.log10(left))
         uneven = float(np.minimum(np.abs(line[:bar]), 8).mean())
         if np.median(miss) < 0.35 * np.median(np.abs(line[bar:])) and uneven < 2.5:  # the middle one, for an effect may lie on some of it
-            best = min(best, (float(np.minimum(miss, 8).mean()) + uneven / 2, (float(edges[s]), float(edges[-1]))))
-    return best[1]
+            off = float(np.minimum(miss, 8).mean())
+            best = min(best, (off + uneven / 2, off, (float(edges[s]), float(edges[-1])), line[bar:]), key=lambda b: b[0])
+    _, off, fade, line = best
+    if not fade or off > min(np.minimum(np.abs(line - np.median(line[k:]) * (np.arange(len(line)) >= k)), 8).mean() for k in range(1, len(line) - 2)):
+        return None  # one step explains it better: a softer part, and no fader
+    return *fade, off
 
 
 def ramp(line: np.ndarray, before: float, after: float) -> tuple[int, int]:

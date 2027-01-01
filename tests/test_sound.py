@@ -104,6 +104,19 @@ def test_every_song_has_its_own_fades_though_a_room_is_heard_between_them():
     assert kind == "fade_out" and abs(start - 13000) < 500 and abs(end - 16000) < 500
 
 
+def test_a_quiet_opening_that_ends_at_once_is_no_fade():
+    x = song() + 0.02 * np.random.default_rng(3).standard_normal(16 * RATE)
+    quiet = np.append(np.zeros(RATE), x)  # out of silence
+    quiet[RATE : 5 * RATE] *= 10 ** (np.linspace(-26, -15, 4 * RATE) / 20)
+    beats = [SimpleNamespace(start=1000 + 500 * i) for i in range(32)]
+    events = {"word": [], "beat": beats, "music": [SimpleNamespace(start=1000, end=17000, data={"beats_per_bar": 4})]}
+    told = lambda y: [f[0] for f in sound.fades(sound.levels(both(y)), SimpleNamespace(of=lambda kind: events[kind]), hearing.mel(y)[0])]
+    assert told(quiet) == []
+    rising = np.append(np.zeros(RATE), x)
+    rising[RATE : 5 * RATE] *= np.linspace(0, 1, 4 * RATE)
+    assert told(rising) == ["fade_in"]
+
+
 def test_a_song_that_fades_before_a_last_sound_is_told():
     x = np.zeros(20 * RATE)
     x[: 16 * RATE] = song()
