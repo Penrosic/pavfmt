@@ -311,3 +311,37 @@ def test_music_ends_where_it_sinks_into_what_is_left():
     assert 28 < music.trim((5.0, 32.0), alone)[1] <= 30
     song[300:800] = 1e-4  # quiet strokes lead into it
     assert abs(music.trim((6.0, 32.0), street + song)[0] - 8) < 0.3
+
+
+def film(levels):
+    """Music that never repeats: every bar other bands, at the level in dB given for each beat of half a second."""
+    job, power, centres = plays([(len(levels) // 4, "pad")])
+    for i, level in enumerate(levels):
+        others = np.random.default_rng(i // 4).permutation(np.arange(58) < 16)
+        power[100 * i : 100 * i + 100] = 10 ** (level / 10) * np.append(np.full(6, 0.5), others) + 1e-9
+    return job, power, centres
+
+
+def test_music_without_a_pattern_only_gets_louder_or_quieter():
+    job, power, centres = film([-50] * 16 + [-30] * 14 + [-52] * 18)
+    power[1500:1600] *= 100  # the hit comes half a second before the bar line
+    assert sections(job, power, centres) == [("quiet", 0.0), ("louder", 7.5), ("quieter", 15.0)]
+    assert [e.data["level"] < -15 for e in job.events if e.kind == "section"] == [True, False, True]
+    assert sections(*film(list(np.linspace(-45, -30, 12)) + [-31] * 24))[0] == ("swells", 0.0)
+
+
+def test_even_music_without_a_pattern_has_no_parts():
+    job, power, centres = film([-40] * 40)
+    assert sections(job, power, centres) == [] and "changes of section in the music" in job.absent
+
+
+def test_a_part_that_is_no_louder_is_no_drop():
+    song = plays([(4, "bass pad drums"), (4, "pad lead"), (4, "bass pad")])
+    song[1][3200:] *= 0.1
+    assert "drop" not in [label for label, _ in sections(*song)]
+
+
+def test_a_slow_drift_is_no_border():
+    job, power, centres = plays([(16, "bass pad drums")])
+    power *= np.geomspace(1, 0.02, len(power))[:, None]
+    assert sections(job, power, centres) == [("steady", 0.0)]
