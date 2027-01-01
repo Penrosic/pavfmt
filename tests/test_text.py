@@ -339,6 +339,88 @@ def test_the_middle_of_a_line_read_before_the_rest_belongs_to_it():
     assert text._same(said("Made for cats", 100, 490), said("Made for dolphins", 100, 610)) == ""
 
 
+def moving(screen, by):
+    """The same video with the picture behind the letters, or all of it, going aside by so many pixels a frame."""
+    ground = cv2.GaussianBlur(np.random.default_rng(4).integers(0, 255, (270, 900), np.uint8), (0, 0), 3).astype(float)
+    screen.small = np.stack([np.clip((ground[:, 3 * i : 3 * i + 480] - 120) * 4 + 90, 0, 200) for i in range(60)]).astype(np.uint8)
+    return screen
+
+
+def test_what_keeps_its_place_is_a_graphic_and_what_moves_is_print_in_the_scene():
+    def told(way, grain=True, **more):
+        screen = moving(Screen("EXIT", lambda ink, i: 0 * ink), 3)
+        (home,) = screen.track.lines
+        x0, y0, x1, y1 = (int(v) for v in home.box)
+        for i in range(60):
+            dx, dy = way(i)
+            view = screen.small[i, y0 + dy : y1 + dy, x0 + dx : x1 + dx]
+            view[home.mask > 0] = 250
+        home = text.replace(home, crop=np.random.default_rng(6).integers(60, 120, (48, 160, 3), np.uint8) // (1 if grain else 255))
+        track = Track([home], first=0, last=60, enter="slide", exit="slide", **more)
+        return text.lay(screen, [track])[0]
+
+    graphic, sign = told(lambda i: (0, 0)), told(lambda i: (2 * (i - 20), (i - 20) // 4))
+    assert not graphic.filmed and graphic.enter == "slide"
+    assert sign.filmed and (sign.enter, sign.exit) == ("cut", "cut")
+    assert not told(lambda i: (-60 + 6 * min(i, 10), 0)).filmed  # it slides in and then stays
+    page = told(lambda i: (2 * (i - 20), (i - 20) // 4), grain=False)  # a page on a screen that is moved
+    assert not page.filmed and (page.enter, page.exit) == ("cut", "cut")
+
+
+def test_a_graphic_goes_on_while_it_is_pale_and_past_what_was_misread():
+    screen = Screen("ANIMATION", lambda ink, i: ink * (0.06 if 20 < i < 34 else 1))
+    (home,) = screen.track.lines
+    again, bit = text.replace(home, frame=40), text.replace(home, text="ANIMATI", frame=50)
+    (one,) = text.lay(screen, [Track([home], first=0, last=21), Track([again], first=34, last=45, enter="slide"), Track([bit], first=46, last=60)])
+    assert (one.first, one.last, one.full.text) == (0, 60, "ANIMATION")
+
+
+def test_print_in_the_scene_is_one_text_for_a_shot():
+    def sign(words, start, end, conf=0.97, height=40):
+        return Event("text", "text", start, end, conf, 8, "text", {"text": words, "role": "scene", "height": height, "box": [0, 0, 9, 9]})
+
+    told = text.one_sign([sign("TRAINING CENTRE", 100, 2000), sign("TRAINING CENTRE", 3700, 4900), sign("CENTR", 2500, 2900), sign("12002", 600, 900, 0.61), sign("TRAINING CENTRE", 5100, 6000)], [5000.0])
+    assert [(e.data["text"], e.start, e.end) for e in told] == [("TRAINING CENTRE", 100, 4900), ("TRAINING CENTRE", 5100, 6000)]
+
+
+def test_what_drifts_about_is_one_text_however_often_it_was_lost():
+    def logo(words, start, end, **more):
+        return Event("text", "text", start, end, 0.97, 8, "text", {"text": words, "role": "label", "height": 40, "box": [0, 0, 9, 9]} | more)
+
+    drift = {"adrift": True}
+    told = text.one_sign([logo("WIKIQUOTE", 8700, 11000, **drift), logo("IKIQUO", 9200, 15000, **drift), logo("WIKIQUOTE", 15100, 16200, **drift), logo("N", 9000, 12000, **drift), logo("TIDEBOOK", 9000, 9900)], [])
+    assert [(e.data["text"], e.start, e.end) for e in told] == [("WIKIQUOTE", 8700, 16200), ("TIDEBOOK", 9000, 9900)]
+    assert len(text.one_sign([logo("MEDIA", 0, 5000, **drift), logo("MEDIA", 100, 5000, **drift)], [])) == 2 and not any("adrift" in e.data for e in told)
+
+
+def test_nothing_read_is_not_nothing_there():
+    assert "may be there" in text._nothing_read(179, [600.0])
+    told = text._nothing_read(179, [600.0 + 1000 * k for k in range(14)])
+    assert "14 of them" in told and "0.6, 3.6" in told
+
+
+@pytest.mark.parametrize(("words", "share"), [("\u7ae0\u9b5a", 1), ("Sun", 1), ("27", 1), ("sun", 1 / 0.74), ("sub", 1)])
+def test_only_small_letters_without_an_ascender_are_lower_than_the_line(words, share):
+    crop = np.full((40, 90, 3), 20, np.uint8)
+    for x in (10, 35, 60):
+        crop[10:30, x : x + 4] = crop[10:14, x : x + 16] = crop[26:30, x : x + 16] = 250
+    one = text._measured(line(words, (0, 0, 90, 40)), crop)
+    assert one.height == pytest.approx(20 * share, abs=2)
+
+
+def test_digits_uncovered_one_by_one_are_no_counter():
+    assert text._steady(["2", "72", "572", "7572", "27572"], [0.0, 200.0, 400.0, 600.0, 800.0]) is None
+
+
+def test_the_same_words_in_the_same_place_have_one_role():
+    def label(words, start, end, role, x=1700):
+        return Event("text", "text", start, end, 1, 8, "text", {"text": words, "role": role, "height": 11, "box": [x, 1005, 117, 11]})
+
+    told = [label("ANIMATION", 0, 16000, "mark"), label("ANIMATION", 37000, 39000, "label"), label("ANIMATION", 20000, 21000, "label", x=200), label("LIVE", 30000, 31000, "label")]
+    text.one_role(told)
+    assert [e.data["role"] for e in told] == ["mark", "mark", "label", "label"]
+
+
 def test_dropped_space_is_put_back():
     one = line("ABCD", (0, 0, 200, 60))
     one.mask = np.ones((60, 200), np.uint8)
@@ -724,6 +806,18 @@ def test_no_size_is_tried_where_the_picture_is_bare(monkeypatch):
     screen = Screen("GOODBYE", lambda ink, i: ink * (14 <= i < 40))
     text.follow(screen, [screen.track])
     assert (screen.track.first, screen.track.last, screen.track.enter, screen.track.exit) == (14, 40, "cut", "cut") and not tried
+
+
+def test_sizes_are_not_tried_again_and_again_while_nothing_gets_worse(monkeypatch):
+    tried = []
+    monkeypatch.setattr(text.Follower, "size", lambda self, image, shift, low, high: tried.append(1) or (0.9, 1.0, 1.0))
+    screen = Screen("CLIENT", lambda ink, i: ink)
+    for i in range(18):  # other light on it than later
+        screen.small[i, :, ::2] = np.clip(screen.small[i, :, ::2].astype(int) - 60, 0, 255)
+    one = text.Follower(screen.track, screen.track.lines[0], dict(enumerate(screen.small[:21])), 1, [], np.cumsum(screen.change))
+    assert 0.5 < one.find(screen.small[10], one.box, np.zeros(2), 2)[0] < 0.97
+    one.moving(20)
+    assert len(tried) < 4
 
 
 def test_no_size_is_tried_for_small_print(monkeypatch):
