@@ -43,6 +43,10 @@ MOVES = {
     "zoom_out": "zoom out",
     "forward": "camera travels forward",
     "back": "camera travels back",
+    "left": "camera moves left",
+    "right": "camera moves right",
+    "up": "camera moves up",
+    "down": "camera moves down",
     "rotate": "picture turns",
     "shake": "picture shakes",
 }
