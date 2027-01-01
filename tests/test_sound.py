@@ -69,6 +69,21 @@ def test_silence_and_fades():
     assert abs(found["fade_in"][1] - 2000) < 500 and abs(found["fade_out"][0] - 7000) < 500
 
 
+def test_a_fade_is_looked_for_only_where_the_sound_ends(monkeypatch):
+    rng, asked, found = np.random.default_rng(5), [], 0
+    near = sound.rank_near
+    monkeypatch.setattr(sound, "rank_near", lambda line, *more, **rest: (asked.append(len(line)), near(line, *more, **rest))[1])
+    for _ in range(20):
+        level = rng.normal(-20, rng.uniform(0.5, 3), 6000)
+        length, end = rng.integers(60, 500), rng.integers(4000, 5500)
+        level[end - length : end] += 20 * np.log10(np.linspace(1, 0.003, length))
+        level[end:], level[end - 1000] = -90, 0
+        whole, last = ([f for f in sound.level_fades(x) if f[0] == "fade_out"] for x in (level, level[2000:]))
+        assert whole == [(kind, a + 20_000, b + 20_000, off) for kind, a, b, off in last]
+        found += len(whole)
+    assert found > 10 and max(asked) < 800
+
+
 def test_a_song_that_fades_before_a_last_sound_is_told():
     x = np.zeros(20 * RATE)
     x[: 16 * RATE] = song()

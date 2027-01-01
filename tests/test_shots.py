@@ -189,3 +189,18 @@ def test_a_title_left_standing_on_black_is_a_shot_of_its_own(tmp_path):
     events, _ = found(tmp_path / "a.mp4", [picture] * 25 + mix + [title] * 40)
     ((start, end, data),) = [e[1:] for e in events if e[0] == "transition"]
     assert data["type"] == "fade_out" and [e[1:3] for e in events if e[0] == "shot"] == [(0, end), (end, 77)]
+
+
+def test_two_pictures_are_two_shots(tmp_path):
+    events, _ = found(tmp_path / "a.mp4", [view(textured(1)), view(textured(2))])
+    assert [e[:2] for e in events if e[0] != "shot"] == [("cut", 1)] and len([e for e in events if e[0] == "shot"]) == 2
+
+
+def test_a_cut_between_pages_on_which_things_still_fade_in_is_found(tmp_path):
+    one, two = [(40, 60, 180, 90), (60, 300, 90, 200)], [(270, 80, 150, 60), (250, 240, 180, 50), (300, 380, 80, 160), (40, 540, 160, 50)]
+    pages = [np.full((640, 480), 245, np.uint8) for _ in range(80)]
+    for k, sheet in enumerate(pages):
+        for x, y, w, h in one if k < 15 else two:
+            sheet[y : y + h, x : x + w] = 245 - 200 * np.clip((k - 5) / 40, 0, 1)
+    events, _ = found(tmp_path / "a.mp4", pages)
+    assert [e[:2] for e in events if e[0] != "shot"] == [("cut", 15)]

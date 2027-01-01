@@ -100,6 +100,8 @@ class Side:
                 return None
             wanted = [int(np.abs(media.times - (s["start"] + s["end"]) / 2).argmin()) for s in shots]
             got = {f.index: f.image[..., ::-1] for f in media.frames(width=size[0], pick=set(wanted))}
+            if not got.keys() >= set(wanted):  # the file is damaged there
+                return None
             images = [got[i] for i in wanted]
         return np.stack([cv2.resize(image, size, interpolation=cv2.INTER_AREA) for image in images])
 
@@ -208,6 +210,13 @@ def align(cost: np.ndarray, alone: float = 0.5) -> list[tuple[int | None, int | 
             j -= 1
             row.append((None, j))
     return row[::-1]
+
+
+def slope(x: np.ndarray, y: np.ndarray, apart: float) -> float | None:
+    """How steeply y climbs over x: the median of all pairs of points at least `apart`. 400 of the points are enough, and all pairs of a long talk fill the memory."""
+    x, y = x[:: len(x) // 400 + 1], y[:: len(x) // 400 + 1]
+    far = np.abs(x[:, None] - x) > apart
+    return float(np.median((y[:, None] - y)[far] / (x[:, None] - x)[far])) if far.any() else None
 
 
 def match(a: list, b: list, cost, reach: float | None = None) -> tuple[list[tuple], list, list]:
@@ -332,10 +341,8 @@ class Check:
         points = [(a.starts[i], b.starts[j]) for i, j in self.pairs.items() if i not in self.other] + [(a.length, b.length)]
         points += [(x["start"], y["start"]) for x, y in self.words()[0]]
         one, two = np.array(sorted(points)).T
-        far = np.abs(one[:, None] - one) > 1000
-        if len(points) < 5 or not far.any():
+        if len(points) < 5 or not (rate := slope(one, two, 1000)):
             return 1
-        rate = float(np.median((two[:, None] - two)[far] / (one[:, None] - one)[far]))
         fits = lambda r: np.mean(np.abs(two - r * one - np.median(two - r * one)) < 1.5 * self.frame + 30)
         if fits(rate) < 0.8 or fits(1) > 0.5:
             rate = 1
@@ -695,18 +702,19 @@ class Check:
         """Sound that runs a little faster or slower than the picture. It takes minutes to be noticed, and is one fault, not one for each word."""
         row = [(x["start"], y["start"]) for x, y in self.words()[0]]
         row += [(self.point(x), self.point(y)) for x, y in self.same_effects()[0]]
-        x, y = np.array(sorted(row)[:: len(row) // 400 + 1] or [(0, 0)]).T
-        late = y - x - [self.shift.get(self.a.shot_at(ms), 0) for ms in x]
-        far = np.abs(x[:, None] - x) > 60_000
-        if len(x) < 8 or x[-1] - x[0] < 120_000 or not far.any():
+        x, y = np.array(sorted(row) or [(0, 0)]).T
+        shots = [self.a.shot_at(ms) for ms in x]
+        late = y - x - [self.shift.get(i, 0) for i in shots]
+        if len(x) < 8 or x[-1] - x[0] < 120_000 or (rate := slope(x, late, 60_000)) is None:
             return
-        rate = float(np.median((late[:, None] - late)[far] / (x[:, None] - x)[far]))
-        fits = lambda rate: np.mean(np.abs(late - rate * x - np.median(late - rate * x)) < 45)
-        if fits(rate) < 0.8 or fits(0) > 0.6:
+        level = lambda rest: np.mean(np.abs(rest - np.median(rest)) < 45)
+        if level(late - rate * x) < 0.8 or level(late) > 0.6:
             return
+        pace = {i: self.b.lasts(j) / max(self.a.lasts(i), 1) - 1 for i, j in self.pairs.items()}
+        along = level(late - [pace.get(i, 0) * (ms - self.a.starts[i]) for i, ms in zip(shots, x)]) > 0.6  # the picture of a long take runs away as well
         end = rate * self.a.length
         text = f"The sound runs {abs(rate):.2%} too {'slow' if rate > 0 else 'fast'}, {when(end)} at the end: change its length by x{1 / (1 + rate):.4f}."
-        if self.judge(("basics", "sound speed"), rate, 0.0002, 2, "sound speed", 0, text):
+        if along or self.judge(("basics", "sound speed"), rate, 0.0002, 2, "sound speed", 0, text):
             self.b.fit(self.b.time, *self.b.scale, 1 / (1 + rate))
 
     @staticmethod

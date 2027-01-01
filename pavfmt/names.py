@@ -40,13 +40,28 @@ ROLES = set(
     programmer psychologist reporter representative researcher resident scientist secretary senator singer specialist spokesman spokesperson spokeswoman student surgeon teacher technician therapist
     trainer translator veteran volunteer winner worker writer""".split()
 )
-PEOPLES = set("american australian british canadian chinese christian dutch english french german indian irish italian japanese jewish korean mexican muslim russian spanish turkish ukrainian".split())
-WORD = r"[A-ZÀ-ÞŁŚŠŽČ][\w'’-]*"
+PEOPLES = set(  # with languages and faiths: "I'm Swedish" names nobody
+    """afghan african afrikaans albanian algerian american amharic andalusian anglican angolan arab arabian arabic argentine argentinian armenian asian assyrian australian austrian azerbaijani aztec
+    bahamian bahraini bangladeshi baptist barbadian basque bavarian belarusian belgian belizean bengali beninese berber bhutanese bolivian bosnian brazilian breton british bruneian buddhist bulgarian
+    burmese burundian calvinist cambodian cameroonian canadian cantonese caribbean catalan catholic chadian chechen cherokee chilean chinese christian colombian congolese coptic cornish corsican creole
+    croatian cuban cypriot czech danish dominican dutch ecuadorian egyptian emirati english eritrean estonian ethiopian european evangelical fijian filipino finnish flemish french gabonese gaelic galician
+    gambian georgian german ghanaian greek greenlandic grenadian guatemalan guinean gujarati guyanese haitian hausa hawaiian hebrew hindi hindu hispanic honduran hungarian icelandic igbo indian indonesian
+    inuit iranian iraqi irish islamic israeli italian ivorian jain jamaican japanese javanese jewish jordanian kannada kazakh kenyan khmer korean kosovan kurdish kuwaiti kyrgyz lankan lao laotian latin
+    latina latino latvian lebanese leonean liberian libyan lithuanian lutheran luxembourgish macedonian malagasy malawian malay malayalam malaysian maldivian malian maltese mandarin maori marathi
+    mauritanian mauritian mayan mennonite methodist mexican moldovan mongolian montenegrin mormon moroccan mozambican muslim namibian native navajo nepalese nepali nicaraguan nigerian nigerien nordic
+    norwegian omani orthodox pagan pakistani palestinian panamanian papuan paraguayan parsi pashto pentecostal persian peruvian polish polynesian portuguese presbyterian protestant punjabi qatari quaker
+    quechua rican romani romanian russian rwandan salvadoran samoan sardinian saudi scandinavian scottish senegalese serbian shia sicilian sikh sindhi singaporean sinhala sinhalese slavic slovak slovene
+    slovenian somali spanish sudanese sufi sunni surinamese swahili swedish swiss syrian taiwanese tajik tamil tanzanian taoist tatar telugu thai tibetan tongan trinidadian tunisian turkish turkmen
+    ugandan ukrainian urdu uruguayan uyghur uzbek venezuelan vietnamese welsh xhosa yemeni yiddish yoruba zambian zealander zimbabwean zulu""".split()
+)
+LEANING = re.compile(r"\w{3,}(?:ian|ean|ican|ese|ish|ist|ic|ite)")  # how a people, a faith or a leaning ends, and now and then a name
+TITLES = "Dr|Mr|Mrs|Ms|Prof"
+WORD = rf"(?:St\.\s+)?(?!(?:{TITLES}|St)\b)[A-ZÀ-ÞŁŚŠŽČ][\w'’-]*"
 INTRODUCED = re.compile(
     rf"(?:(?P<hello>\b(?i:hi|hello|hey|hola|hallo|bonjour|ciao)\b[^.?!]{{0,20}})?\b(?i:i'm|i am)|(?P<name>\b(?i:my name is|my name's|me llamo|mi nombre es|je m'appelle|ich heiße|mein name ist|mi chiamo|meu nome é)))"
-    rf"\s+(?P<who>{WORD}(?:\s+{WORD}){{0,2}})(?=[,.!?]|\s+(?:and|from|with|here|y|et|und|e)\b|$)"
+    rf"\s+(?:(?:{TITLES})\.?\s+)*(?P<who>{WORD}(?:\s+{WORD}){{0,2}})(?=[,.!?]|\s+(?:and|from|with|here|y|et|und|e)\b|$)"
 )
-THANKED = re.compile(rf"\b(?i:thanks|thank you|over to you|welcome)(?: so much| very much)?,?\s+({WORD})(?=[,.!?]|$)")
+THANKED = re.compile(rf"\b(?i:thanks|thank you|over to you|welcome)(?: so much| very much)?,?\s+(?:(?:{TITLES})\.?\s+)*({WORD})(?=[,.!?]|$)")
 
 
 @dataclass
@@ -125,7 +140,7 @@ def part(job: Job, spans: list[Span]) -> None:
     lines, spans = job.of("speech"), [s for s in spans if not s.photo]
     pieces = [cut(own_words(job, line), spans) for line in lines]
     near = [i for i, line in enumerate(lines) if sum(shared(line, s) for s in spans) > 200]
-    own = [i for i in near if all(p.person for p in pieces[i])]
+    own = [i for i in near if pieces[i] and all(p.person for p in pieces[i])]
     if len(own) < 4 or len(own) < 0.7 * len(near) or len({p.person for i in own for p in pieces[i]}) < 3:
         return
     mine: dict[str, list[Piece]] = defaultdict(list)
@@ -150,6 +165,8 @@ def own_words(job: Job, line: Event) -> list[Event]:
 
 def cut(words: list[Event], spans: list[Span]) -> list[Piece]:
     """A line as one piece when one face is there for most of it, else cut where the faces change, if no word runs over that."""
+    if not words:  # a caption gave them to the line before
+        return []
     line = Event("voice", "speech", words[0].start, words[-1].end)
     most = max(spans, key=lambda s: shared(s, line), default=None)
     if most and shared(most, line) > 0.6 * (line.end - line.start):
@@ -250,7 +267,7 @@ def introduced(found: list[Who], match: re.Match, line: Event, spans: list[Span]
         w = Who(name)
         found.append(w)
     w.person, w.speaker = w.person or seen, w.speaker or speaker
-    w.signs.append(("says" if match["hello"] or match["name"] else "maybe says", line.start))
+    w.signs.append(("says" if match["name"] or match["hello"] and not LEANING.fullmatch(name) else "maybe says", line.start))
     if seen and w.person == seen:
         w.signs.append(("in view", line.start))
 

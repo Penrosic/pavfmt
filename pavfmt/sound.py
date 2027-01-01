@@ -125,7 +125,8 @@ def level_fades(level: np.ndarray) -> list[tuple[str, float, float, float]]:
         if len(loud) < 100 or line[max(0, len(line) - 10) :].max() > line.max() - 20 and len(line) - loud[-1] < 3:
             continue
         end = loud[-1] + 1
-        tops = rank_near(line[:end], 32, 40, "edge", every=5)
+        skip = max(0, (end - 1) // 5 - 144) * 5  # a fade and what is before it take 7 s at the most
+        tops = rank_near(line[skip:end], 32, 40, "edge", every=5)
         best = (2.7, 0, "")
         for start in range(max(20, len(tops) - 120), len(tops) - 8):
             before = tops[max(0, start - 20) : start]
@@ -139,7 +140,7 @@ def level_fades(level: np.ndarray) -> list[tuple[str, float, float, float]]:
                 if off < best[0] and (deep <= -14 or off < CLEAR):
                     best = (off, start, kind)
         if best[2]:
-            a, b, size = best[1] * 50, end * 10, len(level) * 10
+            a, b, size = skip * 10 + best[1] * 50, end * 10, len(level) * 10
             found.append((kind, a, b, best[0]) if kind == "fade_out" else (kind, size - b, size - a, best[0]))
     return found
 
@@ -199,7 +200,7 @@ def song_end(edges: np.ndarray, level: np.ndarray, bar: int) -> tuple[float, flo
     """(start, end) of a straight fade at the end of the music, read against the same places in the two bars before it."""
     last = np.flatnonzero(level.max(1) > max(level.max() - 55, -75))[-1] + 1
     level, edges, best = level[:last], edges[: last + 1], (np.inf, None)
-    for s in range(bar, last - 5):
+    for s in range(max(bar, int(np.searchsorted(edges, edges[-1] - 6500))), last - 5):
         length = edges[-1] - edges[s]
         if not 400 <= length <= 6500:
             continue

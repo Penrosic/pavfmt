@@ -110,6 +110,33 @@ def test_an_unusual_introduction_is_only_a_maybe():
     assert told(job(said(0, 1000, "I'm Odette, a student."))) == {"Odette": (False, None, "V1")}
 
 
+@pytest.mark.parametrize("line", ["Hi, I'm Dr. Anna Fenn.", "Hello, I'm Dr Anna Fenn.", "My name is Prof. Anna Fenn, and I paint."])
+def test_a_title_is_no_name_and_the_name_comes_after_it(line):
+    assert told(job(said(0, 1500, line))) == {"Anna Fenn": (True, None, "V1")}
+
+
+def test_a_name_may_begin_like_a_title():
+    assert told(job(said(0, 1500, "Hi, I'm Cora St. Clair."))) == {"Cora St. Clair": (True, None, "V1")}
+    assert told(job(said(0, 1500, "Hi, I'm Drew."))) == {"Drew": (True, None, "V1")}
+    assert told(job(said(0, 1500, "Hi, I'm Dr."))) == {}
+
+
+@pytest.mark.parametrize("people", ["Swedish", "Brazilian", "Polish", "Catholic", "Buddhist", "Sri Lankan", "Welsh", "Tamil", "Sikh", "Roman Catholic", "Swahili", "Thai"])
+def test_a_people_a_language_and_a_faith_are_no_name(people):
+    assert told(job(said(0, 1000, f"Hi, I'm {people}."))) == {}
+
+
+def test_a_word_that_ends_like_a_people_or_a_leaning_is_only_a_maybe():
+    assert told(job(said(0, 1000, "Hi, I'm Zorbian."))) == {"Zorbian": (False, None, "V1")}
+    assert told(job(said(0, 1000, "Hi, I'm Adrian Fenn."))) == {"Adrian Fenn": (True, None, "V1")}
+    assert told(job(said(0, 1000, "My name is Adrian."))) == {"Adrian": (True, None, "V1")}
+
+
+def test_thanks_with_a_title_count():
+    made = job(shot(0, 3000), said(100, 2900, "Thank you, Dr. Berg.", "V2"), shot(3000, 6000, 1), text(3000, 6000, "Ada Berg"), said(3100, 5900, "It was a pleasure."))
+    assert told(made) == {"Ada Berg": (True, 1, "V1")} and "called" in signs(made, "Ada Berg")
+
+
 def test_nobody_thanks_himself():
     plate = shot(0, 3000, 1), text(0, 3000, "Ada Berg")
     made = job(*plate, said(100, 2900, "Thanks, Ada."), shot(3000, 6000), said(3100, 5000, "It was a pleasure.", "V2"))
@@ -146,3 +173,10 @@ def test_a_line_shared_by_two_faces_is_cut_between_them():
     assert [(p.person, [w.data["text"] for w in p.words]) for p in names.cut(line[1:], spans)] == [(1, ["lemon"]), (2, ["pancakes"])]
     line[2].start = 800  # a word that runs over the cut: somebody goes on talking over the next picture
     assert [p.person for p in names.cut(line[1:], spans)] == [0]
+
+
+def test_a_line_without_words_of_its_own_loses_no_names():
+    assert names.cut([], []) == []
+    lines = [said(1000 * i, 1000 * i + 900, "It rains again.") for i in range(3)]
+    made = job(shot(0, 2000, 1), shot(2000, 3000), text(0, 2000, "Ada Berg"), *lines[:2], lines[2][0])  # its only word went to the line before
+    assert list(told(made)) == ["Ada Berg"]

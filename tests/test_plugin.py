@@ -29,3 +29,9 @@ def test_the_skill_fits_every_agent():
         assert len(head.get("compatibility", "")) <= 500 and len(text.splitlines()) < 500
         for link in re.findall(r"\]\((references/[^)]+)\)", text):
             assert (file.parent / link).is_file()
+
+
+def test_the_page_about_the_timeline_names_the_version_that_is_written():
+    from pavfmt.pack import SCHEMA
+
+    assert f'{{"version": {SCHEMA},' in (ROOT / "skills/watch-video/references/timeline.md").read_text("utf-8")

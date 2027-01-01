@@ -264,6 +264,18 @@ def test_a_wild_stretch_does_not_take_the_cells_of_a_calmer_one():
     assert len(still) == 1  # nothing to see twice
 
 
+def test_sound_that_outlasts_the_picture_does_not_cost_the_sheets():
+    times, one = np.arange(20) * 100.0, [event("shot", 0, 10_000, id="S01", n=1)]
+    looks = np.repeat(np.arange(20, dtype=np.float32)[:, None] * 0.3, 40, 1)
+    picked = sheets.choose(timeline(one, 10_000), times, looks, np.ones(20), 0, 10_000, 20)
+    assert picked == sorted(set(picked)) and max(picked) < 20
+    assert sheets.choose(timeline(one, 10_000), times, looks, np.ones(20), 5000, 10_000, 20) == []  # a part without a picture
+    long = np.arange(200) * 100.0  # one slow change of 20 s, seen as often whether the sound stops with it or not
+    slow = np.repeat(np.linspace(0, 6, 200, dtype=np.float32)[:, None], 40, 1)
+    count = lambda end: len(sheets.choose(timeline(one, end), long, slow, np.ones(200), 0, end, 20))
+    assert count(55_000) == count(20_000) > 1
+
+
 def test_many_titles_get_more_pages():
     texts = [event("text", t, t + 900, "text", id=f"text{t}", text=f"title {t}", role="title") for t in range(0, 30_000, 1000)]
     assert sheets.moments(timeline([*SHOTS, *texts], 30_000), 0, 30_000) == 30
@@ -326,6 +338,12 @@ def test_listen_cuts_the_sound_on_the_picture_clock(pack):
     with wave.open(str(pack.folder / "look/sound_0.90-1.40.wav")) as f:
         heard = np.frombuffer(f.readframes(-1), np.int16).reshape(-1, 2)[:, 0].astype(float)
     assert len(heard) == 24000 and np.flatnonzero(np.abs(heard) > 2000)[0] / 48 == pytest.approx(100, abs=3)
+
+
+def test_listen_tells_the_sudden_rises_of_a_busy_stretch_too(pack, monkeypatch):
+    monkeypatch.setattr(look, "at", lambda *_, **more: "\n".join(f"line {i}" for i in range(90)))
+    told = look.listen(pack, "0.5-2").splitlines()
+    assert "sudden rises" in told[-1] and "1.0" in told[-1] and len(told) == 83  # two files, 80 lines and this one
 
 
 def test_only_what_a_viewer_notices_is_told_and_the_rest_is_counted():

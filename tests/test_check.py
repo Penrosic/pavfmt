@@ -1,3 +1,4 @@
+import tracemalloc
 from types import SimpleNamespace
 
 import numpy as np
@@ -109,3 +110,29 @@ def test_texts_that_nobody_can_read(tmp_path):
     rows = told(tmp_path, Film(), [short, edge, *names])
     assert len(rows) == 2
     assert "too short to read, 4 words need about 0.8 s" in rows[0] and "touches the right edge" in rows[1]
+
+
+def test_a_damaged_frame_beside_a_short_shot_does_not_stop_the_check(tmp_path):
+    class Damaged(Film):
+        def frames(self, start, end, width, pick):
+            yield from super().frames(start, end, width, pick - {49} or pick)  # the last frame of the first shot
+
+    film = Damaged(pictures=((0, picture(1)), (2000, picture(2)), (2040, picture(3))))
+    assert told(tmp_path, film, shots=((0, 2000), (2000, 2040), (2040, 6000))) == []
+
+
+def test_a_first_frame_shorter_than_the_others_is_a_shot_too(tmp_path):
+    assert told(tmp_path, Film(), shots=((0, 40), (40, 6000)), fps=10) == []
+
+
+def test_the_sound_is_checked_a_minute_at_a_time(tmp_path):
+    film = Film()
+    film.sound = np.random.default_rng(1).normal(0, 0.05, (130 * 48000 + 77, 2)).astype(np.float32)
+    levels = []
+    asked = SimpleNamespace(pack=SimpleNamespace(media=film), length=130_000, of=lambda *_: [], tell=lambda *_: None, gaps=levels.append, jumps=lambda _: None)
+    tracemalloc.start()
+    Check.sound(asked)
+    most = tracemalloc.get_traced_memory()[1]
+    tracemalloc.stop()
+    whole = (film.sound[: 130 * 48000].reshape(-1, 480, 2) ** 2).mean(1)
+    assert np.array_equal(levels[0], 10 * np.log10(whole.mean(1) + 1e-12)) and most < 30e6, most

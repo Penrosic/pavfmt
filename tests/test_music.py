@@ -1,3 +1,4 @@
+import tracemalloc
 from types import SimpleNamespace
 
 import numpy as np
@@ -120,6 +121,21 @@ def test_beats_are_set_on_the_drums():
     sound, truth = song(118, 6)
     assert abs(music.late_by(sound, list(truth + 0.012)) + 0.012) < 0.003
     assert music.late_by(np.sin(np.arange(12 * RATE) / 50), list(truth)) is None
+
+
+def test_many_beats_are_set_on_the_drums_in_little_memory(monkeypatch):
+    rng, beats = np.random.default_rng(4), (np.arange(300) * 0.11 + 0.2).tolist()
+    sound = rng.normal(0, 0.01, 34 * RATE).astype(np.float32)
+    for at in beats:
+        k = int((at + rng.normal(0.012, 0.002)) * RATE)
+        sound[k : k + 1500] += rng.normal(0, 0.3, 1500).astype(np.float32) * np.exp(-np.arange(1500) / 300, dtype=np.float32)
+    tracemalloc.start()
+    late = music.late_by(sound, beats)
+    most = tracemalloc.get_traced_memory()[1]
+    tracemalloc.stop()
+    assert abs(late - 0.012) < 0.004 and most < 60e6, (late, most)
+    monkeypatch.setattr(music, "AT_ONCE", 1000)
+    assert music.late_by(sound, beats) == late
 
 
 def test_a_faint_half_beat_makes_no_fast_song():

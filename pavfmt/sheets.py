@@ -332,6 +332,9 @@ def choose(timeline: dict, times: np.ndarray, looks: np.ndarray, sharp: np.ndarr
     shots = np.array([s["start"] for s in shots_of(timeline)])
     low, high = np.searchsorted(times, [start - 0.01, end - 0.01])
     t, x = times[low:high], looks[low:high]
+    if not len(t):
+        return []
+    end = min(end, t[-1] + np.diff(t[-2:]).sum())  # the sound may go on without a picture
     shot = np.searchsorted(shots, t + 0.5, side="right")
     far = np.full(len(t), np.inf, np.float32)
     reach = max(1, int(np.searchsorted(times, 250)))

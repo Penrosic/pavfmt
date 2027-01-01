@@ -1,3 +1,4 @@
+import tracemalloc
 from types import SimpleNamespace
 
 import numpy as np
@@ -194,6 +195,13 @@ class Film:
         yield from (SimpleNamespace(index=i, ms=self.times[i], image=self.image) for i in sorted(pick) if start <= self.times[i] < end)
 
 
+def test_a_damaged_frame_does_not_stop_the_comparison(pack):
+    a, b = pack("a"), pack("b")
+    b.timeline["pictures"], b.media = [], Film()
+    b.media.frames = lambda width, pick: (SimpleNamespace(index=i, image=np.zeros((400, 225, 3), np.uint8)) for i in sorted(pick)[1:])
+    assert "6 of 6 shots" in compare(a, b)
+
+
 def test_the_frames_overrule_a_text_that_was_misread(pack):
     a, b = pack("a"), pack("b", things=[text("hello thore", 2700, 4000, (20, 230, 100, 20)), *THINGS[1:]])
     assert len(faults(compare(a, b))) == 2  # no video, so nobody can say better
@@ -268,6 +276,26 @@ def test_sound_that_slowly_runs_away_from_a_long_video_is_one_fault(pack):
     assert len(faults(told)) == 1 and "The sound runs 0.10% too fast" in told and "0.26 s early at the end" in told, told
     late = say(1)[:20] + [e | {"start": e["start"] + 300, "end": e["end"] + 300} for e in say(1)[20:38]] + say(1)[38:]
     assert "runs 0." not in compare(pack("c", shots, say(1)), pack("d", shots, late))  # half of the words are late, which is no drift
+
+
+def test_one_long_take_that_runs_a_little_fast_with_its_sound_has_no_wrong_sound(pack):
+    word = lambda n, at: event("voice", "word", at, at + 300, 20, text=f"word{n}")
+    say = lambda rate: [*(word(n, (2000 + 6100 * n) * rate) for n in range(38)), *(effect((5000 + 21000 * n) * rate) for n in range(11))]
+    film = pack("a", [(1, 240_000)], say(1), fps=23.976)
+    told = compare(film, pack("b", [(1, 240_000 / 1.001)], say(1 / 1.001), fps=24))
+    assert "The sound runs" not in told and not any("word" in line or "impact" in line for line in faults(told)), told
+    assert "The sound runs 0.10% too fast" in compare(film, pack("c", [(1, 240_000)], say(1 / 1.001), fps=23.976))
+    assert "The sound runs 0.10% too fast" in compare(film, pack("d", [(1, 239_000)], say(1 / 1.001), fps=23.976))  # cut short, not played faster
+
+
+def test_the_speed_of_a_long_talk_is_found_in_little_memory(pack):
+    talk = lambda rate: [event("voice", "word", at * rate, (at + 200) * rate, 20, text=f"word{at}") for at in range(0, 1_200_000, 400)]
+    a, b = pack("a", [(1, 1_200_000)], talk(1)), pack("b", [(1, 960_000)], talk(0.8))
+    tracemalloc.start()
+    told = compare(a, b)
+    most = tracemalloc.get_traced_memory()[1]
+    tracemalloc.stop()
+    assert "1.25x too fast: slow it down to 0.800x" in told and most < 60e6, (told, most)
 
 
 def test_speed_size_and_rate_are_one_line_each(pack):

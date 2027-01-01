@@ -253,15 +253,22 @@ def weak_stretches(parts: list[dict], low: float, high: float) -> list[tuple[flo
     return [] if (share < 0.75).mean() > 0.8 else found
 
 
+AT_ONCE = 64  # beats: the spectra of all beats of an hour take gigabytes
+
+
 def late_by(mono: np.ndarray, beats: list[float]) -> float | None:
     """Seconds from our beats to where the drums strike, if they do. The model puts the beats of a whole song up to 15 ms early or late."""
     half = 170 * RATE // 1000
     padded = np.pad(mono, half)
-    around = np.fft.rfft(np.stack([padded[at : at + 2 * half] for at in (min(int(t * RATE), len(mono)) for t in beats)]))
-    f, best = np.fft.rfftfreq(2 * half, 1 / RATE), (0.025, None)
-    for low, high in ((30, 150), (200, 2000), (3000, None)):
-        sound = np.fft.irfft(around * hearing.butterworth(low, high, 2)(f), 2 * half)
-        level = hearing.db(np.square(sound).reshape(len(beats), -1, RATE // 1000).mean(2) + 1e-9)[:, half // 48 - 60 : half // 48 + 80]
+    starts, f = [min(int(t * RATE), len(mono)) for t in beats], np.fft.rfftfreq(2 * half, 1 / RATE)
+    gains = [hearing.butterworth(low, high, 2)(f) for low, high in ((30, 150), (200, 2000), (3000, None))]
+    levels = []
+    for i in range(0, len(starts), AT_ONCE):
+        around = np.fft.rfft(np.stack([padded[at : at + 2 * half] for at in starts[i : i + AT_ONCE]]))
+        power = (np.square(np.fft.irfft(around * gain, 2 * half)).reshape(len(around), -1, RATE // 1000).mean(2) for gain in gains)
+        levels.append([hearing.db(p + 1e-9)[:, half // 48 - 60 : half // 48 + 80] for p in power])
+    best = (0.025, None)
+    for level in np.concatenate(levels, 1):
         climb = level[:, 10:] - level[:, :-10]
         found = []
         for row, k in zip(level[climb.max(1) > 6], climb.argmax(1)[climb.max(1) > 6]):

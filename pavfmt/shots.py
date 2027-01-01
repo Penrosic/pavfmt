@@ -298,15 +298,15 @@ class Film:
             if rushing and self.recoloured(t - 1, t) < 6 and self.jump[t] < 1.8 * max((self.jump[k] for k in moving if abs(k - t) < 4), default=0):
                 continue  # a page rushing past or heavy shake: nothing here is a new shot
             usual = np.median(self.alien[max(1, t - 8) : t + 9])
-            stands_out = self.scan.diff[t] / max(np.max(self.scan.diff[beside]), 0.1)
+            stands_out = self.scan.diff[t] / np.max(self.scan.diff[beside], initial=0.1)
             if self.jump[t] > 0.5 and self.alien[t] > min(0.4 + usual, 0.6 if stands_out > 1.8 else max(0.6, 2 * usual)) and self.area[t] > 0.25:
-                if packed[t] and stands_out < 1.4 and self.alien[t] < 1.5 * np.max(self.alien[beside]):
+                if packed[t] and stands_out < 1.4 and self.alien[t] < 1.5 * np.max(self.alien[beside], initial=0):
                     continue  # one of many frames in a row that have little in common, as in fire and smoke
                 clear = stands_out > 1.4
                 if all(self.jump[k] > 0.5 or self.area[k] < 0.75 * self.area[t] or clear and self.jump[k] < 0.6 * self.jump[t] for k in beside):
                     found[t] = (0.98 if self.alien[t] > 0.7 else 0.8), {}
-            elif self.alien[t] < 0.4 and self.leap[t] > max(0.025, 4 * np.max(self.leap[[k for k in around if abs(k - t) < 4]])):
-                if self.jump[t] > 2 * np.max(self.jump[beside]) and self.scan.diff[t] > 1.7 * np.max(self.scan.diff[beside]):
+            elif self.alien[t] < 0.4 and self.leap[t] > max(0.025, 4 * np.max(self.leap[[k for k in around if abs(k - t) < 4]], initial=0)):
+                if self.jump[t] > 2 * np.max(self.jump[beside], initial=0) and self.scan.diff[t] > 1.7 * np.max(self.scan.diff[beside], initial=0):
                     size = float(np.exp(self.scan.step[t, 2]))
                     found[t] = 0.9, {"jump_cut": True} | ({"punch_in": round(size, 2)} if abs(size - 1) > 0.02 else {})
         leaps = self.leaps(found)
@@ -365,9 +365,9 @@ class Film:
     def blends(self, taken: list[tuple]) -> list[tuple]:
         """Dissolves, wipes and fades: slow changes that end in another picture, explained by mixing or uncovering."""
         found: list[tuple] = []
-        edges = [0] + [x for a, b, *_ in taken for x in (a, b)] + [self.n]
-        for low, high in zip(edges[::2], edges[1::2]):
-            for ms in LAGS:
+        ends = np.maximum.accumulate([0, *(b for _, b, *_ in taken)]).tolist()  # what fades in on a page may outlast a cut
+        for low, high in zip(ends, [*(a for a, *_ in taken), self.n]):
+            for ms in LAGS if low < high else ():
                 lag = max(3, round(ms / self.frame_ms))
                 starts = np.arange(low, high - lag, max(1, lag // 6))
                 starts = starts[self.changed(starts, starts + lag) > 0.4]

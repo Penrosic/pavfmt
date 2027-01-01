@@ -65,7 +65,7 @@ class Check:
         """A frame or two of something else, or a few black ones: left over from a cut, or slipped in."""
         found = []
         for k, s in enumerate(self.shots):
-            frames, dark = round((s["end"] - s["start"]) / self.tick), s["data"].get("brightness", 100) < 2
+            frames, dark = max(1, round((s["end"] - s["start"]) / self.tick)), s["data"].get("brightness", 100) < 2
             if frames > (5 if dark else 2) or len(self.shots) == 1:
                 continue
             try:
@@ -76,7 +76,7 @@ class Check:
             edges = [(i, i + 1) for i in (first - 1, first + frames - 1) if 0 <= i < len(film.times) - 1]
             pick = {i for edge in edges for i in edge}
             seen = {f.index: f.image for f in film.frames(film.times[min(pick)] - 1, film.times[max(pick)] + 1, width=320, pick=pick)}
-            if all(changed(seen[a], seen[b]) > 0.65 for a, b in edges):
+            if pick <= seen.keys() and all(changed(seen[a], seen[b]) > 0.65 for a, b in edges):  # a damaged frame cannot be judged
                 before, after = (self.shots[n]["id"] if 0 <= n < len(self.shots) else None for n in (k - 1, k + 1))
                 where = f"between {before} and {after}" if before and after else "at the start" if after else "at the end"
                 found.append((s, f"{many(frames, 'black frame')} {where}" if dark else f"{s['id']} is only {many(frames, 'frame')} long, {where}"))
@@ -126,11 +126,12 @@ class Check:
 
     def sound(self) -> None:
         both = self.pack.media.audio(48000, 2)
-        block = 48 * HOP
+        block, minute = 48 * HOP, 60_000 // HOP
         n = len(both) // block
         if n < 100:
             return
-        power = (both[: n * block].reshape(n, block, 2) ** 2).mean(1)
+        blocks = both[: n * block].reshape(n, block, 2)
+        power = np.concatenate([np.square(blocks[i : i + minute]).mean(1) for i in range(0, n, minute)])
         level = 10 * np.log10(power.mean(1) + 1e-12)
         sides = 10 * np.log10(power.mean(0) + 1e-12)
         if sides.max() < -70:
