@@ -5,6 +5,7 @@ from __future__ import annotations
 import re
 import unicodedata
 from bisect import bisect_left
+from collections import Counter
 from itertools import accumulate, pairwise
 from pathlib import Path
 from typing import NamedTuple
@@ -318,6 +319,9 @@ def save(pack: Pack, kind: str, fixes: list[str] = [], out: Path | None = None, 
     words = [e for e in events if e["kind"] == "word"]
     if unsure := [f"{on_clock(e['start'] // 1000 * 1000)} {e['data']['text'].strip(' .,;:!?…')}" for e in sorted(words, key=lambda e: not e["data"].get("doubt")) if e["data"].get("doubt") or e.get("conf", 1) < DOUBT]:
         told.append(f"Look over these words, they may be misheard: {', '.join(unsure[:30])}{f' and {len(unsure) - 30} more' if len(unsure) > 30 else ''}. --fix \"as heard=as it should be\" mends them everywhere.")
+    spoken_in = Counter(e["data"].get("language") for e in events if e["kind"] == "speech" for _ in e["data"]["text"].split())
+    if len(spoken_in) > 1:
+        told.append(f"Several languages are spoken: {', '.join(f'{code} {n / spoken_in.total():.0%}' for code, n in spoken_in.most_common())}. Each caption is in its own, none is translated.")
     if left := sum(map(hesitates, words)):
         told.append(f"Left out, as in published subtitles: {left} “um” and the like.")
     if kind != "txt" and sum(e["kind"] == "text" and e["data"].get("role") == "caption" for e in events) > 2:

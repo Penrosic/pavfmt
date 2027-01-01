@@ -130,6 +130,13 @@ def test_a_transcript_has_a_time_and_a_name_where_somebody_begins():
     assert subtitles.transcript(events) == "1:01 V1: We wait here. Then we go.\n\n1:04 Nora: Why? It rains.\n\n1:10 Nora: And stops.\n"
 
 
+def test_several_languages_are_told(tmp_path):
+    events = said("We wait here now.", 0) + said("Hasta luego.", 1400)
+    for e, code in zip([e for e in events if e["kind"] == "speech"], ("en", "es")):
+        e["data"]["language"] = code
+    assert "Several languages are spoken: en 67%, es 33%." in subtitles.save(pack_of(film(tmp_path / "a.mp4", 25, seconds=2), events), "srt")
+
+
 def test_a_quick_look_that_knows_no_voices_has_captions_too():
     events = said("We wait here. Then we go.", 0)
     for e in events:
