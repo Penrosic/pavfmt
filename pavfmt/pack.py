@@ -20,7 +20,7 @@ if TYPE_CHECKING:  # reading a pack must not wait for the video libraries
     from .core import Event, Job
     from .media import Media
 
-SCHEMA = 2  # one more whenever older packs lack something: their videos are measured again
+SCHEMA = 3  # one more whenever older packs lack something: their videos are measured again
 
 
 def tool() -> str:

@@ -15,7 +15,7 @@ Run the line as it stands. It first prints how to do that job well.
 | The user wants | Run |
 |---|---|
 | any question, what happens, what is said | `pavfmt VIDEO`, then section 1 |
-| a moment: where something is said, shown or heard, which of many videos has it | `pavfmt help find; pavfmt find VIDEO_OR_FOLDER "words" "other words"` |
+| a moment: where something is said, shown or heard, when this screenshot comes, which of many videos has it | `pavfmt help find; pavfmt find VIDEO_OR_FOLDER "words" "other words"` |
 | what is in a folder full of videos | `pavfmt help find; pavfmt FOLDER` |
 | a long video, when what is said and what it is about is enough | `pavfmt quick VIDEO`, then section 1 |
 | only some minutes of a long video | `pavfmt help part; pavfmt VIDEO --part 30:00-32:00` |
