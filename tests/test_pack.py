@@ -165,6 +165,17 @@ def test_the_overview_finds_any_sentence_title_or_sudden_thing():
     assert "saw: A cook talks" in overview
 
 
+def test_the_overview_of_a_long_talk_tells_what_is_said_all_the_way():
+    talk = [event("speech", t, t + 3900, "voice", id=f"speech{t}", text=f"the {t // 4000} thing we should look at before the break is rain", speaker="V1") for t in range(0, 3_600_000, 4000)]
+    count = [event("text", t, t + 900, "text", id=f"n{t}", text=f"{t}", role="title") for t in range(0, 3_600_000, 1000)]
+    made = timeline([event("shot", 0, 3_600_000, id="S01", n=1), *talk, *count], 3_600_000)
+    made["parts"] = brief.split(made)
+    overview = brief.render(made, [])
+    told = [0, *(int(n) * 4 for n in re.findall(r"“the (\d+) thing", overview)), 3600]
+    assert len(overview) <= brief.LIMIT and max(b - a for a, b in zip(told, told[1:])) <= 20
+    assert "of what is said and shown; `pavfmt find` searches all" in overview
+
+
 def test_the_overview_leaves_out_captions_and_joins_what_comes_at_once():
     talk = [event("speech", 1000, 2000, "voice", text="now add one bell", speaker="V1")]
     talk += [event("word", 1000 + 200 * i, 1150 + 200 * i, "voice", id=f"w{i}", text=w, speaker="V1") for i, w in enumerate("now add one bell".split())]

@@ -1549,7 +1549,7 @@ def _index(timeline: dict, findings: list[dict], n: int, part: list[float], room
         if plain in shown or d.get("role") == "caption" and said or said.issuperset(tokens(plain)):
             continue
         shown.add(plain)
-        rank = {"title": 0, "label": 0, "scene": 3, "ui": 2}.get(d.get("role"), 1)
+        rank = {"title": 0, "label": 0, "scene": 3, "ui": 2}.get(d.get("role"), 1) if re.search(r"[^\W\d]", plain) else 3  # a counter's values say little
         lines.append((rank, e["start"], "in the scene " if d.get("role") == "scene" else "shows ", f"“{d['text']}”"))
     lines += [(1, e["start"], f"{e['data'].get('speaker', 'voice')}: ", f"“{e['data']['text']}”") for e in b.of("speech")]
     lines += [(1, s["start"], "", f"{round((s['end'] - s['start']) * b.source['fps'] / 1000)}-frame insert {s['id']}") for s in b.shots if s["data"].get("insert")]
@@ -1557,10 +1557,15 @@ def _index(timeline: dict, findings: list[dict], n: int, part: list[float], room
     lines += [(3, e["start"], "", tell(e).split(",")[0]) for e in b.of("effect")]
     lines.sort(key=lambda line: line[1])
     saw = [f"  saw: {f['text']}" for target, f in b.findings.items() if re.fullmatch(rf"P{n + 1}(W\d+)?", target)][:4]
-    for most, words in ((3, 99), (3, 20), (2, 20), (2, 10), (1, 10), (1, 6), (0, 6)):
-        rows, last, minute = [], None, part[0] // 60_000
+    thinner = ((1, 10, n) for n in range(2, len(lines) + 1))
+    for most, words, nth in ((3, 99, 1), (3, 20, 1), (2, 20, 1), (2, 10, 1), (1, 10, 1), (1, 6, 1), *thinner):
+        rows, last, minute = [f"  1 in {nth} of what is said and shown; `pavfmt find` searches all"] * (nth > 1), None, part[0] // 60_000
+        seen = Counter()
         for rank, ms, sort, text in lines:
             if rank <= most:
+                seen[sort] += 1
+                if seen[sort] % nth != 1 % nth:
+                    continue
                 time, text = clock(ms), _first(text, words)
                 if last and last[1] == sort:  # neighbours of one sort share a line
                     rows[-1] += f" / {text}" if last[0] == time else f" · {time} {text}"
@@ -1576,7 +1581,7 @@ def _index(timeline: dict, findings: list[dict], n: int, part: list[float], room
 
 def _first(text: str, words: int) -> str:
     row = text.split()
-    return text if len(row) <= words else " ".join(row[:words]) + "…”"
+    return text if len(row) <= words else " ".join(row[:words]) + ("…”" if text[0] == "“" else "…")
 
 
 # How a move that speeds up, or is slow at both ends, is written in web and motion tools, by the power of its curve. At most 1.5% off.
