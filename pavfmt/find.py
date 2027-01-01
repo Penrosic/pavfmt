@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import argparse
 import math
+import os
 import re
 import unicodedata
 from bisect import bisect_left, bisect_right
@@ -25,7 +26,8 @@ from .times import on_clock, when
 from .words import tokens
 
 FOUND = 0.85  # from here on all that was asked for is there, in this form or another
-NEAR = 0.4  # what has less of it is not worth a look
+NEAR = 0.4  # what has less of it is not worth a look, unless there is nothing better
+LEAST = 0.1  # one word of a long question
 REACH = 12  # words. Further apart they do not belong together
 SILENCE = 6000  # ms from a word to another that belongs to it
 FAINT = 0.2  # what a word such as "the" or "where" counts beside one that carries the meaning
@@ -99,6 +101,11 @@ class Hit:
 # What there is to find
 
 
+def unnumbered(line: str) -> str:
+    """A measured line without its numbers: nobody asks for 1.27, and the 127 somebody asks for is no measurement."""
+    return re.sub(r"\S*\d\S*", "", line)
+
+
 def things(b: Brief, findings: list[dict]) -> Iterator[Thing]:
     """All of a pack, one thing after another, in the order of time within a lane."""
     for f in sorted(findings, key=lambda f: f["start"]):
@@ -124,14 +131,14 @@ def things(b: Brief, findings: list[dict]) -> Iterator[Thing]:
         faces = many(d["faces"], "face") if d.get("faces") else ""
         look = [d.get("size") or "", faces, *(b.trait(s, key) for key in ("colours", "movement", "camera"))]
         line = ", ".join(filter(None, look))
-        yield Thing("picture", s["start"], s["end"], f"shot {line}", "picture", line, sorts={"shot"})
+        yield Thing("picture", s["start"], s["end"], f"shot {faces.replace(' ', '')} {unnumbered(line)} {faces[-5:]}", "picture", line, sorts={"shot"})
     for e in sorted((e for e in b.timeline["events"] if e["kind"] not in SKIPPED | {"shot", "effect", "ambience"}), key=lambda e: e["start"]):
         kind, d = e["kind"], e["data"]
         line = tell(b.song(e), where=b.where, way=b.way)
-        words = f"{kind.replace('_', ' ')} {re.sub('“[^”]*”', '', line)} {ALSO.get(kind, '')}"
+        words = f"{kind.replace('_', ' ')} {unnumbered(re.sub('“[^”]*”', '', line))} {ALSO.get(kind, '')}"
         lane = "music" if e["track"] == "music" else "person" if kind == "name" else "sound" if e["track"] == "sound" else "picture"
         if kind == "music" and (tempo := round(d.get("tempo") or 0)):
-            words += " ".join(f" {n}" for n in range(tempo - 2, tempo + 3))
+            words += "".join(f" {n}bpm" for n in range(tempo - 2, tempo + 3))
         if kind == "name":
             words, seen = f"{d['name']} {d.get('about', '')} {words}", b.faces.get(d.get("person"), [])
             line += f", seen in {b.row(seen)}" if seen else ""
@@ -219,6 +226,10 @@ def likes(asked: list[str], there: Iterable[str]) -> dict[str, dict[int, float]]
             elif its_base == base or its_letters == plain:
                 how = 0.95
             elif min(len(plain), len(its_letters)) < 4:
+                if len(plain) < 3 or want in FILLING or len(its_letters) < 2 * len(plain) or not its_letters.startswith(plain):
+                    continue
+                how = 0.6  # bee in beehives, but also car in carpet
+            elif re.search(r"\d", plain + its_letters):  # another number is another number
                 continue
             elif its_letters.startswith(plain) or len(plain) == len(its_letters) and sorted(plain) == sorted(its_letters):  # the second: two letters have changed places
                 how = 0.8
@@ -231,14 +242,20 @@ def likes(asked: list[str], there: Iterable[str]) -> dict[str, dict[int, float]]
     return meant
 
 
+def parted(words: list[str]) -> list[str]:
+    """With a mark between two numbers that stand side by side: 1-1 is not 11, but 49 000 is 49000."""
+    return [f"·{b}" if a[-1:].isdigit() and b[:1].isdigit() and not re.fullmatch(r"\d{3}", b) else b for a, b in zip(["", *words], words)]
+
+
 def places(words: list[str], want: str) -> list[tuple[int, int]]:
     """First and last word of every place where the letters of `want` stand, from one word's start to another's end."""
+    words = parted(words)
     text = "".join(words)
     at = text.find(want) if want else -1
     starts, found = [0, *accumulate(map(len, words))] if at >= 0 else [], []
     while at >= 0:
         i, j = bisect_right(starts, at) - 1, bisect_left(starts, at + len(want)) - 1
-        if starts[i] == at and starts[j + 1] == at + len(want):
+        if text[starts[i] : at] in ("", "·") and starts[j + 1] == at + len(want):
             found.append((i, j))
         at = text.find(want, at + 1)
     return found
@@ -251,17 +268,17 @@ class Asked:
     phrase: str
 
     def __post_init__(self):
-        self.words = cells(self.phrase)
-        self.distinct = list(dict.fromkeys(self.words))
-        self.whole = "".join(self.words)
-        self.root = "".join(map(root, self.words))
-        self.bones = "".join(map(bones, self.words))
+        self.words = cells(re.sub(r"(?i)\b(tempo|bpm)\W+(\d+)\b(?!\s*bpm)", r"\2 bpm", self.phrase))
+        self.whole = "".join(parted(self.words))
+        self.root = "".join(parted([root(w) for w in self.words]))
+        self.bones = "".join(parted([bones(w) for w in self.words]))
 
     def weigh(self, there: Counter[str]) -> None:
         """Rare words say more than those that are everywhere."""
-        self.meant, total = likes(self.distinct, there), there.total()
-        weights = [math.log(2 + total / (1 + there[w])) * (FAINT if w in FILLING else 1) for w in self.distinct]
+        self.meant, total = likes(self.words, there), there.total()
+        weights = [math.log(2 + total / (1 + there[w])) * (FAINT if w in FILLING else 1) for w in self.words]
         self.weights = [w / sum(weights) for w in weights]
+        self.hollow = all(w in FILLING for w in self.words)
 
     def stretches(self, words: list[str], apart: Callable[[int, int], bool]) -> list[tuple[float, int, int, str]]:
         """How much of the phrase is there, from which word to which, and what is not as asked: best first, none twice.
@@ -280,23 +297,25 @@ class Asked:
                     break
                 gained = False
                 for n, how in like.items():
-                    if how > best.get(n, (0,))[0]:
+                    if how > best.get(n, (0,))[0] and all(spot != j or self.words[m] != self.words[n] for m, (_, spot) in best.items()):  # asked for twice, it has to be there twice
                         best[n], gained = (how, j), True
-                if gained:
+                if gained and (self.hollow or any(self.words[n] not in FILLING for n in best)):
                     spots = [best[n][1] for n in sorted(best)]
                     spread = 1 - 0.1 * (1 - len(set(spots)) / (j - i + 1)) - 0.03 * (spots != sorted(spots))
                     found.append((spread * sum(self.weights[n] * how for n, (how, _) in best.items()), i, j, self.why(best, words)))
         taken: set[int] = set()
         kept = []
         for score, i, j, why in sorted(found, key=lambda f: (-f[0], f[2] - f[1], f[1])):
-            if score >= NEAR and taken.isdisjoint(range(i, j + 1)):
+            if score >= LEAST and taken.isdisjoint(range(i, j + 1)):
                 taken.update(range(i, j + 1))
                 kept.append((score, i, j, why))
         return kept
 
     def why(self, best: dict[int, tuple[float, int]], words: list[str]) -> str:
-        other = [f"“{words[i]}” for “{self.distinct[n]}”" for n, (how, i) in sorted(best.items()) if how < 0.95]
-        missing = [f"“{w}”" for n, w in enumerate(self.distinct) if n not in best and self.weights[n] * len(self.weights) > FAINT]
+        other = [f"“{words[i]}” for “{self.words[n]}”" for n, (how, i) in sorted(best.items()) if how < 0.95]
+        missing = [f"“{w}”" for n, w in enumerate(self.words) if n not in best and self.weights[n] * len(self.weights) > FAINT]
+        if len(missing) > 3:
+            return ", ".join([*other, f"only {listed([f'“{self.words[n]}”' for n in sorted(best) if self.words[n] not in FILLING or self.hollow])} of it"])
         return ", ".join(other + ([f"without {listed(missing)}"] if missing else []))
 
 
@@ -372,7 +391,7 @@ def hits(timeline: dict, findings: list[dict], phrase: str, least: float = FOUND
     When it is nowhere, what comes near it, and True: names are misheard and people misquote."""
     here, asked = Searched(timeline, findings), Asked(phrase)
     asked.weigh(here.count())
-    found = here.hits(asked)
+    found = [h for h in here.hits(asked) if h.score >= NEAR]
     names = [h for h in found if "label" in h.thing.sorts]
     sure = [h for h in found if h.score >= least and h not in names] + sorted((h for h in names if not h.why), key=lambda h: -h.thing.conf)[:5]
     sure = [h for h in sure if h.thing.lane not in ("picture", "music")] or sure
@@ -401,10 +420,15 @@ def find(args: list[str]) -> str:
     p.add_argument("--image", "--picture", "--frame", "--screenshot")
     p.add_argument("--max", "--limit", "--top", "-n", type=int, default=10)
     a = p.parse_intermixed_args(args)
-    place, phrases = where(a.what)
+    here, phrases = where(a.what)
+    if a.start > a.end:
+        raise SystemExit("--from comes after --to: nothing lies between them.")
+    if a.max < 1:
+        raise SystemExit("--max needs a number of 1 or more.")
     if a.image and (phrases or a.by or a.kind):
         raise SystemExit("Look for words or a picture, not for both at once. With --image go --from, --to and --max.")
-    packs, bare = shelf(place)
+    place = here[0] if len(here) == 1 else Path(os.path.commonpath([p.resolve() for p in here])) if here else Path(".")
+    packs, bare = ([x for row in rows for x in row] for rows in zip(*map(shelf, here or [place])))
     if a.image:
         from . import alike  # it needs the picture libraries, words do not
 
@@ -417,18 +441,26 @@ def find(args: list[str]) -> str:
     wanted = [filters(book, sorts, a.by, a.start, a.end) for book in books]
     if a.by and not any(wanted):
         raise SystemExit(f"Nobody here is called {a.by}. Who talks: {', '.join(voices(books)) or 'nobody'}.")
+    if len(phrases) > 1 and not any(" " in w for w in phrases):  # perhaps one phrase without quotes around it
+        whole = " ".join(phrases)
+        phrases = [whole] if any(h.sure for h in search(books, wanted, [whole])) else [w for w in phrases if w.lower() not in FILLING] or [whole]
     found = search(books, wanted, phrases) if phrases else everything(books, wanted)
     glimpsed = ["Not all is in there yet: sounds, people and many texts of a video that had only a quick look are missing. `pavfmt VIDEO` measures them."] * any(pack.quick for pack in packs)
-    return "\n".join([report(books, found, phrases, a.max, bare, place), *glimpsed])
+    guessed = [f"No place was given, so {many(len(packs), 'video')} in {place.resolve().name or place.resolve()} {'was' if len(packs) == 1 else 'were'} searched. Name a video or folder first: pavfmt find PLACE \"words\"."] * (not here)
+    return "\n".join([report(books, found, phrases, a.max, bare, place), *glimpsed, *guessed])
 
 
-def where(what: list[str]) -> tuple[Path, list[str]]:
-    """The place to search and the phrases, whichever comes first. Without a place, here."""
-    for i in dict.fromkeys((0, len(what) - 1)) if what else ():
-        given = what[i]
-        if Path(given).exists() or i == 0 and re.search(rf"^\S*[\\/]\S*$|\.(pavfmt|{VIDEO})$", given, re.I):
-            return Path(given), [w for w in what[:i] + what[i + 1 :] if w.strip()]
-    return Path("."), [w for w in what if w.strip()]
+def where(what: list[str]) -> tuple[list[Path], list[str]]:
+    """The places to search and the phrases, whichever come first. No place means here."""
+    looks = lambda given: re.search(rf"^\S*[\\/]\S*$|\.(pavfmt|{VIDEO})$", given, re.I)
+    rest = [w for w in what if w.strip()]
+    for i in (0, -1):
+        found = []
+        while rest and (Path(rest[i]).exists() and (not found or looks(rest[i])) or i == 0 and not found and looks(rest[i])):
+            found.append(Path(rest.pop(i)))
+        if found:
+            return found, rest
+    return [], rest
 
 
 def kinds(asked: str, books: list[Searched]) -> set[str]:
@@ -471,10 +503,6 @@ def search(books: list[Searched], wanted: list, phrases: list[str]) -> list[Hit]
         asked.weigh(there)
         return merged([hit for book, want in zip(books, wanted) if want for hit in book.hits(asked, want)])
 
-    if len(phrases) > 1 and not any(" " in w for w in phrases):  # perhaps one phrase without quotes around it
-        whole = run(" ".join(phrases))
-        if any(h.sure for h in whole):
-            return whole
     best: dict[tuple, Hit] = {}
     for hit in (hit for phrase in phrases for hit in run(phrase)):
         key = id(hit.pack), hit.thing.how, hit.start, hit.end
@@ -525,6 +553,7 @@ def report(books: list[Searched], found: list[Hit], phrases: list[str], most: in
     if phrases:
         sure.sort(key=lambda h: (-round(h.score, 2), -each[id(h.pack)], place[id(h.pack)]))  # what is found more often in a video is more likely what it is about
     near = sorted((h for h in found if not h.sure and not (sure and "without" in h.why)), key=lambda h: -h.score)[: 5 if not sure else 3] if len(sure) < 3 else []
+    near = [h for h in near if h.score >= NEAR] or near[: 0 if sure else 3]
     shown, had = [], Counter()
     for h in sure:
         had[id(h.pack)] += 1

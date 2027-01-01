@@ -5,12 +5,13 @@
     pavfmt find VIDEO "blue kettles"                 in one video
     pavfmt find FOLDER "price" "cost" "how much"     in all videos of a folder, several wordings at once
     pavfmt find VIDEO_OR_FOLDER --image shot.png     when does this picture come, and in which video
+    pavfmt find A.mp4 B.mp4 "price"                  in these
     pavfmt find FOLDER                               no words: a line on what each video is
     pavfmt FOLDER                                    first, if they are new: measures them all
 
 It searches what is said, shown as text and heard, people by name, music, cuts, camera moves and colours, and what readers wrote down. Best first, each with time, shot, the line around it and the command that shows it.
 
-**Words.** Two or three that carry the meaning, not a sentence. People say it otherwise than the user puts it, so give several wordings, each in quotes, in the language that is spoken. Spelling, word forms, order and misheard names are forgiven. Also: `"whoosh"`, `"bell"`, `"96 bpm"`, `"90-110 bpm"`, `"the song again"`, `"zoom in"`.
+**Words.** Two or three that carry the meaning, not a sentence. People say it otherwise than the user puts it, so give several wordings, each in quotes, in the language that is spoken. Spelling, word forms, order and misheard names are forgiven. Also: `"whoosh"`, `"bell"`, `"96 bpm"`, `"90-110 bpm"`, `"the song again"`, `"zoom in"`. A number is looked for in what is said, shown and noted, never in measurements. A whole question works too: what is there of it stands under "Nearest".
 
 **Filters.** `--by Sara` or `--by V2` (who says it), `--from 1:15 --to 2:30`, `--kind said` (or shown, sound, music, person, picture, note, or a sort such as title, whoosh, cut), `--max 50`. Without words a filter lists all: `--by Sara` is everything she says.
 

@@ -193,3 +193,39 @@ def test_a_part_of_a_long_video_has_its_own_line(tmp_path):
     part = (pack.folder / "parts/02.md").read_text("utf-8")
     assert "  saw: The dough rests" in text and "What it is, as a reader saw it: A lesson on bread" in text
     assert "What this part is, as a reader saw it: The dough rests" in part and "saw: A bowl under a towel" in part
+
+
+def test_a_number_is_looked_for_where_people_say_and_show_it_and_not_in_what_was_measured(tmp_path):
+    grows = event("move", 1000, 2700, id="m1", box_from=[10, 10, 50, 50], box_to=[90, 10, 67, 67], scale=1.34, ease="out", curve=["cubic"])
+    song = event("music", 0, 30_000, "music", id="mu", tempo=112.1)
+    pack = packed(tmp_path, "a.mp4", [grows, song, *talk("It costs 17 euros", 5000), *talk("2025 was good", 9000)]).folder
+    assert "5." in first(pack, "17") and "1 time" in find.find([str(pack), "17"]).splitlines()[0]
+    for nowhere in ("134", "112", "1.7", "2024"):
+        assert "was not found" in find.find([str(pack), nowhere]), nowhere
+    assert "0.00" in first(pack, "112 bpm") and "0.00" in first(pack, "tempo 113")
+
+
+def test_a_word_asked_for_twice_has_to_be_there_twice(tmp_path):
+    goals = [event("text", 1000 * k, 1000 * k + 900, "text", id=f"t{k}", text=text, role="label") for k, text in enumerate(["ORV 1-0 KES", "ORV 1-1 KES"], 1)]
+    pack = packed(tmp_path, "a.mp4", [*goals, *talk("No I said no no and left", 9000)]).folder
+    assert "2.00-2.90" in first(pack, "1-1") and "1 time in" in find.find([str(pack), "1-1"]).splitlines()[0]
+    assert "9.90" in first(pack, "no no") and "1 time in" in find.find([str(pack), "no no"]).splitlines()[0]
+
+
+def test_a_question_finds_the_one_word_of_it_that_is_there(tmp_path):
+    pack = packed(tmp_path, "a.mp4", [*talk("So I sold the boat and bought eleven beehives", 1000), *talk("and that is the end of what they do there", 20_000)]).folder
+    asked = find.find([str(pack), "how many beehives did he purchase last summer"])
+    assert "was not found" in asked and "3.40-3.65" in first(pack, "how many beehives did he purchase last summer") and "(only “beehives” of it)" in asked
+    assert "beehives" in first(pack, "bee")  # only the beginning of a word, so nearest and not sure
+    loose = find.find([str(pack), "where", "do", "they", "talk", "about", "the", "boat"]).splitlines()
+    assert loose[0].startswith("“boat”: 1 time") and "boat" in loose[1]
+
+
+def test_two_places_are_both_searched_and_a_range_the_wrong_way_round_is_refused(shelf, monkeypatch):
+    both = find.find([str(shelf / "bakery.mp4.pavfmt"), str(shelf / "old" / "harbour.mp4.pavfmt"), "kettles", "raincoat"])
+    assert "in 2 of 2 videos" in both.splitlines()[0]
+    for wrong, why in ((["--from", "30", "--to", "20"], "--from comes after --to"), (["--max", "0"], "--max")):
+        with pytest.raises(SystemExit, match=why):
+            find.find([str(shelf), "kettles", *wrong])
+    monkeypatch.chdir(shelf)
+    assert "No place was given" in find.find(["bakry", "kettles"]) and "No place was given" not in find.find([str(shelf), "kettles"])
