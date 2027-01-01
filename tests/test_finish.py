@@ -28,30 +28,60 @@ def job(s, *events):
     return SimpleNamespace(scan=s, media=s.media, events=list(events), of=of)
 
 
-def made(s):
-    return finish.made(s, 0, len(s.luma), finish.lit(s.luma))
-
-
 def photo(seed, size=(54, 96)):
     rng = np.random.default_rng(seed)
     big = cv2.resize(rng.normal(128, 60, (size[0] // 4, size[1] // 4)).astype(np.float32), size[::-1], interpolation=cv2.INTER_CUBIC)
     return (big + rng.normal(0, 4, size)).clip(20, 235).astype(np.uint8)
 
 
-def test_a_page_a_moved_photo_and_living_people_are_told_apart():
-    page = np.full((54, 96), 240, np.uint8)
-    page[10:14, 10:60] = page[20:40, 50:80] = 30
-    pages = [np.roll(page, k, 1) for k in range(40)]
+def told(s, *cuts, texts=()):
+    """What is said of how each shot was made."""
+    edges = [0, *cuts, len(s.luma)]
+    shots = [Event("picture", "shot", a * MS, b * MS, data={"n": n}) for n, (a, b) in enumerate(zip(edges, edges[1:]))]
+    whole = job(s, *shots, *texts)
+    finish.describe(whole, s)
+    return [e.data.get("made") for e in shots]
+
+
+def crowd(seed):
+    frames = [photo(seed).copy() for _ in range(40)]
+    for k, f in enumerate(frames):
+        f[10:50, 20:70] = photo(100 * seed + k // 8)[10:50, 20:70]
+        f += np.random.default_rng(k).integers(0, 3, f.shape, np.uint8)
+    return frames
+
+
+def page():
+    empty = np.full((54, 96), 240, np.uint8)
+    empty[10:14, 10:60] = empty[20:40, 50:80] = 30
+    return [np.roll(empty, k, 1) for k in range(40)]
+
+
+def test_a_moved_photo_is_told_from_people_and_from_a_picture_that_runs_away():
     steps = np.tile((0.5, 0.1, 0.004, 0), (40, 1))
     moved = [warp(photo(1), chain(steps[1 : k + 1])) for k in range(40)]
-    alive = [photo(2).copy() for _ in range(40)]
-    for k, f in enumerate(alive):
-        f[10:50, 20:70] = photo(100 + k // 8)[10:50, 20:70]
     steps *= 20, 20, 1, 1
-    assert made(scan(pages)) == {"made": "graphics"}
-    assert made(scan(moved, steps=steps)) == {"made": "still"}
-    assert made(scan(alive)) == {"made": "scene"}
-    assert made(scan(moved[:20], steps=steps[:20])) == {}  # too short to know
+    assert told(scan(moved, steps=steps)) == ["still"]
+    assert told(scan(crowd(2))) == [None]
+    assert told(scan(moved[:20], steps=steps[:20])) == [None]  # too short to know
+    assert told(scan(crowd(2), steps=np.tile((400, 0, 0, 0), (40, 1)))) == [None]  # no two looks share anything to compare
+
+
+def test_a_drawn_film_is_told_as_a_whole_and_in_a_filmed_one_only_pages_are():
+    text = Event("text", "text", 40 * MS, 80 * MS, data={"text": "a b", "box": [1000, 400, 600, 400], "role": "title"})
+    drawn = [cv2.GaussianBlur(f, (0, 0), 1.5) for f in page()]  # soft edges: on its own it could be either
+    assert told(scan([*page(), *page(), *drawn]), 40, 80) == ["graphics"] * 3
+    assert told(scan([*crowd(2), *page(), *crowd(3)]), 40, 80) == [None] * 3  # something bright on an empty ground
+    assert told(scan([*crowd(2), *page(), *crowd(3)]), 40, 80, texts=[text]) == [None, "page", None]
+
+
+def test_nobody_holds_a_camera_in_a_drawn_film():
+    for frames, held in ((page(), False), (crowd(2), True)):
+        s = scan(frames)
+        shot = Event("picture", "shot", 0, 40 * MS, data={"camera": "sways", "sway": {"across": 9}})
+        tilt = Event("picture", "camera", 0, 30 * MS, data={"move": "tilt_up", "made_by": "camera", "evidence": "it sways"})
+        finish.describe(job(s, shot, tilt), s)
+        assert ("camera" in shot.data, "sway" in shot.data, "made_by" in tilt.data) == (held,) * 3
 
 
 def test_bars_and_missing_colour():

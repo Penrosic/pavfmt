@@ -33,17 +33,32 @@ def run(job: Job) -> None:
 
 
 def describe(job: Job, scan: Scan) -> None:
-    views = []
+    views, signs = [], []
     for shot in job.of("shot"):
         a, b = clear(job, shot)
         box = lit(scan.luma[a:b][:: max(1, (b - a) // 7)])
         if min(box[1] - box[0], box[3] - box[2]) >= BLOCK:  # not one line of text on an empty page
-            shot.data |= made(scan, a, b, box)
-            if shot.data.get("made") != "graphics":
+            flat, smooth, drawn = flatness(scan, a, b, box)
+            signs.append((b - a, flat, smooth))
+            if drawn and written(job, shot) > 0.01:
+                shot.data["made"] = "page"
+            elif not drawn and held(scan, a, b):
+                shot.data["made"] = "still"
+            if not drawn:
                 shot.data |= area(scan, a, b) | grey(scan, a, b)
                 views.append((shot.data, a, b))
         known = job.of("transition") + [e for e in job.of("change") if "light" in e.data]
         job.events += [e for e in light(scan, a, b) if not any(k.start < e.end and e.start < k.end for k in known)]
+    if signs and all_drawn(*np.array(signs).T):
+        for shot in job.of("shot"):
+            shot.data["made"] = "graphics"
+            if shot.data.get("camera") in ("sways", "drifts"):  # no hand holds a camera there
+                del shot.data["camera"]
+                shot.data.pop("sway", None)
+        for move in job.of("camera"):
+            if move.data.get("made_by") == "camera":
+                del move.data["made_by"]
+                move.data.pop("evidence", None)
     areas = [d["area"] for d, _, _ in views if "area" in d]
     for d, a, b in views if areas else ():
         if "area" not in d:  # its edge against the bars is too dark to be seen
@@ -65,21 +80,32 @@ def clear(job: Job, shot: Event) -> tuple[int, int]:
     return int(a), max(int(b), int(a) + 1)
 
 
-def made(scan: Scan, a: int, b: int, box: tuple[int, int, int, int]) -> dict:
-    """Pages, titles and flat animation, one picture that is held or moved, or a scene that lives. Nothing when it could be either."""
+def flatness(scan: Scan, a: int, b: int, box: tuple[int, int, int, int]) -> tuple[float, float, bool]:
+    """How few greys fill a shot, less how much of it changes from frame to frame; how much is smooth; and whether that makes it a page, a title or flat animation.
+
+    What light made has many greys and is never quite the same twice.
+    """
     inside = slice(*box[:2]), slice(*box[2:])
-    # What light made has many greys and is never quite the same twice.
     counts = [np.sort(np.bincount(f[inside].ravel(), minlength=256)) for f in scan.luma[a:b][:: max(1, (b - a) // 7)]]
-    few = np.median([c[-4:].sum() / c.sum() for c in counts])
+    few = float(np.median([c[-4:].sum() / c.sum() for c in counts]))
     at = np.unique(np.linspace(a + 1, b - 1, 100).astype(int)) if b - a > 1 else np.zeros(0, int)
     changed = (scan.luma[at][:, *inside] != scan.luma[at - 1][:, *inside]).mean((1, 2))
-    life = np.median(changed[changed > 0.0005]) if (changed > 0.0005).any() else 0
-    if few - life > 0.25 or (smooth := plain(scan, a, b, box)) > 0.5 > life:
-        return {"made": "graphics"}
-    worst, low = steady(scan, a, b)
-    if worst > 0.9 and scan.ms[b - 1] - scan.ms[a] >= LEAST:
-        return {"made": "still"}
-    return {"made": "scene"} if few < 0.3 and few - life < 0.1 and smooth < 0.35 and low < 0.85 else {}
+    life = float(np.median(changed[changed > 0.0005])) if (changed > 0.0005).any() else 0.0
+    smooth = plain(scan, a, b, box)
+    return few - life, smooth, few - life > 0.25 or smooth > 0.5 > life
+
+
+def all_drawn(frames: np.ndarray, flat: np.ndarray, smooth: np.ndarray) -> bool:
+    """Is the whole film drawn or rendered? Told from all its shots together, since one alone can look like either, and not when a fifth of it looks filmed."""
+    middle = lambda values: values[order][np.searchsorted(np.cumsum(frames[order]), frames.sum() / 2)] if len(order := np.argsort(values)) else 0
+    filmed = frames[(smooth < 0.2) & (flat < -0.1)].sum() / frames.sum()
+    return bool(filmed < 0.2 and (middle(flat) > 0.25 or middle(smooth) > 0.33 and middle(flat) > -0.1))
+
+
+def written(job: Job, shot: Event) -> float:
+    """Share of the frame that text laid over a shot takes up."""
+    boxes = [e.data["box"] for e in job.of("text") if "box" in e.data and e.data.get("role") != "scene" and min(e.end, shot.end) - max(e.start, shot.start) > (shot.end - shot.start) / 3]
+    return sum(w * h for *_, w, h in boxes) / (job.media.width * job.media.height)
 
 
 def plain(scan: Scan, a: int, b: int, box: tuple[int, int, int, int]) -> float:
@@ -133,16 +159,20 @@ def grey(scan: Scan, a: int, b: int) -> dict:
     return {"grey": "tinted"} if np.percentile(np.abs(off), 99) < PLAIN else {}
 
 
-def steady(scan: Scan, a: int, b: int) -> np.ndarray:
-    """How exactly the picture goes where the camera takes it, 0..1, in the block one in 20 and one in 7 are worse than, at the worst moment."""
-    middle, found = (a + b) // 2, [np.ones(2)]
+def held(scan: Scan, a: int, b: int) -> bool:
+    """One picture, held or moved: all of it goes exactly where the camera takes it, whenever one looks."""
+    if scan.ms[b - 1] - scan.ms[a] < LEAST:
+        return False
+    middle, looks = (a + b) // 2, 0
     for i in np.unique(np.linspace(a, b - 1, 7).astype(int)):
         one, two, seen = carried(scan, min(i, middle), max(i, middle))
         alike = block_likeness(one[None], two[None])[0][seen]
         alike = alike[~np.isnan(alike)]
         if len(alike) >= 4:
-            found.append(np.percentile(alike, (5, 15)))
-    return np.min(found, axis=0)
+            if np.percentile(alike, 5) <= 0.9:
+                return False
+            looks += i != middle
+    return looks > 2
 
 
 def carried(scan: Scan, a: int, b: int) -> tuple[np.ndarray, np.ndarray, np.ndarray]:

@@ -47,6 +47,7 @@ SIGNS = {  # how somebody's name is known
 }
 LOOKS = {  # what is told of a shot only once for the whole video
     ("made", "graphics"): "Probably drawn or rendered on a computer",
+    ("made", "page"): "Cards or pages with text",
     ("made", "still"): "Probably one still picture, held or moved",
     ("grey", "plain"): "Black and white",
     ("grey", "tinted"): "Black and white with a tint, as old film",
