@@ -9,6 +9,7 @@ from statistics import median, quantiles
 from textwrap import shorten
 
 from .brief import NO_SPACES, clock, listed, many
+from .pack import wordless
 from .slips import KINDS, slips
 from .times import on_clock, told
 from .words import tokens
@@ -128,7 +129,7 @@ def talk(timeline: dict) -> str:
     source, events = timeline["source"], timeline["events"]
     words, lines = (sorted((e for e in events if e["kind"] == kind), key=lambda e: e["start"]) for kind in ("word", "speech"))
     if not words:
-        raise SystemExit(f"Nobody talks in {source['file']}, as measured.")
+        raise SystemExit(wordless(timeline))
     share = Counter(w["data"].get("speaker") for w in words)
     names = {e["data"]["speaker"]: f"{e['data']['name']}{'' if e['data'].get('sure') else '?'}, " for e in events if e["kind"] == "name" and e["data"].get("speaker")}
     title = lambda who: f"{names.get(who, '')}{who}, {100 * share[who] / len(words):.0f}% of the words"

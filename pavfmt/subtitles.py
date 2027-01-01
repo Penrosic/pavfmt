@@ -10,7 +10,7 @@ from pathlib import Path
 from typing import NamedTuple
 
 from .brief import NO_SPACES, UNSURE, many
-from .pack import Pack, write
+from .pack import Pack, wordless, write
 from .times import told as on_clock
 from .words import tokens
 
@@ -262,7 +262,7 @@ def save(pack: Pack, kind: str, fixes: list[str] = [], out: Path | None = None) 
     events = mend(pack, fixes).timeline["events"]
     cues = captions(spoken(events), line_of(size), source["duration"])
     if not cues:
-        raise SystemExit(f"Nobody talks in {source['file']}, as measured: there is nothing to write down.")
+        raise SystemExit(f"{wordless(pack.timeline)} There is nothing to write down.")
     write(path, {"srt": srt, "vtt": vtt}[kind](cues) if kind != "ass" else ass(cues, size))
     told = [f"ONLY {' to '.join(map(on_clock, source['part']))} was measured: these captions are for that part, in the times of the whole video. `pavfmt VIDEO` measures the rest."] if "part" in source else []
     told.append(f"{many(len(cues), 'caption')} in {path}, at most two lines of {line_of(size)} signs.")
