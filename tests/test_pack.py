@@ -533,7 +533,7 @@ def test_a_recording_without_a_picture_is_told_as_one(tmp_path):
     assert not re.search("frame|sheet|camera|cuts|0x0|Not measured", text)
     assert "on screen" not in brief.settle(brief.items(heard))
     monkey = Pack(tmp_path, heard)
-    monkey.media = type("M", (), {"has_picture": False, "audio": lambda *_: np.ones((3 * 48000, 2), np.float32) / 9})()
+    monkey.media = type("M", (), {"has_picture": False, "path": tmp_path / "gone.mp3", "audio": lambda *_: np.ones((3 * 48000, 2), np.float32) / 9})()
     assert "black" not in Check(monkey).run()
     with pytest.raises(SystemExit, match="only sound"):
         look.look(monkey, "1.5")

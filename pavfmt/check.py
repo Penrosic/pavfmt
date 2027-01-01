@@ -28,6 +28,8 @@ def changed(one: np.ndarray, two: np.ndarray) -> float:
     """Share of the picture that is another one, 0 to 1. In cuts most of it is, in cartoons, glares and passing things less than half. 0 when it is too dark to tell."""
     one, two = (cv2.resize(image, (96, 96), interpolation=cv2.INTER_AREA).astype(np.int16).reshape(12, 8, 12, 8, 3) for image in (one, two))
     light = np.maximum(one.mean((1, 3, 4)), two.mean((1, 3, 4))) > 16
+    if np.corrcoef(one.mean(4).ravel(), two.mean(4).ravel() + 1e-6 * np.arange(96 * 96))[0, 1] > 0.9:  # the same picture, and the light went on
+        return 0.0
     return float((np.abs(one - two).mean((1, 3, 4)) > 12)[light].mean()) if light.mean() > 0.5 else 0.0
 
 
@@ -39,6 +41,8 @@ class Check:
         self.has = set(self.source.get("measured", STAGES))
         self.found: list[tuple[int, float, str]] = []
         self.after: list[str] = []  # what stands below the list
+        self.contrast = "contrast of titles and captions"
+        self.luggage = False  # whether the file itself was looked through
 
     def of(self, *kinds: str) -> list[dict]:
         return [e for e in self.events if e["kind"] in kinds]
@@ -79,6 +83,13 @@ class Check:
 
     def hangs(self) -> bool:
         """Found while the pack was made. Older packs do not say."""
+        try:
+            twice = int((np.diff(self.pack.media.times) < 0.5).sum())
+        except SystemExit:
+            twice = 0
+        if twice > 0.02 * self.source["frames"] if "frames" in self.source else twice > 9:
+            self.tell(self.begin, f"{twice} of {self.source.get('frames', len(self.pack.media.times))} pictures come at the same time as the one before: the file was converted badly, and it stutters all along. Make it again from the original.")
+            return True
         if "hangs" not in self.timeline:
             return False
         if spots := self.timeline["hangs"]:
@@ -114,11 +125,13 @@ class Check:
         """Texts laid over the picture that are hardly lighter or darker than what is around them."""
         begins = [s["start"] for s in self.shots]
         laid = [e for e in self.of("text") if e["conf"] >= UNSURE and e["end"] - e["start"] > 700 and {"box", "colour", "height"} <= e["data"].keys()]
-        laid = [e for e in laid if e["data"].get("role") == "caption" or e["data"].get("role") == "title" and all(abs(e["start"] - at) > 100 for at in begins)]  # else it may be a sign
+        laid = [e for e in laid if e["data"].get("role") == "caption" or e["data"].get("role") in ("title", "label") and all(abs(e["start"] - at) > 100 for at in begins)]  # else it may be a sign
         try:
-            weak = [(ratio, e) for ratio, e in zip(contrasts(self.pack.media, laid) if laid else (), laid) if ratio and ratio < LEAST]
+            found = contrasts(self.pack.media, laid) if laid else []
         except SystemExit:
             return False
+        self.contrast = f"contrast of {sum(map(bool, found))} of {many(len(laid), 'title, caption or label', 'titles, captions and labels')}" if laid else self.contrast
+        weak = [(ratio, e) for ratio, e in zip(found, laid) if ratio and ratio < LEAST]
         if weak:
             ratio, e = min(weak, key=lambda one: one[0])
             more = f", and {many(len(weak) - 1, 'more text')}" if len(weak) > 1 else ""
@@ -163,8 +176,18 @@ class Check:
             except SystemExit:
                 self.after += ["", "With the video beside its folder, `check` also gives the command that covers it."]
         people = {p["person"] for s in self.shots for p in s["data"].get("people", ()) if p["person"]}
-        if len(people) > 1:
-            self.after += ["", f"The faces of {len(people)} people can be seen. Do all of them know?"]
+        faces = max([len(people), *(s["data"].get("faces") or 0 for s in self.shots)])
+        if faces > 1:
+            self.after += ["", f"At least {faces} faces can be seen. If they are real people, do all of them know?"]
+        try:
+            found, clean = private.luggage(self.pack.media.path, self.source.get("track", 1))
+        except SystemExit:
+            return
+        self.luggage = True
+        for grave, text in found:
+            self.tell(self.begin, text, GRAVE if grave else SMALL)
+        if clean:
+            self.after += ["", "This makes a copy without what else is in the file, picture and sound untouched (needs ffmpeg):", clean]
 
     def cover(self, found: list[private.Private]) -> str:
         from . import cover
@@ -186,15 +209,22 @@ class Check:
             return
         blocks = both[: n * block].reshape(n, block, 2)
         power = np.concatenate([np.square(blocks[i : i + minute]).mean(1) for i in range(0, n, minute)])
+        single = np.concatenate([np.square(blocks[i : i + minute].mean(2)).mean(1) for i in range(0, n, minute)])  # both sides from one loudspeaker
         level = 10 * np.log10(power.mean(1) + 1e-12)
         sides = 10 * np.log10(power.mean(0) + 1e-12)
         if sides.max() < -70:
             return self.tell(self.begin, "The sound track is silent.")
         if abs(sides[0] - sides[1]) > 20:
             self.tell(self.begin, f"All sound is on the {'left' if sides[0] > sides[1] else 'right'} only.")
+        gone = (level - 10 * np.log10(single + 1e-12) > 10) & (level > level.max() - 30)  # two sides that have nothing in common lose 3 dB
+        if gone.sum() > max(2000 // HOP, 0.1 * (level > level.max() - 30).sum()):
+            first = self.begin + int(gone.argmax()) * HOP
+            self.tell(first, f"On a phone with one loudspeaker a part of the sound is gone, in {gone.sum() * HOP / 1000:.0f} s of it: left and right are each other's opposite and cancel out. Turn one side round, or mix it anew.")
         self.gaps(level)
         self.jumps(level)
         for e in self.of("loudness"):
+            if not -24 <= (lufs := e["data"].get("lufs", -14)) <= -9:
+                self.tell(self.begin, f"It is at {lufs:.0f} LUFS: " + (f"most platforms turn it down by about {lufs + 14:.0f} dB, and its peaks were squeezed for nothing." if lufs > -9 else "quieter than most, and players do not turn it up. About -14 is usual."), SMALL)
             if e["data"].get("peak", -9) > 0.5:
                 self.tell(self.begin, f"The sound peaks at {e['data']['peak']:+.1f} dBTP, which can crackle on some players. Turn it down until the peak is under -1.", SMALL)
         words = [w for w in self.of("word") if not w["data"].get("doubt")]
@@ -225,6 +255,8 @@ class Check:
             k = round((e["start"] - self.begin) / HOP)
             if not wide <= k <= len(level) - wide or self.near(e["start"], 100, "section", "music", "effect", "duck"):
                 continue
+            if any(m["start"] < e["start"] - 200 and m["end"] > e["start"] + 200 for m in self.of("music")):  # it is the music that gets louder
+                continue
             j = max(range(max(wide, k - 3), min(len(level) - wide, k + 3) + 1), key=lambda j: abs(level[j : j + 2].mean() - level[j - 2 : j].mean()))
             jump, step = floor(j), abs(level[j : j + 2].mean() - level[j - 2 : j].mean())
             steady = max(np.ptp(np.percentile(side, (10, 90))) for side in (level[j - wide : j], level[j : j + wide]))  # a background is, an event in a film is not
@@ -239,11 +271,13 @@ class Check:
             rate("text" in self.has, "private things on screen")
         if heard:
             rate("speech" in self.has, "private things that are said")
+        rate(self.luggage, "what else is in the file")
         if seen:
             self.texts()
             self.buttons()
             rate("text" in self.has, "texts at the edge or too short")
-            rate("text" in self.has and self.faint(), "contrast of titles and captions")
+            well = "text" in self.has and self.faint()
+            rate(well, self.contrast)
             rate(self.flicker(), "flashing")
             rate("shots" in self.has and self.strays(), "stray and black frames")
             rate(self.hangs(), "hangs in what moves")

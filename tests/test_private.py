@@ -38,6 +38,29 @@ def words(said: str) -> list[dict]:
         ("ghp_" + "demo" * 9, "a key", True),
         ("Password: harbour7lane", "a password or key", False),
         ("API_KEY=demo7demo7demo", "a password or key", False),
+        ("queue://mira:demo7demo@cache.castell.example:6379", "a password or key", True),
+        ("aws_secret_access_key = demoDEMO7demo/K7demoDEMOdemo", "a password or key", False),
+        ("Password: harbourlane", "a password or key", False),
+        ("Passwort: harbour7lane", "a password or key", False),
+        ("パスワード：harbour7", "a password or key", False),
+        ("-----BEGIN DEMO PRIVATE KEY-----", "a key", True),
+        ("PIN: 4821", "a code to sign in", False),
+        ("Your verification code is 482 193", "a code to sign in", False),
+        ("482193 is your Castell code", "a code to sign in", False),
+        ("CVV 482", "a card's secret number", False),
+        ("3782 822463 10005", "a card number", True),
+        ("Account number: 00482193", "a bank account number", False),
+        ("phone:+44 20 7946 0958", "a phone number", True),
+        ("＋44 20 7946 0958", "a phone number", True),
+        ("98765 43210", "a phone number", False),
+        ("Tel: 06 12 34 56 78", "a phone number", False),
+        ("mira@castell-laptop:~$ ls", "a user name", True),
+        ("2001:db8:85a3::8a2e:370:7334", "the address of a computer", True),
+        ("mira@castell .com", "an e-mail address", True),
+        ("SSN 078-05-1120", "a number of somebody's papers", False),
+        ("Passport No. X4RTDEMO7", "a number of somebody's papers", False),
+        ("Date of birth: 04/12/1988", "a date of birth", False),
+        ("Ship to 48 Maple Avenue, Castell", "a street address", False),
     ],
 )
 def test_what_is_private_is_named_with_its_proof_and_never_told_whole(line, kind, sure):
@@ -52,6 +75,8 @@ def test_what_is_private_is_named_with_its_proof_and_never_told_whole(line, kind
         "Invoice 2026-000418", "1 234 567 890 views", "12:30:45 on 2026-01-01", "01.01.2026 to 31.12.2026", "$1,299.00 or 3 x 433.00", "Version 4.12.0.3", "192.168.1.20 and 127.0.0.1",
         "Order 1234 5678 9012 3456", "ISBN 978-3-16-148410-0", "4242424242424241", "follow @mira on the app", "3840 x 2160 at 60", "0 10 20 30 40 50 60", "800 - 1200 - 1600", "GB82 is a start",
         "sk-8 grade steel", "Forgot password?", "Password ••••••••", "Password: required", "/home/user/work", r"C:\Users\Public\Music", "300.1.2.3", "10-12-14 16:20", "20 000 000 000 stars",
+        "hf_hub_download(repo)", "sk-learn-contrib-2024", "sk_model_selection_v2", "max_tokens=1024", "token_hex(16)", "password_hash = make_password(raw)", "1.1.1.1", "2004 2005 2006 2007", "+250 300 350 400",
+        "git@castell.example:mira/work.git", "PIN 13 to ground", "06:12:34:56", "code 404 not found", "Dr. Mira Castell, 22 Director Dr. Ode",
     ],
 )  # fmt: skip
 def test_ordinary_numbers_and_names_are_not_private(line):
@@ -61,6 +86,12 @@ def test_ordinary_numbers_and_names_are_not_private(line):
 def test_a_password_that_stands_beside_its_name():
     (found,) = shown([text("Password", box=(40, 100, 80, 20)), text("harbour7lane", box=(200, 102, 120, 20)), text("seats14", box=(200, 300, 80, 20))])
     assert (found.kind, found.masked, found.sure) == ("a password or key", "ha…ne", False)
+
+
+def test_a_value_that_stands_below_its_name():
+    below = lambda name, value: [(p.kind, p.line["data"]["text"]) for p in shown([text(name, box=(40, 100, 80, 20)), text(value, box=(40, 130, 120, 20))])]
+    assert below("Your password", "harbour7lane") == [("a password or key", "harbour7lane")] and below("Passcode", "482193") == [("a code to sign in", "482193")]
+    assert below("Your plan", "harbour7lane") == []
 
 
 def test_what_a_title_or_a_sign_says_is_there_to_be_read():
@@ -78,6 +109,15 @@ def test_what_is_said_aloud():
     assert (mail.kind, mail.start, mail.end) == ("an e-mail address", 900, 2350)
     assert heard(words("in 2026 we sold 1,200,000 of them and 300 400 500 more")) == []
     assert heard(words("look at example dot com for the recipe")) == []
+
+
+def test_secrets_said_aloud():
+    said = lambda line: [(p.kind, p.text) for p in heard(words(line))]
+    assert said("so the password is harbour7lane okay") == [("a password or key", "harbour7lane")] and said("my pin is 4821") == [("a password or key", "4821")]
+    assert said("my phone number is five five five oh one oh four four seven seven") == [("a phone number", "5550104477")]
+    assert said("send it to mira dot k at castell dot example") == [("an e-mail address", "mira dot k at castell dot example")]
+    for harmless in ("the password is wrong.", "the password is really long", "we had 100 200 300 400 people call us", "the number of people was 1,200,000,000 then", "sign up at castell dot example slash free and mail us"):
+        assert said(harmless) == [], harmless
 
 
 def test_a_code_that_gives_something_away(tmp_path):

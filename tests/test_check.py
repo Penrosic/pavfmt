@@ -1,6 +1,9 @@
 import tracemalloc
+from fractions import Fraction
+from pathlib import Path
 from types import SimpleNamespace
 
+import av
 import numpy as np
 
 from pavfmt.brief import STAGES
@@ -21,6 +24,8 @@ def picture(seed: int, light: float = 1, part: int = 90) -> np.ndarray:
 
 class Film:
     """Six seconds of hum, and one picture for each stretch: (from ms, picture)."""
+
+    path = Path("gone.mp4")
 
     def __init__(self, hole=None, louder=None, pictures=((0, picture(1)),)):
         self.times, self.pictures = np.arange(150) * 40.0, pictures
@@ -168,3 +173,77 @@ def test_the_sound_is_checked_a_minute_at_a_time(tmp_path):
     tracemalloc.stop()
     whole = (film.sound[: 130 * 48000].reshape(-1, 480, 2) ** 2).mean(1)
     assert np.array_equal(levels[0], 10 * np.log10(whole.mean(1) + 1e-12)) and most < 30e6, most
+
+
+def test_a_drop_of_the_music_at_a_cut_is_meant(tmp_path):
+    assert told(tmp_path, Film(louder=2000), [event("music", "music", 0, 6000, tempo=120)]) == []
+
+
+def test_music_that_is_gone_on_one_loudspeaker(tmp_path):
+    film = Film()
+    film.sound[:, 1] = -film.sound[:, 0]
+    (row,) = told(tmp_path, film)
+    assert "On a phone with one loudspeaker" in row and "gone" in row
+    wide = Film()  # two sides that have nothing to do with each other lose 3 dB, which nobody notices
+    assert told(tmp_path, wide) == []
+
+
+def test_how_loud_it_is_against_what_platforms_play(tmp_path):
+    loud = lambda lufs: told(tmp_path, Film(), [event("voice", "loudness", 0, 6000, lufs=lufs, peak=-2)])
+    assert "-6 LUFS" in loud(-6.2)[0] and "turn it down by about 8 dB" in loud(-6.2)[0]
+    assert "-30 LUFS" in loud(-30.0)[0] and "quiet" in loud(-30.0)[0]
+    assert loud(-14) == [] == loud(-20)
+
+
+def test_faces_are_told_also_when_nobody_was_known_again(tmp_path):
+    crowd = event("picture", "shot", 0, 6000, n=1, brightness=50, faces=8, people=[{"person": 0, "box": [1, 1, 9, 9]}] * 8) | {"id": "S01"}
+    about = {"file": "a.mp4", "path": "a.mp4", "width": 160, "height": 90, "fps": 25, "duration": 6000, "sound": True}
+    pack = Pack(tmp_path, {"source": about, "events": [crowd], "links": [], "sync": {}, "pictures": [], "hangs": [], "flicker": []})
+    pack.media = Film()
+    assert "At least 8 faces can be seen. If they are real people, do all of them know?" in Check(pack).run()
+
+
+def test_what_else_travels_in_the_file(tmp_path):
+    file = tmp_path / "trip.mp4"
+    with av.open(str(file), "w", options={"movflags": "use_metadata_tags"}) as box:
+        box.metadata.update({"location": "+48.8584+002.2945/", "make": "Nokla", "model": "N9", "title": "Draft for Aunt Mo"})
+        film = box.add_stream("mpeg4", 25)
+        film.width, film.height, film.pix_fmt = 64, 48, "yuv420p"
+        tracks = [box.add_stream("aac", 48000, layout="mono") for _ in range(2)]
+        for _ in range(5):
+            box.mux(film.encode(av.VideoFrame.from_ndarray(np.zeros((48, 64, 3), np.uint8), "rgb24")))
+        for level, track in zip((0.1, 0.2), tracks):
+            sound = av.AudioFrame.from_ndarray(np.random.default_rng(1).normal(0, level, (1, 48000)).astype(np.float32), "fltp", "mono")
+            sound.sample_rate, sound.pts, sound.time_base = 48000, 0, Fraction(1, 48000)
+            box.mux(track.encode(sound))
+        for stream in (film, *tracks):
+            box.mux(stream.encode())
+    film = Film()
+    film.path = file
+    rows = told(tmp_path, film)
+    assert "the place where it was filmed" in rows[0] and "48.8" not in rows[0]
+    assert any("a second sound track of 1 s" in row and "--sound 2" in row for row in rows)
+    assert any("Nokla N9" in row and "“Draft for Aunt Mo”" in row for row in rows)
+    from pavfmt.private import luggage
+
+    assert luggage(tmp_path / "gone.mp4") == ([], "")
+
+
+def test_a_frame_in_the_dark_before_the_light_comes_is_no_leftover(tmp_path):
+    film = Film(pictures=((0, picture(1)), (2000, picture(2, 0.3)), (2040, picture(2))))
+    assert told(tmp_path, film, shots=((0, 2000), (2000, 2040), (2040, 6000))) == []
+
+
+def test_a_file_whose_times_are_broken_all_along_is_one_line(tmp_path):
+    film = Film()
+    film.times = np.repeat(film.times[::2], 2)[:150]  # every second picture comes at the time of the one before
+    (row,) = told(tmp_path, film, hangs=[[1200, 80, "ahead"]])
+    assert "75 of 150 pictures come at the same time as the one before" in row
+
+
+def test_a_dim_label_is_hard_to_read_too(tmp_path, monkeypatch):
+    dim = event("text", "text", 1000, 5000, text="Price on request", role="label", box=[40, 40, 60, 10], colour="#555", height=9)
+    monkeypatch.setattr("pavfmt.check.contrasts", lambda media, texts: [2.2 if e["data"]["role"] == "label" else None for e in texts])
+    other = event("text", "text", 1500, 5000, text="On a busy ground", role="caption", box=[40, 60, 60, 10], colour="#fff", height=9)
+    (row,) = told(tmp_path, Film(), [dim, other])
+    assert "“Price on request”" in row and "contrast is 2.2 to 1" in row
