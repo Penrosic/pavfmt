@@ -141,6 +141,20 @@ def test_text_under_the_captions_is_named():
     cues = captions(said("Hello there.", 1000), TALL)
     low, high, late = (event("text", at, at + 900, "text", text="x", box=[200, y, 600, 80]) for at, y in ((1200, 1400), (1200, 300), (9000, 1400)))
     assert subtitles.covered([low, high, late], cues, (1080, 1920)) == [low]
+    assert subtitles.covered([low, high, late], cues, (1080, 1920), place="top") == [high]
+
+
+def test_few_words_at_a_time_never_run_over_a_stop():
+    cues = subtitles.few(spoken(said("So we go. It was a really extraordinary day for all of us", 0)), 5000)
+    told = [subtitles.text(c.lines[0]) for c in cues]
+    assert told[:2] == ["So we go.", "It was a"] and all(len(t) <= 14 or " " not in t for t in told) and max(len(t.split()) for t in told) <= 3
+    assert all(a.end <= b.start for a, b in zip(cues, cues[1:])) and cues[-1].end <= 5000
+
+
+@pytest.mark.parametrize(("look", "rows"), [("lit", 3), ("words", 3), ("plain", 1), ("box", 1)])
+def test_looks_differ_in_what_is_lit(look, rows):
+    made = subtitles.ass(captions(said("Keep it simple", 1000), TALL), (1080, 1920), look, "top")
+    assert made.count("Dialogue") == rows and made.count("00D7FF") == (rows if rows > 1 else 0) and re.search(r"Style: .*,8,54,54,230,-1", made)
 
 
 def test_captions_are_drawn_into_a_new_video(tmp_path):

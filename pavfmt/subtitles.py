@@ -15,10 +15,13 @@ from .times import told as on_clock
 from .words import tokens
 
 KINDS = "srt", "vtt", "ass", "txt"
+LOOKS = "lit", "words", "plain", "box"  # the word that is said in yellow; the same with few large words at a time; white alone; white on a dark box
+PLACES = {"bottom": 2, "middle": 5, "top": 8}  # with their numbers in an .ass file
 TALL, WIDE = 24, 42  # signs in a line of an upright and of a wide picture
 DOUBT = 0.6  # words heard with less than this are told to be looked over
 GAP = 700  # ms of silence that end a caption
 LONGEST, SHORTEST, LINGER = 7000, 1000, 500  # ms. A caption stays a little after its last word, if the next one leaves it the time
+FEW = 14  # signs that stand in the picture at once where there are few
 PARAGRAPH = 45_000  # ms of a transcript under one time
 SPEED = 17  # signs a second that everybody can read
 STOP, COMMA = re.compile(r"[.!?…。！？।؟۔][\"'”’)»]*$"), re.compile(r"[,;:–—،؛、，；：][\"'”’)»]*$")
@@ -126,6 +129,20 @@ def one_by_one(talk: list[list[Said]]) -> list[Cue]:
     return [Cue(w.start, min(w.end, after.start), [[w]]) for w, after in zip(words, [*words[1:], Said(float("inf"), 0, "")])]
 
 
+def few(talk: list[list[Said]], length: float = float("inf")) -> list[Cue]:
+    """One to three words at a time, as short upright videos have them: none too quick to read, and none over a stop."""
+    cues: list[Cue] = []
+    for words in talk:
+        part: list[Said] = []
+        for w, after in zip(words, [*words[1:], None]):
+            part.append(w)
+            if not after or after.start - w.end > 300 or width(text([*part, after])) > FEW or STOP.search(w.text) or COMMA.search(w.text) or len(part) == 3 or len(part) > 1 and after.end - part[0].start > 800 and not SMALL.match(w.text):
+                cues.append(Cue(part[0].start, w.end, [part]))
+                part = []
+    cues.sort(key=lambda c: c.start)
+    return [c._replace(end=min(max(c.end, min(after, c.end + LINGER)), length)) for c, after in zip(cues, [*(c.start for c in cues[1:]), float("inf")])]
+
+
 def cut(words: list[Said], line: int) -> list[Cue]:
     """The way to cut a stretch of talk that costs a reader the least: captions end with a thought, and lines are of one length."""
     count = len(words)
@@ -211,31 +228,35 @@ def transcript(events: list[dict]) -> str:
     return "\n\n".join(rows) + "\n" if rows else ""
 
 
-def drawn(size: tuple[int, int]) -> tuple[int, int]:
-    """Height of the letters in a picture, and how far over its foot the captions stand."""
+def drawn(size: tuple[int, int], look: str = "lit", place: str = "bottom") -> tuple[int, int, float]:
+    """Height of the letters in a picture, how far the captions stand from its edge, and where their foot is."""
     wide, high = size
-    letters = round(0.9 * wide / line_of(size) / 0.56)  # a bold letter is a little more than half as wide as it is high
-    return letters, round(high * (0.22 if high > wide else 0.06))  # apps lay their buttons over the foot of an upright picture
+    letters = round(0.9 * wide / line_of(size) / 0.56 * (1.5 if look == "words" else 1))  # a bold letter is a little more than half as wide as it is high
+    edge = round(high * (0.06 if wide >= high else 0.12 if place == "top" else 0.22))  # apps lay their buttons over the foot of an upright picture, and a line over its head
+    return letters, edge, {"bottom": high - edge, "middle": high / 2 + 1.2 * letters, "top": edge + 2.4 * letters}[place]
 
 
-def covered(events: list[dict], cues: list[Cue], size: tuple[int, int]) -> list[dict]:
+def covered(events: list[dict], cues: list[Cue], size: tuple[int, int], look: str = "lit", place: str = "bottom") -> list[dict]:
     """Texts of the picture that captions would lie on."""
-    letters, low = drawn(size)
-    foot = size[1] - low
+    letters, _, foot = drawn(size, look, place)
     texts = [e for e in events if e["kind"] == "text" and e.get("conf", 1) >= UNSURE and e["data"].get("box") and e["data"].get("role") != "scene"]
     return [e for e in texts if e["data"]["box"][1] < foot and e["data"]["box"][1] + e["data"]["box"][3] > foot - 2.4 * letters and any(c.start < e["end"] and c.end > e["start"] for c in cues)]
 
 
-def ass(cues: list[Cue], size: tuple[int, int]) -> str:
-    """Captions as part of the picture, with the word that is being said in yellow."""
+def ass(cues: list[Cue], size: tuple[int, int], look: str = "lit", place: str = "bottom") -> str:
+    """Captions as part of the picture."""
     wide, high = size
-    letters, low = drawn(size)
-    style = f"Words,Arial,{letters},&H00FFFFFF,&H00FFFFFF,&H00000000,&H80000000,-1,0,0,0,100,100,0,0,1,{letters / 14:.1f},{letters / 28:.1f},2,{wide // 20},{wide // 20},{low},-1"  # -1: each line in the direction of its script
+    letters, edge, _ = drawn(size, look, place)
+    most = FEW if look == "words" else line_of(size)
+    border = f"4,0,{letters / 5:.1f}" if look == "box" else f"1,{letters / 14:.1f},{letters / 28:.1f}"
+    style = f"Words,Arial,{letters},&H00FFFFFF,&H00FFFFFF,&H00000000,&H{'40' if look == 'box' else '80'}000000,-1,0,0,0,100,100,0,0,{border},{PLACES[place]},{wide // 20},{wide // 20},{edge},-1"  # -1: each line in the direction of its script
     rows = []
     for cue in cues:
         words = sorted(w for part in cue.lines for w in part)
         wide_as = max(sum(1.3 if c.isupper() else width(c) for c in text(part)) for part in cue.lines)
-        small = f"{{\\fs{letters * line_of(size) / wide_as:.0f}}}" if wide_as > line_of(size) else ""  # else it runs out of the picture
+        small = f"{{\\fs{letters * most / wide_as:.0f}}}" if wide_as > most else ""  # else it runs out of the picture
+        if look in ("plain", "box"):
+            words = [Said(cue.start, cue.end, "")]  # one row for all of it, and none of them lit
         for now, after in zip(words, [*words[1:], Said(cue.end, 0, "")]):
             lit = r"\N".join(text([w._replace(text=_lit(w.text, w is now)) for w in part]) for part in cue.lines)
             rows.append(f"Dialogue: 0,{_short(now.start)},{_short(after.start)},Words,,0,0,0,,{small}{lit}")
@@ -272,7 +293,7 @@ def mend(pack: Pack, fixes: list[str]) -> Pack:
     return pack
 
 
-def save(pack: Pack, kind: str, fixes: list[str] = [], out: Path | None = None) -> str:
+def save(pack: Pack, kind: str, fixes: list[str] = [], out: Path | None = None, look: str = "lit", place: str = "bottom") -> str:
     """Writes the captions as a file, and into a new video if `out` is the name of one."""
     source, name = pack.timeline["source"], Path(pack.timeline["source"]["file"]).stem
     size, film = (source["width"], source["height"]), out
@@ -284,15 +305,16 @@ def save(pack: Pack, kind: str, fixes: list[str] = [], out: Path | None = None) 
             raise SystemExit(f"{out} is there already. Give a name that is free: nothing is overwritten.")
         path, kind, film = out, out.suffix.lower()[1:], None
     events = mend(pack, fixes).timeline["events"]
-    cues = captions(spoken(events), line_of(size), source["duration"])
+    talk = spoken(events)
+    cues = few(talk, source["duration"]) if kind == "ass" and look == "words" else captions(talk, line_of(size), source["duration"])
     if not cues:
         raise SystemExit(f"{wordless(pack.timeline)} There is nothing to write down.")
-    write(path, {"srt": srt, "vtt": vtt}[kind](cues) if kind in ("srt", "vtt") else transcript(events) if kind == "txt" else ass(cues, size))
+    write(path, {"srt": srt, "vtt": vtt}[kind](cues) if kind in ("srt", "vtt") else transcript(events) if kind == "txt" else ass(cues, size, look, place))
     told = [f"ONLY {' to '.join(map(on_clock, source['part']))} was measured: these captions are for that part, in the times of the whole video. `pavfmt VIDEO` measures the rest."] if "part" in source else []
     if kind == "txt":
         told.append(f"The transcript is in {path}: {many(sum(len(part) for cue in cues for part in cue.lines), 'word')}, with times{' and who speaks' if len({e['data'].get('speaker') for e in events if e['kind'] == 'speech'}) > 1 else ''}.")
     else:
-        told.append(f"{many(len(cues), 'caption')} in {path}, at most two lines of {line_of(size)} signs.")
+        told.append(f"{many(len(cues), 'caption')} in {path}, {'up to three words at a time' if kind == 'ass' and look == 'words' else f'at most two lines of {line_of(size)} signs'}.")
     words = [e for e in events if e["kind"] == "word"]
     if unsure := [f"{on_clock(e['start'] // 1000 * 1000)} {e['data']['text'].strip(' .,;:!?…')}" for e in sorted(words, key=lambda e: not e["data"].get("doubt")) if e["data"].get("doubt") or e.get("conf", 1) < DOUBT]:
         told.append(f"Look over these words, they may be misheard: {', '.join(unsure[:30])}{f' and {len(unsure) - 30} more' if len(unsure) > 30 else ''}. --fix \"as heard=as it should be\" mends them everywhere.")
@@ -300,9 +322,9 @@ def save(pack: Pack, kind: str, fixes: list[str] = [], out: Path | None = None) 
         told.append(f"Left out, as in published subtitles: {left} “um” and the like.")
     if kind != "txt" and sum(e["kind"] == "text" and e["data"].get("role") == "caption" for e in events) > 2:
         told.append("The picture shows captions already, so these would be there twice if they are burnt in.")
-    elif kind == "ass" and (under := covered(events, cues, size)):
+    elif kind == "ass" and (under := covered(events, cues, size, look, place)):
         at = list(dict.fromkeys(on_clock(e["start"] // 1000 * 1000) for e in under))
-        told.append(f"They lie over text of the picture at {', '.join(at[:8])}{' and later' if len(at) > 8 else ''}: look there, and tell the user.")
+        told.append(f"They lie over text of the picture at {', '.join(at[:8])}{' and later' if len(at) > 8 else ''}: look there, and take another --place, or tell the user.")
     if film:
         from .film import hdr
 

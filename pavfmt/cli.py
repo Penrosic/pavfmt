@@ -81,6 +81,8 @@ pavfmt captions VIDEO [--as srt|vtt|ass]  what is said as captions; ass lights u
             --as txt                      the transcript, to read: times, who speaks, whole paragraphs
             [--fix "Joan Doe=Joanne Dow"] as heard=as it should be, everywhere
             [--save NEW.mp4]              the video with them in the picture, word by word lit up
+            [--look words|plain|box]      few large words at a time; white alone; on a dark box
+            [--place middle|top]          not at the bottom
 pavfmt talk VIDEO                         how somebody talks, in numbers: pace, pauses, fillers, melody, questions
 pavfmt chapters VIDEO                     where something new may begin, to choose chapters from; the titles are yours
             "0:00 Why roots matter" ...   these chapters: checked, and written for video platforms and players
@@ -684,15 +686,18 @@ def spoken(args: list[str]) -> str:
     p.add_argument("command")
     p.add_argument("video")
     if args[0] == "captions":
+        from .subtitles import LOOKS, PLACES, save
+
         p.add_argument("--as", dest="kind", choices=("srt", "vtt", "ass", "txt"))
         p.add_argument("--fix", nargs="+", action="extend", default=[])
+        p.add_argument("--look", choices=LOOKS, default="lit")
+        p.add_argument("--place", choices=tuple(PLACES), default="bottom")
         p.add_argument("--save", type=Path)
         a = p.parse_args(args)
-        from .subtitles import save
 
         at_work.add(f"writing {a.save or 'captions'}")
         with signs_of_life():
-            return save(Pack.open(a.video), "ass" if a.save else a.kind or "srt", a.fix, a.save)
+            return save(Pack.open(a.video), "ass" if a.save else a.kind or "srt", a.fix, a.save, a.look, a.place)
     if args[0] == "chapters":
         from .chapters import chapters, titled
 
