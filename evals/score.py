@@ -63,6 +63,26 @@ def align(truth, guess):
     return int(cost[-1, -1]), same[::-1]
 
 
+def distance(a, b):
+    """Fewest edits between two texts, a whole row of the table at a time in the bits of one number (Myers 1999, Hyyrö 2003). `align` also tells which places agree."""
+    if not a or not b:
+        return len(a) + len(b)
+    where = defaultdict(int)
+    for i, letter in enumerate(a):
+        where[letter] |= 1 << i
+    full, last = (1 << len(a)) - 1, 1 << (len(a) - 1)
+    up, down, edits = full, 0, len(a)  # where the cell is one more, one less than the one above it
+    for letter in b:
+        same = where.get(letter, 0)
+        across = (((same & up) + up) ^ up) | same
+        more, less = down | ~(across | up) & full, up & across
+        edits += bool(more & last) - bool(less & last)
+        more, less = more << 1 | 1, less << 1
+        either = same | down
+        up, down = (less | ~(either | more)) & full, more & either & full
+    return edits
+
+
 def late(true, guess, side):
     """Signed error in ms. The designed edge and the visible one (2 % of the travel away from rest) are both right."""
     edges = [true[side]] + ([true["data"]["seen"][side == "end"]] if "seen" in true["data"] else [])
@@ -97,7 +117,7 @@ def unlike(true, guess):
     a, b = true["data"], guess["data"]
     if true["kind"] == "text":
         whole = plain(a["text"])
-        off = align(whole, plain(b.get("text", "")))[0] / max(len(whole), 1)
+        off = distance(whole, plain(b.get("text", ""))) / max(len(whole), 1)
         return 2 * off if off <= 0.5 else 1e6
     box, other = a.get("box") or a.get("box_to"), b.get("box") or b.get("box_to")
     gap = np.hypot(*[(box[i] + box[i + 2] / 2 - other[i] - other[i + 2] / 2) / 500 for i in (0, 1)]) if box and other else 0
@@ -228,7 +248,7 @@ def compare(kind, a, b, more, count):
     if kind == "text":
         whole = plain(a["text"])
         count["characters"] += len(whole)
-        count["character edits"] += align(whole, plain(b.get("text", "")))[0]
+        count["character edits"] += distance(whole, plain(b.get("text", "")))
         if "words" in a:
             mine = [(plain(w["text"]), w["start"]) for w in b.get("words") or []]
             _, same = align([plain(w["text"]) for w in a["words"]], [w for w, _ in mine])
@@ -395,6 +415,8 @@ def self_check(truths=None):
         ],
         "links": [{"sound": "effect1", "picture": "move1", "moment": "stop", "point": "onset", "offset": -100}],
     }
+    for one, two in (("kitten", "sitting"), ("", "abc"), ("same", "same"), ("flaw of a long line", "lawn off a longer lie"), ("東京タワー", "東京の塔")):
+        assert distance(one, two) == distance(two, one) == align(one, two)[0], (one, two)
     empty = {"events": [], "links": []}
     sets = {"built-in": {"a": (clip, clip), "b": (empty, empty)}}
     if truths:
