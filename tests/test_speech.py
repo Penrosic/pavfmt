@@ -353,3 +353,15 @@ def test_the_words_of_two_hours_are_kept_out_of_the_singing_at_once(monkeypatch)
     for w in said:
         covered |= (w.start < np.arange(7200) + 2) & (w.end > np.arange(7200) - 1)
     assert [f[:2] for f in found] == [(a, b) for a, b in hearing.runs(~covered) if b - a >= 3] and len(found) > 20
+
+
+def test_a_last_word_lasts_as_long_as_its_own_sound_and_not_into_the_noise_after_it():
+    t = np.arange(3 * 16000) / 16000
+    vowel = sum(np.sin(2 * np.pi * 140 * k * t) / k for k in range(1, 20)).astype(np.float32) / 10
+    noise = np.random.default_rng(1).normal(0, 0.2, len(t)).astype(np.float32)
+    for end, after, told in ((1.0, noise, 1.0), (1.9, noise, 1.9), (1.9, noise * 0, 1.9)):  # the word is read as 0.5 to 1.0 s each time
+        sound = np.where(t < end, vowel, after)
+        chance = np.interp(np.arange(len(t) // 512) * 0.032, [0.45, 0.5, end, end + (1.2 if after.any() else 0.05), 3], [0, 1, 1, 0.45, 0])  # falls slowly under noise
+        word = words(("so", 0.5, 1.0, 1))
+        speech.hold(word, chance, sound)
+        assert word[0].end == pytest.approx(told, abs=0.1)

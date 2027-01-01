@@ -59,7 +59,7 @@ def run(job: Job) -> None:
         w.start, w.end = start, start + w.end - w.start
     unknown = {name: [span for part in parts for span in talk.spans(*part)] for name, parts in unknown.items()}
     words = backed(words, chance)
-    hold(words, chance)
+    hold(words, chance, sound)
     prosody.read_numbers(words)
     for name, spans in unknown.items():
         job.warnings.append(f"Someone speaks {name} at {clock(spans)}. Its words are missing: no word recogniser for it here.")
@@ -293,16 +293,36 @@ def backed(words: list[Word], chance: np.ndarray) -> list[Word]:
     return kept
 
 
-def hold(words: list[Word], chance: np.ndarray) -> None:
-    """Lets a drawn-out last word last as long as the voice does."""
+def hold(words: list[Word], chance: np.ndarray, sound: np.ndarray) -> None:
+    """Lets a drawn-out last word last as long as the voice does. The detector goes on into loud noise, so the sound has to stay like the word's own ending."""
     second = RATE / STEP
     for i, w in enumerate(words):
         limit = min(words[i + 1].start - 0.05 if i + 1 < len(words) else len(chance) / second, w.end + 2)
-        at = int(w.end * second)
+        first = at = int(w.end * second)
         while at / second < limit and at < len(chance) and chance[at] > 0.5:
             at += 1
-        if at / second - w.end > 0.25:  # the detector itself lingers for up to 0.1 s
+        if at / second - w.end <= 0.25:  # the detector itself lingers for up to 0.1 s
+            continue
+        same = first
+        for k in np.flatnonzero(alike(sound, first, at) > 0.8) + first:
+            if k > same + 3:
+                break
+            same = k + 1
+        at = at if at - same <= 0.4 * second else same  # the last consonant of a long vowel sounds different
+        if at / second - w.end > 0.25:
             w.end = min(at / second - 0.06, limit)
+
+
+def alike(sound: np.ndarray, first: int, last: int) -> np.ndarray:
+    """How much the colour of the sound in each step from `first` to `last` is like that of the 0.13 s before, 1 for the same."""
+    bank, _ = hearing.mel_bank(RATE, 2 * STEP, 24, 60, 4000)
+    begin = max(first - 4, 0)
+    near = np.pad(sound[max(begin * STEP - STEP // 2, 0) : last * STEP + STEP // 2], (max(STEP // 2 - begin * STEP, 0), 2 * STEP))
+    frames = np.lib.stride_tricks.sliding_window_view(near, 2 * STEP)[::STEP][: last - begin] * np.hanning(2 * STEP)
+    rows = hearing.db(np.square(np.abs(np.fft.rfft(frames, axis=1))) @ bank.T)
+    rows -= rows.mean(1, keepdims=True)
+    ending = rows[: first - begin].mean(0) if first > begin else rows[0]
+    return rows[first - begin :] @ ending / (np.linalg.norm(rows[first - begin :], axis=1) * np.linalg.norm(ending) + 1e-9)
 
 
 def mark_sung(starts: np.ndarray, scores: np.ndarray, lines: list[list[Word]]) -> None:
