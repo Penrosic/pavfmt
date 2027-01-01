@@ -43,6 +43,18 @@ def test_a_start_that_broke_off_is_sure(broken, whole):
     assert told(f"Hello there. {broken} {whole}") == [("start", broken, True)]
 
 
+def test_a_small_word_that_ends_one_thought_and_begins_the_next_is_a_question():
+    assert told("If the cook wants to see you, you go. I, I say so.") == [("stutter", "you,", False), ("stutter", "I,", True)]
+
+
+def test_words_said_three_times_while_looking_for_the_next_one_are_slips():
+    assert [s[2] for s in told("They grow when your when your when your garden is wet.")] == [True, True]
+
+
+def test_an_excuse_about_something_else_is_no_new_take():
+    assert not any(s[2] for s in told("We play. You are right. Sorry, you had no number, that was very odd. We play another game where you get one."))
+
+
 def test_what_is_said_again_after_a_filler_goes_with_it():
     assert told("They had, um, had rented it. Press the, uh, press the key.") == [
         ("stutter", "had, um,", True), ("filler", "um,", True), ("start", "Press the, uh,", True), ("filler", "uh,", True)]  # fmt: skip
@@ -84,6 +96,8 @@ def test_three_takes_leave_the_last():
         "There is no boat because there is no boatman.",
         "Three and one is four. And four and one is five.",
         "A day to be born, and a day to die. |0.7| A day to plant, and a day to dig.",
+        "What do we need to do? We need to sleep more.",
+        "Nobody saw the goat and neither did I. |0.8| And so we went home.",
         "Let me start with a word about my aunt. Hold on to your coats. Sorry for the noise.",
     ],
 )
@@ -107,6 +121,7 @@ def test_a_remark_to_himself_that_repeats_nothing_is_a_question():
         ("What you see is what you see.", "What you see is"),
         ("I know where you went and |0.8| I know where you slept.", "I know where you went and"),
         ("I hope we can, I hope we can.", "I hope we can,"),
+        ("He said that the cow the cow was his.", "the cow"),
     ],
 )
 def test_words_that_may_well_be_meant_are_a_question(text, words):
