@@ -36,6 +36,26 @@ FILLING = set(
     "where when who whom whose what which how why there then than so not no any all some every time moment part scene video clip find show shows shown see seen "
     "say says said talk talks talking talked mention mentions mentioned tell tells told happens someone somebody something".split()
 )
+FAMILIES = """price cost costs fee charge rate|army military troops troop soldier soldiers|hat cap fedora beanie|car vehicle automobile truck van|money cash|doctor physician|child children kid kids|begin start commence|buy purchase bought
+sell sale sold|phone smartphone cellphone mobile telephone|photo picture photograph image|film movie|job work career|house home|big large huge enormous|small little tiny|fast quick rapid speedy|angry mad furious|happy glad joyful
+sad unhappy|ill sick|mistake error fault|answer reply response|ask question|end finish conclude|help assist support|show display|shop store|street road|ship boat vessel|plane airplane aircraft jet|gun rifle weapon pistol|police cop cops officer
+food meal dish|meat beef pork|soccer football|goal score scored|win won victory|lose lost defeat|company firm business|boss manager chief|teacher professor instructor|pupil student|lawyer attorney|letter mail post postal|package parcel
+send ship deliver|delete remove erase|change modify alter|choose select pick|error bug failure|picture image|screen display monitor|laptop computer pc notebook|app application program software|website site webpage|button key|username login
+increase rise rose grow grew growth|decrease fall fell drop dropped decline|transfer wire|train railway rail|taxi cab|flat apartment|holiday vacation|autumn fall|rubbish trash garbage|queue line|lift elevator|petrol gas fuel|sweet candy
+wedding marriage married|baby infant newborn|woman lady female|man guy male|friend buddy pal mate|dad father|mom mum mother|brother sibling|bike bicycle|sofa couch|bag purse handbag|coat jacket|trousers pants|shirt blouse|shoes sneakers boots
+smart clever intelligent|stupid dumb|beautiful pretty gorgeous|funny hilarious|scared afraid frightened|tired exhausted|rich wealthy|poor broke|old elderly|road highway|hill mountain|sea ocean|forest woods|river stream|rain storm|fire flames blaze
+fight battle war|attack assault|law rule regulation|vote election ballot|president leader|country nation|city town|village hamlet|speak talk|shout yell scream|laugh giggle|cry weep|jump leap|run sprint|walk stroll|throw toss|hit strike punch|break smash shatter"""  # what people call the same thing
+VALUES = {  # numbers in words: English, German, Spanish, French
+    word: str(value)
+    for value, row in {
+        0: "zero null cero zéro", 1: "one eins", 2: "two zwei dos deux", 3: "three drei tres trois", 4: "four vier cuatro quatre", 5: "five fünf cinco cinq", 6: "six sechs seis", 7: "seven sieben siete sept", 8: "eight acht ocho huit", 9: "nine neun nueve neuf",
+        10: "ten zehn diez dix", 11: "eleven elf once onze", 12: "twelve zwölf doce douze", 13: "thirteen dreizehn trece treize", 14: "fourteen vierzehn catorce quatorze", 15: "fifteen fünfzehn quince quinze", 16: "sixteen sechzehn dieciséis seize",
+        17: "seventeen siebzehn diecisiete", 18: "eighteen achtzehn dieciocho", 19: "nineteen neunzehn diecinueve", 20: "twenty zwanzig veinte vingt", 30: "thirty dreißig treinta trente", 40: "forty vierzig cuarenta quarante", 50: "fifty fünfzig cincuenta cinquante",
+        60: "sixty sechzig sesenta soixante", 70: "seventy siebzig setenta", 80: "eighty achtzig ochenta", 90: "ninety neunzig noventa", 100: "hundred hundert cien cent", 200: "zweihundert doscientos", 300: "dreihundert trescientos", 400: "vierhundert cuatrocientos",
+        500: "fünfhundert quinientos", 1000: "thousand tausend mil mille",
+    }.items()
+    for word in row.split()
+}  # fmt: skip
 LANES = {  # where things can be found, in the order of equals, and what else these places are called. A search in the pictures themselves would be one more
     "note": "notes seen saw",
     "person": "people name names face faces",
@@ -214,22 +234,50 @@ def bones(word: str) -> str:
     return (plain[:1] if plain[:1] in "why" else "") + re.sub(r"(.)\1+", r"\1", plain.replace("ph", "f").translate(SOUNDS))
 
 
+@cache
+def kin() -> dict[str, set[int]]:
+    """In which families a word is, by its root."""
+    found: dict[str, set[int]] = defaultdict(set)
+    for n, family in enumerate(re.split(r"[|\n]", FAMILIES)):
+        for word in family.split():
+            found[root(word)].add(n)
+    return dict(found)
+
+
+@cache
+def valued(phrase: str) -> str:
+    """A number in words as people read it on a screen: three hundred is 300, ninety one is 91."""
+    out: list[str] = []
+    for word in phrase.split():
+        value, last = VALUES.get(word.lower()), out[-1] if out and out[-1].isdigit() else ""
+        if value and last and (int(value) >= 100 > int(last) or len(last) == 2 and last[-1] == "0" and 0 < int(value) < 10):
+            out[-1] = str(int(last) * int(value) if int(value) >= 100 else int(last) + int(value))
+        else:
+            out.append(value or word)
+    return " ".join(out)
+
+
 def likes(asked: list[str], there: Iterable[str]) -> dict[str, dict[int, float]]:
     """For every word there is, which of the words `asked` for it may stand for, and how surely."""
     meant: dict[str, dict[int, float]] = defaultdict(dict)
-    there = [(word, root(word), letters(word)) for word in there]
+    there = [(word, root(word), letters(word), any(map(str.isdigit, word))) for word in there]
+    families = kin()
     for n, want in enumerate(asked):
+        family = families.get(root(want))
         base, plain, match = root(want), letters(want), SequenceMatcher(None, "", letters(want), autojunk=False)
-        for word, its_base, its_letters in there:
+        number = any(map(str.isdigit, want))
+        for word, its_base, its_letters, its_number in there:
             if word == want:
                 how = 1.0
             elif its_base == base or its_letters == plain:
                 how = 0.95
+            elif family and family & families.get(its_base, set()):
+                how = 0.88
             elif min(len(plain), len(its_letters)) < 4:
                 if len(plain) < 3 or want in FILLING or len(its_letters) < 2 * len(plain) or not its_letters.startswith(plain):
                     continue
                 how = 0.6  # bee in beehives, but also car in carpet
-            elif re.search(r"\d", plain + its_letters):  # another number is another number
+            elif number or its_number:  # another number is another number
                 continue
             elif its_letters.startswith(plain) or len(plain) == len(its_letters) and sorted(plain) == sorted(its_letters):  # the second: two letters have changed places
                 how = 0.8
@@ -499,9 +547,14 @@ def search(books: list[Searched], wanted: list, phrases: list[str]) -> list[Hit]
         there.update(book.count())
 
     def run(phrase: str) -> list[Hit]:
-        asked = Asked(phrase)
-        asked.weigh(there)
-        return merged([hit for book, want in zip(books, wanted) if want for hit in book.hits(asked, want)])
+        found = []
+        for form in dict.fromkeys((phrase, valued(phrase))):
+            asked = Asked(form)
+            asked.weigh(there)
+            for hit in (hit for book, want in zip(books, wanted) if want for hit in book.hits(asked, want)):
+                hit.why = hit.why or (f"“{form}” for “{phrase}”" if form != phrase else "")
+                found.append(hit)
+        return merged(list({(id(h.pack), h.thing.how, h.start, h.end): h for h in sorted(found, key=lambda h: h.score)}.values()))
 
     best: dict[tuple, Hit] = {}
     for hit in (hit for phrase in phrases for hit in run(phrase)):

@@ -214,8 +214,8 @@ def test_a_word_asked_for_twice_has_to_be_there_twice(tmp_path):
 
 def test_a_question_finds_the_one_word_of_it_that_is_there(tmp_path):
     pack = packed(tmp_path, "a.mp4", [*talk("So I sold the boat and bought eleven beehives", 1000), *talk("and that is the end of what they do there", 20_000)]).folder
-    asked = find.find([str(pack), "how many beehives did he purchase last summer"])
-    assert "was not found" in asked and "3.40-3.65" in first(pack, "how many beehives did he purchase last summer") and "(only “beehives” of it)" in asked
+    asked = find.find([str(pack), "how many beehives did he repaint last summer"])
+    assert "was not found" in asked and "3.40-3.65" in first(pack, "how many beehives did he repaint last summer") and "(only “beehives” of it)" in asked
     assert "beehives" in first(pack, "bee")  # only the beginning of a word, so nearest and not sure
     loose = find.find([str(pack), "where", "do", "they", "talk", "about", "the", "boat"]).splitlines()
     assert loose[0].startswith("“boat”: 1 time") and "boat" in loose[1]
@@ -229,3 +229,12 @@ def test_two_places_are_both_searched_and_a_range_the_wrong_way_round_is_refused
             find.find([str(shelf), "kettles", *wrong])
     monkeypatch.chdir(shelf)
     assert "No place was given" in find.find(["bakry", "kettles"]) and "No place was given" not in find.find([str(shelf), "kettles"])
+
+
+def test_other_words_for_the_same_thing(tmp_path):
+    pack = packed(tmp_path, "a.mp4", [*talk("The soldiers drove a truck to the hospital", 1000), *talk("It costs 300 euros and the physician wore a fedora", 20_000)]).folder
+    for asked, sentence in (("army", "soldiers"), ("vehicle", "soldiers"), ("price", "300 euros"), ("three hundred", "300 euros"), ("trescientos", "300 euros"), ("doctor", "300 euros"), ("hat", "300 euros")):
+        line = first(pack, asked)
+        assert line.startswith("1. ") and sentence in line and " for “" in line, (asked, line)  # found, and told which word it was
+    for other in ("navy", "bicycle", "nurse", "glove", "400"):
+        assert "was not found" in find.find([str(pack), other]), other
