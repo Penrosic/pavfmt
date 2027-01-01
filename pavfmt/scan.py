@@ -72,14 +72,16 @@ class Scan:
         self.step[:, :2] *= w / shape[2]
         self.repeat = self._repeats()
 
-    def flow(self, i: int) -> np.ndarray:
-        """How far each corner of the picture went from frame i-1 to i, as shares of the picture's short side."""
-        one, two = self.window(self.ms[i - 1] - 1, self.ms[i] + 1)[2]
+    def lost(self, i: int) -> tuple[float, float]:
+        """Share of the corners of frame i-1 that are nowhere in frame i, and over how much of the height most of them lie. Followed there and back, they do not end where they began."""
+        one, two = self.window(self.ms[i - 1], self.ms[i] + 0.02)[2][-2:]
         points = _View(one, self.luma.shape[2:0:-1]).points
-        if not len(points):
-            return np.zeros(1)
+        if len(points) < 8:
+            return 0.0, 0.0
         there, ok, _ = cv2.calcOpticalFlowPyrLK(one, two, points, None, **LK, maxLevel=3)
-        return np.linalg.norm(there - points, axis=1)[ok.ravel() == 1] / min(one.shape)
+        back, ok2, _ = cv2.calcOpticalFlowPyrLK(two, one, there, points.copy(), **LK, maxLevel=0, flags=cv2.OPTFLOW_USE_INITIAL_FLOW)
+        gone = ((ok & ok2).ravel() == 0) | (np.linalg.norm(back - points, axis=1) >= 0.7)
+        return float(gone.mean()), float(np.ptp(np.percentile(points[gone, 1], (10, 90))) / len(one)) if gone.any() else 0.0
 
     def _stretches(self) -> list[tuple[int, int]]:
         """The video cut at key frames into stretches that can be decoded side by side, as [first, last) frame indexes."""

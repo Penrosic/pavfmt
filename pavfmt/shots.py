@@ -33,6 +33,7 @@ def run(job: Job) -> None:
     found = [film.event("flash", a, b, conf, **data) for a, b, conf, data in flashes]
     found += [film.event("transition", a, b, conf, **data) for a, b, conf, data in joins]
     found += [film.event("cut", t, t, conf, frame=int(t), **data) for t, (conf, data) in sorted(cuts.items())]
+    found += [film.event("gap", t - 2, t + 2, 1.0, what="may be a cut") for t in film.doubts]
     begins = {a for a, _, _, data in joins if data["type"] != "fade_out" and not (data["type"] == "fade_in" and a <= INSERT)}  # the first shot may rise out of black
     for a, b, _, data in joins:
         after = min((t for t in {*cuts, *begins, film.n} if t > a), default=film.n)
@@ -72,6 +73,7 @@ class Film:
         usual = np.median(stands)
         self.rests = stands >= (RESTS if usual >= SLIDES or usual >= RESTS and self.strangers() else max(RESTS, 3 * usual))
         self.slide = self.rests & np.append(False, self.rests[:-1])  # it follows another that stands: what comes before and after has no say in it
+        self.doubts: list[int] = []  # frames that may begin a new shot
         self.arrivals: list[tuple] = []  # what fades in or out on an empty page, which is no join between pictures
         self.leap = np.maximum.reduce([np.abs(self.x), np.abs(self.y), np.abs(scan.step[:, 2])])
 
@@ -470,31 +472,29 @@ class Film:
         leaps = self.leaps(found)
         found = self.settled({t: how for t, how in found.items() if t not in leaps})
         for t in np.flatnonzero(free & (self.scan.diff > 0.7)):
-            if not any(k in found or k in leaps for k in range(t - 2, t + 3)) and self.jumped(int(t)):
-                found[int(t)] = 0.6, {"jump_cut": True}
+            if not any(k in found or k in leaps for k in range(t - 2, t + 3)) and (sure := self.jumped(int(t))):
+                if sure > 0.5:
+                    found[int(t)] = sure, {"jump_cut": True}
+                else:
+                    self.doubts.append(int(t))
         return found
 
-    def jumped(self, t: int) -> bool:
-        """Camera and light stay, but the person is suddenly posed another way: frames were taken out."""
+    def jumped(self, t: int) -> float:
+        """How surely frames were taken out before frame t, 0 to 1: camera and light stay, but all at once much of what is filmed is somewhere else."""
         diff, new = self.scan.diff, np.flatnonzero(~self.scan.repeat)  # beside a copy of itself every picture seems to leap
         at = int(np.searchsorted(new, t))
-        if not 5 <= at < len(new) - 5 or new[at] != t or diff[t] < 2 * np.median(diff[new[[at - 2, at - 1, at + 1, at + 2]]]):
-            return False
-        if self.scan.ms[t] - self.scan.ms[new[at - 1]] > 100:
-            return False  # pictures shown one by one, as in a time lapse, always leap
-        blocks = tiles(self.scan.luma[new[at - 5 : at + 6]])
-        blocks = blocks - blocks.mean(2, keepdims=True)
-        change = np.abs(np.diff(blocks, axis=0)).mean(2)
-        now, beside, usual = change[4], change[[2, 3, 5, 6]].max(0), np.median(np.delete(change, 4, 0), axis=0)
-        leapt = (now >= 1) & (now >= 3 * beside) & (usual >= 0.1)  # drawings and pages are quite still before they change, film never is
-        rows = leapt.reshape(self.scan.luma.shape[1] // BLOCK, -1).any(1)
-        if leapt.mean() < 0.14 or rows.mean() < 0.6:
-            return False  # no wider than a caption
-        one, two = blocks[4][leapt], blocks[5][leapt]
-        alike = np.median((one * two).sum(1) / np.sqrt((one**2).sum(1) * (two**2).sum(1) + 1e-6))
-        mix = np.abs(np.sort(self.scan.luma[t - 1].ravel()).astype(float) - np.sort(self.scan.luma[t].ravel())).mean()
-        # A dropped frame or a sharper key frame changes as much, but moves nothing far.
-        return 0.8 < alike < 0.985 and mix < 0.5 * diff[t] and np.percentile(self.scan.flow(t), 90) > 0.013
+        if not 5 <= at < len(new) - 5 or new[at] != t or self.scan.ms[t] - self.scan.ms[new[at - 1]] > 100:
+            return 0  # pictures shown one by one, as in a time lapse, always leap
+        beside = np.append(new[at - 4 : at], new[at + 1 : at + 5])
+        usual = np.median(diff[beside])
+        if usual < 0.3 or diff[t] < max(8, 2.3 * usual) or self.part[t].mean() < 0.3:
+            return 0  # drawings and pages are quite still before they change, film never is
+        gone, high = self.scan.lost(t)
+        if gone - np.percentile([self.scan.lost(int(k))[0] for k in beside], 75) < 0.15 or high < 0.45:
+            return 0  # a dropped frame or a sharper key frame changes as much, but everything is still there. A caption is less high
+        if self.returns(t):
+            return 0
+        return 0.7 if diff[t] > max(12, 4.5 * usual) else 0.55 if diff[t] > max(12, 3 * usual) else 0.5
 
     def settled(self, found: dict[int, tuple[float, dict]]) -> dict[int, tuple[float, dict]]:
         """Several cuts with no picture at rest between them are one upheaval: a cut only if another scene comes out of it."""

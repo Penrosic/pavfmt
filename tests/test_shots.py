@@ -150,6 +150,23 @@ def test_pictures_swapped_in_a_frame_that_stays_are_cuts(tmp_path):
     assert [e[1] for e in found(tmp_path / "a.mp4", frames)[0] if e[0] == "cut"] == list(range(4, 48, 4))
 
 
+def test_frames_taken_out_before_a_still_camera_are_a_jump_cut_and_quick_hands_are_none(tmp_path):
+    """Somebody talks in a room that stays just as it is. Suddenly head, arms and body are somewhere else."""
+    room, rng = view(textured(70)), np.random.default_rng(4)
+    looks = [[cv2.GaussianBlur(view(textured(80 + n), 1 + 0.06 * place), (0, 0), 9) for n in range(2)] for place in range(2)]
+
+    def talks(k, place=0):
+        frame = room.copy()
+        for n, (x, y, w, h) in enumerate(((150, 150, 180, 160), (60, 320, 360, 260))):
+            left, top = x + round(9 * np.sin(k / 5 + n)) + 22 * place * (1 - 2 * n), y + round(6 * np.cos(k / 4)) + 16 * place
+            frame[top : top + h, left : left + w] = looks[place][n][y : y + h, x : x + w]
+        return np.clip(frame + rng.normal(0, 2, frame.shape), 0, 255).astype(np.uint8)
+
+    (cut,) = [e for e in found(tmp_path / "a.mp4", [talks(k) for k in range(25)] + [talks(k, 1) for k in range(25, 50)])[0] if e[0] == "cut"]
+    assert cut[1] == 25 and cut[3]["jump_cut"]
+    assert not [e for e in found(tmp_path / "b.mp4", [talks(k + 3 * (20 < k < 26) * (k - 20) / 2) for k in range(50)])[0] if e[0] == "cut" or e[3].get("what") == "may be a cut"]
+
+
 def test_a_cut_amid_quick_action_is_found(tmp_path):
     def action(seed, k):
         frame = view(textured(seed), dx=8 * k - 80)
