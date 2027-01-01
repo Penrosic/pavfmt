@@ -7,7 +7,7 @@
 The first command prints where something new may begin, each with the words said from there. Pauses, titles, music and words say where; you say what is a chapter:
 
 1. Read from top to bottom. A chapter begins where the subject changes, at the piece in which the new one is opened ("so how do we ..."), not where it is well under way. `*` is a hint and no more.
-2. Take about as many as it names, more only where the talk lists things one by one. Leave out short turns: nobody jumps to them.
+2. Take about as many as it names, never more than it allows. Leave out short turns and examples: nobody jumps to them.
 3. Titles say in up to seven words what is told there, in the language of the talk: "Choosing the pot", not "Part 2" or "Introduction to the topic".
 4. Run the second command with all of them. It refuses what video platforms refuse: the first at 0:00, at least three, each 10 seconds or longer.
 

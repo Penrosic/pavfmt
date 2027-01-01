@@ -114,7 +114,7 @@ def chapters(timeline: dict) -> str:
     length = source["duration"]
     if length < FEWEST * LEAST or not found:
         return ""
-    count = max(4, round(2.2 * sqrt(length / 60_000)))  # as many as makers set
+    count = max(4, round(1.8 * sqrt(length / 60_000)))  # as many as the makers of public talks set: 7 for a quarter of an hour, 14 for an hour
     places = best(found, round(length / max(EVERY, length / MOST)), APART)
     likely = {n for n in best(found, count, max(LEAST, length / 4 / count))} | {n for n in places if found[n].title}
     begins = sorted({0, *places, *likely})
@@ -129,7 +129,7 @@ def chapters(timeline: dict) -> str:
     few = "" if sum(len(i.text) for i in found) * 60_000 / length > 100 else "\nLittle is said here: look on the sheets and in the brief what each part shows."
     return (
         f"{source['file']} in {len(rows)} pieces, each with its first words. `*`: pause, words, title or music speak most for something new there.\n"
-        f"Choose {max(FEWEST, round(0.7 * count))} to {round(1.2 * count)} where a new subject begins that somebody would jump to, with or without a `*`, and write a title for each. "
+        f"Choose about {count}, no more than {round(1.3 * count)}, where a new subject begins that somebody would jump to, with or without a `*`, and write a title for each. "
         f"Keep the times as they stand. The first is at 0:00, and each lasts {LEAST // 1000} s or longer: video platforms take no others.{few}\n\n" + "\n".join(rows)
     )
 
