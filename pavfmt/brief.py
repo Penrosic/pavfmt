@@ -716,7 +716,10 @@ class Brief:
                 named[p.get("where", "picture")].append(f"{p['person']}{self.name('person', p['person'])}")
         found = [f"person {', '.join(ids)} {'in' if place == 'centre' else 'on'} the {place}" for place, ids in named.items()]
         others = d.get("faces", 0) - sum(map(len, named.values()))
-        return found + ([many(others, "more face" if found else "face")] if others > 0 else [])
+        found += [many(others, "more face" if found else "face")] if others > 0 else []
+        if come := d.get("passing"):
+            found.append(f"faces come and go, {'one' if come['most'] == 1 else 'up to ' + str(come['most'])} at a time, the largest {'in' if come['where'] == 'centre' else 'on'} the {come['where']} at {clock(come['largest'])}")
+        return found
 
     def notice(self, e: dict) -> float:
         """How much of what a viewer notices this is, near 1 for a whole-picture event, by size, way and change of size."""
@@ -1207,7 +1210,7 @@ class Brief:
         during = lambda s: said[bisect_right(ends, s["start"]) : bisect_left(starts, s["end"])]
         inside = lambda s: sum(min(e["end"], s["end"]) - max(e["start"], s["start"]) for e in during(s))
         heard = [s for s in self.shots if inside(s) > 300]
-        unseen = [s["id"] for s in heard if not s["data"].get("faces")]
+        unseen = [s["id"] for s in heard if not s["data"].get("faces") and "passing" not in s["data"]]
         if not self.faces or not unseen:  # that no face was found at all is said elsewhere
             return ""
         return ", no face found meanwhile" if len(unseen) == len(heard) else f", no face found meanwhile in {self.row(unseen)}"

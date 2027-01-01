@@ -1,7 +1,9 @@
+from types import SimpleNamespace
+
 import numpy as np
 
 from pavfmt.core import Event
-from pavfmt.people import Face, _describe, _name, _near, _size
+from pavfmt.people import Face, _describe, _joined, _moments, _name, _near, _passing, _size
 
 
 def face(x, y, size, mark=None) -> Face:
@@ -55,3 +57,26 @@ def test_no_size_is_told_when_the_picture_is_not_about_the_person():
     shot = Event("picture", "shot", 0, 1000)
     _describe(shot, [face(60, 800, 100)], screen, 1)
     assert shot.data["faces"] == 1 and "size" not in shot.data
+
+
+def piece(looks, mark, x=100, size=60, score=0.9) -> Face:
+    return Face([np.array([x, 100, size * 0.8, size, *[0.0] * 10, score])] * len(looks), [np.array(mark, float)], looks=list(looks))
+
+
+def test_a_long_shot_is_looked_at_once_a_second_and_a_very_long_one_within_bounds():
+    job = SimpleNamespace(media=SimpleNamespace(times=np.arange(0, 4_000_000, 40.0)))
+    looks = lambda seconds, gap: len(_moments(job, Event("picture", "shot", 0, seconds * 1000), gap))
+    assert (looks(0.3, 1000), looks(8, 1000), looks(34, 1000), looks(3600, 15_000)) == (1, 8, 34, 240)
+
+
+def test_somebody_who_walks_on_between_two_looks_stays_one_person():
+    one, two = [1, 0.1, 0], [0, 1, 0.1]
+    faces = _joined([piece([0, 1], one), piece([0, 1, 2, 3], two, 300), piece([3, 4], one, 500), piece([2, 3], two, 700)])
+    assert sorted(f.looks for f in faces) == [[0, 1, 2, 3], [0, 1, 3, 4], [2, 3]]  # the last is there together with its like
+
+
+def test_passers_by_are_told_when_more_than_one_look_shows_them():
+    times, picture = [500.0, 1500.0, 2500.0], np.array([0, 0, 640, 360])
+    crowd = [piece([0], [1, 0]), piece([1], [0, 1], 20, 90), piece([1], [1, 1], 400)]
+    assert _passing(crowd, times, picture) == {"most": 2, "largest": 1500.0, "where": "left"}
+    assert _passing(crowd[:1], times, picture) == {} == _passing([piece([0, 1], [1, 0], score=0.75)], times, picture)

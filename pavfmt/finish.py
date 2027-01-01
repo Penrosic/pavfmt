@@ -55,6 +55,8 @@ def describe(job: Job, scan: Scan) -> None:
             if shot.data.get("camera") in ("sways", "drifts"):  # no hand holds a camera there
                 del shot.data["camera"]
                 shot.data.pop("sway", None)
+            for face in shot.data.get("people") or []:
+                face["person"] = 0  # drawn faces are too alike to say which are the same
         for move in job.of("camera"):
             if move.data.get("made_by") == "camera":
                 del move.data["made_by"]

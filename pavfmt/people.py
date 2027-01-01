@@ -26,13 +26,17 @@ SAME = 0.4  # likeness of two faces above which they are one person
 MAYBE, SURE = 0.7, 0.8  # what the finder must score: turned faces lie between the two, and once in a while a round thing
 
 
+LOOKS = 240  # in a whole video, so that a long one costs no more than a few seconds
+
+
 @dataclass
 class Face:
-    """One face over the frames of a shot. Rows are what the finder returns: box, five landmarks, confidence."""
+    """One face over the frames of a shot. Rows are what the finder returns: box, five landmarks, confidence. `looks` are the numbers of the frames it was in."""
 
     rows: list[np.ndarray]
     marks: list[np.ndarray] = field(default_factory=list)
     person: int = 0
+    looks: list[int] = field(default_factory=list)
 
     @property
     def box(self) -> np.ndarray:
@@ -48,37 +52,44 @@ def run(job: Job) -> None:
     media, shots = job.media, job.of("shot")
     if not shots:
         return
-    picks = {i: n for n, shot in enumerate(shots) for i in _moments(job, shot)}
+    gap = max(1000, sum(shot.end - shot.start for shot in shots) / LOOKS)
+    picks = {i: n for n, shot in enumerate(shots) for i in _moments(job, shot, gap)}
     ratio = min(1, SIDE / max(media.width, media.height))
     cv2.utils.logging.setLogLevel(cv2.utils.logging.LOG_LEVEL_ERROR)  # it warns about a GPU nobody asked for
     finder = cv2.FaceDetectorYN.create(str(models.fetch(*FIND)), "", (320, 320), MAYBE, 0.3, 50)
     teller = cv2.FaceRecognizerSF.create(str(models.fetch(*TELL)), "")
     seen: list[list[Face]] = [[] for _ in shots]
-    looked = [0] * len(shots)
+    looked: list[list[float]] = [[] for _ in shots]
     for frame in media.frames(width=round(media.width * ratio), pick=set(picks)):
         n, bgr = picks[frame.index], frame.image[..., ::-1].copy()
-        looked[n] += 1
+        look = len(looked[n])
+        looked[n].append(frame.ms)
         finder.setInputSize(bgr.shape[1::-1])
         rows = finder.detect(bgr)[1]
         for row in rows if rows is not None else ():
-            face = next((f for f in seen[n] if _near(f.rows[-1], row)), None)
+            face = next((f for f in seen[n] if look not in f.looks and _near(f.rows[-1], row)), None)
             if not face:
                 face = Face([])
                 seen[n].append(face)
             face.rows.append(row)
+            face.looks.append(look)
             if row[3] > 28 and len(face.marks) < 4:
                 face.marks.append(teller.feature(teller.alignCrop(bgr, row)).ravel().copy())
-    _name(seen)
-    for shot, faces, tries in zip(shots, seen, looked):
-        steady = [f for f in faces if f.stays(tries)]
-        _describe(shot, sorted(steady, key=lambda f: -f.box[3]), inside_bars(job, shot.start, shot.end), 1 / ratio)
-    if not any(s.data.get("faces") for s in shots):
+    seen = [_joined(faces) for faces in seen]
+    steady = [[f for f in faces if f.stays(len(times))] for faces, times in zip(seen, looked)]
+    _name(steady)
+    for shot, faces, stay, times in zip(shots, seen, steady, looked):
+        picture = inside_bars(job, shot.start, shot.end)
+        _describe(shot, sorted(stay, key=lambda f: -f.box[3]), picture, 1 / ratio)
+        if passing := _passing([f for f in faces if not any(f is s for s in stay)], times, picture * ratio):
+            shot.data["passing"] = passing
+    if not any(s.data.get("faces") or "passing" in s.data for s in shots):
         job.absent.append(f"No faces large and clear enough to be told: {len(picks)} frames were searched, at least one per shot.")
 
 
-def _moments(job: Job, shot: Event) -> list[int]:
-    """Frames spread over the shot, about one a second, away from its edges."""
-    count = int(np.clip(round((shot.end - shot.start) / 1000), 1, 8))
+def _moments(job: Job, shot: Event, gap: float) -> list[int]:
+    """Frames spread over the shot, one every `gap` ms, away from its edges."""
+    count = max(1, round((shot.end - shot.start) / gap))
     at = shot.start + (shot.end - shot.start) * (np.arange(count) + 0.5) / count
     return sorted({int(i) for i in np.searchsorted(job.media.times, at).clip(0, len(job.media.times) - 1)})
 
@@ -86,6 +97,35 @@ def _moments(job: Job, shot: Event) -> list[int]:
 def _near(a: np.ndarray, b: np.ndarray) -> bool:
     middle = np.abs(a[:2] + a[2:4] / 2 - b[:2] - b[2:4] / 2)
     return bool((middle < 0.8 * np.maximum(a[2:4], b[2:4])).all() and 0.5 < a[3] / b[3] < 2)
+
+
+def _joined(faces: list[Face]) -> list[Face]:
+    """Somebody who walked on between two looks is still one face: pieces that are alike and never there together are put together."""
+    faces = list(faces)
+    while True:
+        pairs = [(_alike(a.marks, b.marks), i, j) for i, a in enumerate(faces) for j, b in enumerate(faces[:i]) if a.marks and b.marks and not {*a.looks} & {*b.looks}]
+        alike, i, j = max(pairs, default=(0, 0, 0))
+        if alike <= SAME:
+            return faces
+        one, two = faces[j], faces.pop(i)
+        order = np.argsort(one.looks + two.looks)
+        rows, looks = one.rows + two.rows, one.looks + two.looks
+        one.rows, one.looks, one.marks = [rows[k] for k in order], [looks[k] for k in order], one.marks + two.marks
+
+
+def _alike(one: list[np.ndarray], two: list[np.ndarray]) -> float:
+    a, b = (np.sum([m / np.linalg.norm(m) for m in marks], axis=0) for marks in (one, two))
+    return float(a @ b / np.linalg.norm(a) / np.linalg.norm(b))
+
+
+def _passing(faces: list[Face], times: list[float], picture: np.ndarray) -> dict:
+    """Faces that come and go: the most at once, and when and where the largest was. A single look at one could be a mistake."""
+    sure = [(row, look) for f in faces for row, look in zip(f.rows, f.looks) if row[14] >= SURE]
+    at_once = np.bincount([look for _, look in sure], minlength=1)
+    if (at_once > 0).sum() < 2:
+        return {}
+    row, look = max(sure, key=lambda r: r[0][3])
+    return {"most": int(at_once.max()), "largest": round(times[look], 1), "where": _where(row[0] + row[2] / 2, picture[0], picture[2] - picture[0])}
 
 
 def _name(seen: list[list[Face]]) -> None:

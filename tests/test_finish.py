@@ -75,13 +75,13 @@ def test_a_drawn_film_is_told_as_a_whole_and_in_a_filmed_one_only_pages_are():
     assert told(scan([*crowd(2), *page(), *crowd(3)]), 40, 80, texts=[text]) == [None, "page", None]
 
 
-def test_nobody_holds_a_camera_in_a_drawn_film():
+def test_nobody_holds_a_camera_or_has_a_face_of_his_own_in_a_drawn_film():
     for frames, held in ((page(), False), (crowd(2), True)):
         s = scan(frames)
-        shot = Event("picture", "shot", 0, 40 * MS, data={"camera": "sways", "sway": {"across": 9}})
+        shot = Event("picture", "shot", 0, 40 * MS, data={"camera": "sways", "sway": {"across": 9}, "people": [{"person": 3}]})
         tilt = Event("picture", "camera", 0, 30 * MS, data={"move": "tilt_up", "made_by": "camera", "evidence": "it sways"})
         finish.describe(job(s, shot, tilt), s)
-        assert ("camera" in shot.data, "sway" in shot.data, "made_by" in tilt.data) == (held,) * 3
+        assert ("camera" in shot.data, "sway" in shot.data, "made_by" in tilt.data, shot.data["people"][0]["person"] > 0) == (held,) * 4
 
 
 def test_bars_and_missing_colour():
