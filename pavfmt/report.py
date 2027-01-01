@@ -25,7 +25,7 @@ from .brief import FULL, SEEN, UNSURE, Brief, called, doubt, many, render, span
 from .pack import Pack, write
 
 LANES = {
-    "move": ("camera", "move", "appear", "vanish", "change", "freeze", "speed", "flash", "transition"),
+    "move": ("click", "camera", "move", "appear", "vanish", "change", "freeze", "speed", "flash", "transition"),
     "text": ("text",),
     "said": ("speech", "overlap", "singing"),
     "sound": ("effect", "ambience", "duck", "silence", "fade_in", "fade_out"),

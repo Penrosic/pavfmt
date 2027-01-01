@@ -22,7 +22,7 @@ if TYPE_CHECKING:  # so that `at` and `note` answer at once
 
     from .core import Event, Job
 
-NEXT = {"shots": ("motion", "text", "people"), "speech": ("music",), "music": ("sound",)}  # analysers that build on another
+NEXT = {"shots": ("motion", "text", "people", "pointer"), "speech": ("music",), "music": ("sound",)}  # analysers that build on another
 AHEAD = {"text": "shots", "music": "speech", "sound": "speech"}  # analysers with a part `ahead` that needs no other, begun beside these
 QUICK = {"shots": ("glimpse",)}, {"glimpse": "shots"}  # the same two for a quick look, which has "heard" for "speech"
 NEEDS = {"heard": ("mono16", "sound"), "shots": ("scan", "pictures"), "speech": ("mono16", "sound")}  # what they all read first
@@ -244,7 +244,7 @@ def measure(job: Job, video: Path, folder: Path, quick: bool = False) -> dict:
             if beside in names and not (saved / f"{name}.json").is_file():
                 early.submit(lambda name=name: job.once(import_module(f".{name}", __package__).ahead))  # what fails here fails again in its stage, which says so
         run_all(job, names, saved, mark, done, after)
-    from . import captions, finish as shots_made, names as called, script, text  # not before the pictures are being read: text loads a lot
+    from . import captions, finish as shots_made, names as called, pointer, script, text  # not before the pictures are being read: text loads a lot
 
     if quick:
         import_module(".glimpse", __package__).captions(job)
@@ -254,6 +254,7 @@ def measure(job: Job, video: Path, folder: Path, quick: bool = False) -> dict:
         ("Taking misheard words from the captions", captions.run),
         ("Measuring how the shots were made and how it ends", shots_made.run),
         ("Telling the texts of drawn shots", text.drawn),
+        ("Telling what the mouse pointer clicked", pointer.clicks),
         ("Leaving out what only the camera or the light did", sift),
         ("Telling a blur from a fade", soften),
         ("Telling who is who", called.run),

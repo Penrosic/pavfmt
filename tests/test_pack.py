@@ -89,7 +89,7 @@ def test_brief_never_claims_what_was_not_measured():
     made["source"]["measured"] = ["shots"]
     text = brief.render(made, [])
     assert "no speech" not in text and "sound effect" not in text.split("## Limits")[0]
-    assert "Not measured: camera and motion, words on screen, people and faces, speech, music, sound effects" in text
+    assert "Not measured: camera and motion, words on screen, people and faces, the mouse pointer, speech, music, sound effects" in text
 
 
 def test_where_music_can_be_cut_is_told_once():
@@ -633,12 +633,12 @@ def test_a_failing_analyser_leaves_a_warning_and_the_rest_goes_on(tmp_path, monk
     def text(job):
         job.events.append(Event("text", "text", 1, 2))
 
-    parts = {".shots": shots, ".motion": broken, ".text": text, ".people": people}
+    parts = {".shots": shots, ".motion": broken, ".text": text, ".people": people, ".pointer": lambda job: None}
     monkeypatch.setattr(cli, "import_module", lambda name, _: SimpleNamespace(run=parts[name]))
     side, done = SimpleNamespace(events=[], absent=[], warnings=[], scan=None, alone=False), []
     cli.run(side, ("shots",), tmp_path, "mark", done)
     assert [e.kind for e in side.events] == ["shot", "text"] and side.events[0].data == {"n": 1, "faces": 2}
-    assert done[0] == "shots" and set(done) == {"shots", "text", "people"} and side.absent == ["cuts"]
+    assert done[0] == "shots" and set(done) == {"shots", "text", "people", "pointer"} and side.absent == ["cuts"]
     assert side.warnings == ["Measuring camera and motion failed: RuntimeError: no luck"]
 
     def motion(job):
@@ -688,7 +688,7 @@ def test_no_speech_is_said_only_when_nobody_speaks():
 
 def test_a_silent_file_is_not_called_unmeasured():
     made = timeline(SHOTS, absent=["a sound track"])
-    made["source"] |= {"sound": False, "measured": ["shots", "motion", "text", "people"]}
+    made["source"] |= {"sound": False, "measured": ["shots", "motion", "text", "people", "pointer"]}
     assert "Not measured" not in brief.render(made, []) and "no sound track" in brief.render(made, [])
 
 
@@ -1183,7 +1183,7 @@ def test_a_stage_that_ran_out_of_memory_runs_again_by_itself(tmp_path, monkeypat
     monkeypatch.setattr(cli, "import_module", lambda name, _: stage(name[1:]))
     job = SimpleNamespace(events=[], absent=[], warnings=[], scan=None, mono16=None, alone=False)
     cli.run_all(job, ("shots", "speech"), tmp_path, "mark", done := [])
-    assert {e.kind for e in job.events} == {"shots", "motion", "text", "speech", "music", "sound"} == set(done) and len(done) == 6
+    assert {e.kind for e in job.events} == {"shots", "motion", "text", "pointer", "speech", "music", "sound"} == set(done) and len(done) == 7
     assert len(job.warnings) == 1 and "a fault of its own" in job.warnings[0]
     assert [name for name, alone, _ in ran if alone] == ["text", "people", "speech", "music", "sound"] and ("music", True, ["speech"]) in ran  # what built on the words starts over
 

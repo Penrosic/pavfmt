@@ -64,6 +64,7 @@ STAGES = {
     "motion": "camera and motion",
     "text": "words on screen",
     "people": "people and faces",
+    "pointer": "the mouse pointer",
     "speech": "speech",
     "music": "music",
     "sound": "sound effects",
@@ -181,6 +182,10 @@ def tell(e: dict, link: str = "", where=box, way=way) -> str:
         if "series" in d:
             n, of = d["series"]
             parts.append(f"first of {of} alike, {d['gap']} ms apart" if n == 1 else f"{n} of {of}")
+    elif kind == "click":
+        parts.append(pressed(d))
+    elif kind == "pointer":
+        parts.append(f"the pointer rests {_target(d)}")
     elif kind == "transition":
         tone = f" {'to' if d.get('type') == 'fade_out' else 'from'} {d['colour']}" if d.get("colour") else ""
         tone += " into a blur" if d.get("blur") else ""
@@ -269,6 +274,22 @@ def tell(e: dict, link: str = "", where=box, way=way) -> str:
     return ", ".join(p for p in parts if p) + doubt(e)
 
 
+def _target(d: dict) -> str:
+    """Where the pointer is: its place, and the words there."""
+    words = next((f" {how} “{named(d[how])}”" for how in ("on", "near") if how in d), "")
+    return f"{'about' if d.get('about') else 'at'} {d['place'][0]},{d['place'][1]}{words}"
+
+
+def pressed(d: dict) -> str:
+    """A click, and what came of it."""
+    answer = "nothing changes"
+    if d["after"] is not None:
+        what = " and ".join(f"“{named(t)}”" for t in d["shows"]) + (" appear" if len(d["shows"]) > 1 else " appears") if "shows" in d else f"{d['changes']} changes"
+        answer = f"{what} {d['after'] / 1000:.1f} s later" if d["after"] >= 50 else f"{what} at once"
+    later = f", then “{named(d['then'][1])}” {d['then'][0] / 1000:.1f} s later" if "then" in d else ""
+    return f"{'double ' * bool(d.get('double'))}click {_target(d)}, {answer}{later}"
+
+
 def called(name: str) -> str:
     """A name as names are written, though its plate is in capitals."""
     return name.title() if name.isupper() else name
@@ -322,6 +343,8 @@ def beside(link: dict, picture: dict, into: str = "", where=box) -> str:
     moment = {"start": kind, "middle": "transition"}.get(link["moment"], link["moment"])
     if kind == "cut":
         what, link_word = f"the cut{into}", "on"
+    elif kind == "click":
+        return "the pointer clicks"
     elif moment == "transition" and kind == "transition":
         what, link_word = f"the middle of the {tell(picture)}{into}", "in"
     elif moment in ("flash", "zoom", "camera", "transition"):
@@ -717,7 +740,7 @@ class Brief:
 
     def block(self, shot: dict) -> str:
         lines = [self.heading(shot)]
-        for name, lane in (("picture", self.picture), ("text", self.text), ("said", self.said), ("sound", self.sound)):
+        for name, lane in (("picture", self.picture), ("pointer", self.pointer), ("text", self.text), ("said", self.said), ("sound", self.sound)):
             found = lane(shot)
             if found:
                 lines.append(f"  {name}: " + " · ".join(found))
@@ -811,6 +834,14 @@ class Brief:
         if len(keep) < len(things):
             found.append(many(len(things) - len(keep), "smaller movement"))
         return found
+
+    def pointer(self, shot: dict) -> list[str]:
+        """What is clicked, and where the pointer stays longer without a click."""
+        clicks = self.within(shot, "click")
+        rests = [e for e in self.within(shot, "pointer") if e["end"] - e["start"] > 1500 and e["conf"] >= UNSURE and "on" in e["data"] and not any(e["start"] - 200 < c["start"] < e["end"] + 200 for c in clicks)]
+        told = clicks[: 40 if self.detail > 1 else 12] + (rests[:6] if self.detail > 1 else [])
+        found = [f"{clock(e['start']) if e['kind'] == 'click' else span(e)} {tell(e)}" for e in sorted(told, key=lambda e: e["start"])]
+        return found + ([many(len(clicks) - 40, "more click")] if len(clicks) > 40 and self.detail > 1 else [])
 
     def people(self, d: dict) -> list[str]:
         """Who is where. In a crowd only those who come back are named, and faces too small to be known again are counted."""
@@ -1480,7 +1511,7 @@ def _write(timeline: dict, findings: list[dict], detail: int, part: int | None =
         out.append("## Timeline\n" + usual + "\n".join(b.block(s) for s in b.told_shots))
     out += ["## Patterns\n" + "\n".join(p)] if (p := b.patterns()) else []
     out += ["## Looked for, not found\n" + _absent(timeline["absent"])] if timeline.get("absent") else []
-    silent = ("speech", "music", "sound") if not b.source["sound"] else () if b.source.get("picture", True) else ("shots", "motion", "text", "people")
+    silent = ("speech", "music", "sound") if not b.source["sound"] else () if b.source.get("picture", True) else ("shots", "motion", "text", "people", "pointer")
     missing = [name for stage, name in STAGES.items() if stage not in b.measured and stage not in silent]
     limits = [f"- Not measured: {', '.join(missing)}. Nothing here says whether the video has them."] if missing and not b.quick else []
     limits += [f"- {w}" for w in timeline.get("warnings", [])]

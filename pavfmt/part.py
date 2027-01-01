@@ -15,7 +15,7 @@ from .times import within
 
 AROUND = 5000  # ms before and after the part
 FRAME = 1000  # ms. A picture that stays longer stands still
-TIMES = {"at", "end", "jumps", "largest", "loudest", "onset", "peak", "seen", "start", "swaps"}  # what an event's data names a moment by
+TIMES = {"at", "end", "jumps", "largest", "left", "loudest", "onset", "peak", "seen", "start", "swaps"}  # what an event's data names a moment by
 
 
 class Part:

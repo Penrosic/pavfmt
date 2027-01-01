@@ -28,7 +28,7 @@ UNLIKELY = {
     "whoosh": {"transition": 0, "cut": 0, "peak": 0, "zoom": 0, "appear": 0.15, "stop": 0.3, "change": 0.3},
     "riser": {"cut": 0, "transition": 0, "flash": 0, "appear": 0.15, "stop": 0.3},
     "impact": {"stop": 0, "cut": 0, "flash": 0, "appear": 0.05, "zoom": 0.05, "transition": 0.1},
-    "click": {"change": 0, "appear": 0, "stop": 0.05, "cut": 0.15},
+    "click": {"click": 0, "change": 0, "appear": 0, "stop": 0.05, "cut": 0.15},
     "pop": {"appear": 0, "change": 0.05, "cut": 0.15, "stop": 0.1},
 }
 
@@ -57,7 +57,7 @@ def anchors(events: list[Event]) -> list[tuple[float, str, Event]]:
 
 def pair_effects(events: list[Event], length: float) -> list[dict]:
     """Give each sound effect the picture event it most likely belongs to, with the runners-up."""
-    moments = anchors(events)
+    moments = sorted([*anchors(events), *((e.start, "click", e) for e in events if e.kind == "click")], key=lambda a: a[0])
     times = [m[0] for m in moments]
     crowd = len(set(np.round(times, -1))) / max(length, 1)
     links = []
@@ -203,7 +203,8 @@ def habits(links: list[dict], events: list[Event]) -> list[dict]:
     shape = {e.id: e.data.get("shape", "other") for e in events if e.kind == "effect"}
     groups = defaultdict(list)
     for link in links:
-        groups[shape[link["sound"]], link["moment"]].append(link["offset"])
+        if link["moment"] != "click":  # its time was taken from the sound
+            groups[shape[link["sound"]], link["moment"]].append(link["offset"])
     rows = []
     for (sound, moment), offsets in groups.items():
         middle = median(offsets)

@@ -1,0 +1,203 @@
+from types import SimpleNamespace
+
+import cv2
+import numpy as np
+import pytest
+
+from pavfmt import brief, links, pointer
+from pavfmt.core import Event
+from pavfmt.media import Frame
+
+MS = 1000 / 30
+SIZE = 720, 1280
+
+
+def page(*words, grey=245):
+    image = np.full(SIZE, grey, np.uint8)
+    for text, x, y in words:
+        cv2.putText(image, text, (x, y), cv2.FONT_HERSHEY_SIMPLEX, 0.8, 255 - grey, 2, cv2.LINE_AA)
+    return image
+
+
+def with_arrow(image, x, y, tall=24, dark=False):
+    image, outline = image.copy(), np.array([(0, 0), (0, 0.87), (0.21, 0.69), (0.35, 1), (0.48, 0.94), (0.34, 0.64), (0.62, 0.64)])
+    points = [((outline * tall + (x, y)) * 16).round().astype(np.int32)]
+    cv2.fillPoly(image, points, 0 if dark else 255, cv2.LINE_AA, 4)
+    cv2.polylines(image, points, True, 255 if dark else 0, 1, cv2.LINE_AA, 4)
+    return image
+
+
+class Film:
+    """A screen recording from a list of (frames, page, where the pointer goes to)."""
+
+    def __init__(self, *parts, start=(200, 500), dark=False, arrow=with_arrow):
+        at, self.images = np.array(start, float), []
+        for count, image, to in parts:
+            goal = np.array(to or at, float)
+            for k in range(count):
+                share = (k + 1) / count
+                self.images.append(arrow(image, *(at + (goal - at) * share * share * (3 - 2 * share)), dark=dark))
+            at = goal
+        self.times, self.frame_ms, self.keys = np.arange(len(self.images)) * MS, MS, np.zeros(1)
+        (self.height, self.width), self.duration_ms = self.images[0].shape, len(self.images) * MS
+        small = np.stack([cv2.resize(i, (480, 270), interpolation=cv2.INTER_AREA) for i in self.images])
+        gaps = np.abs(np.diff(small.astype(int), axis=0, prepend=small[:1]))
+        self.scan = SimpleNamespace(ms=self.times, small=small, step=np.zeros((len(small), 4)), change=gaps.max((1, 2)).astype(float), diff=gaps.mean((1, 2)))
+        self.scan.window = lambda a, b: (None, None, small[(self.times >= a - 0.01) & (self.times < b - 0.01)], self.width / 480)
+
+    def frames(self, pick, fmt, width):
+        return (Frame(i, float(self.times[i]), self.images[i]) for i in sorted(pick))
+
+    def job(self, *events):
+        job = SimpleNamespace(media=self, scan=self.scan, events=list(events), absent=[])
+        job.of = lambda *kinds: sorted((e for e in job.events if e.kind in kinds), key=lambda e: e.start)
+        pointer.run(job)
+        return job
+
+
+LIST, DONE = page(("Save", 900, 200), ("Cancel", 900, 300)), page(("Save", 900, 200), ("Cancel", 900, 300), ("All saved", 300, 600))
+
+
+@pytest.mark.parametrize("dark", [False, True])
+def test_a_pointer_is_followed_to_where_it_rests(dark):
+    job = Film((15, LIST, None), (20, LIST, (920, 190)), (30, LIST, None), (20, LIST, (500, 620)), (15, LIST, None), dark=dark).job()
+    rests = job.of("pointer")
+    assert [r.data["shape"] for r in rests] == ["arrow"] * 3
+    for rest, place in zip(rests, [(200, 500), (920, 190), (500, 620)]):
+        assert np.abs(np.subtract(rest.data["place"], place)).max() <= 3
+    assert abs(rests[1].start - 35 * MS) < 120 and abs(rests[1].end - 65 * MS) < 160
+    assert rests[1].data["from"] == rests[0].data["place"]
+
+
+def test_a_ball_and_a_button_that_grows_are_no_pointer():
+    def ball(image, x, y, dark):
+        return cv2.circle(image.copy(), (round(x), round(y)), 12, 40, -1, cv2.LINE_AA)
+
+    assert not Film((15, LIST, None), (20, LIST, (920, 190)), (20, LIST, None), (20, LIST, (300, 620)), arrow=ball).job().events
+
+
+def test_a_page_that_changes_under_a_resting_pointer_does_not_move_it():
+    other = page(("Another page", 100, 100), ("with other words", 400, 400), ("and more of them", 700, 300), grey=20)
+    rests = Film((15, LIST, None), (20, LIST, (920, 190)), (20, LIST, None), (30, other, None), (20, other, (300, 300)), (10, other, None)).job().of("pointer")
+    assert [r.data["place"][0] // 10 for r in rests] == [20, 92, 30]
+
+
+def text(words, start, end, box, **more):
+    return Event("text", "text", start, end, data={"text": words, "box": box, "height": 20, "role": "ui"} | more)
+
+
+def sound(at, shape="click"):
+    return Event("sound", "effect", at, at + 20, data={"shape": shape})
+
+
+def told(film, *events):
+    job = film.job(*events)
+    pointer.clicks(job)
+    return job, [(round(e.start), e.data) for e in job.of("click")]
+
+
+def clicked(after=15):
+    return Film((15, LIST, None), (20, LIST, (920, 190)), (after, LIST, None), (30, DONE, None), (20, DONE, (500, 620)), (15, DONE, None))
+
+
+SAVE, SAVED = text("Save", 0, 3800, [900, 180, 60, 22]), text("All saved", 50 * MS, 3800, [300, 580, 120, 24])
+
+
+def test_a_click_that_is_heard_gets_its_place_and_what_came_of_it():
+    _, [(at, data)] = told(clicked(), SAVE, SAVED, sound(1500))
+    assert at == 1500 and data["on"] == "Save" and data["heard"] and data["shows"] == ["All saved"] and abs(data["after"] - 167) < 40
+
+
+def test_what_comes_late_belongs_to_the_click_before_and_is_no_click():
+    wait, failed = (LIST.copy() for _ in range(2))
+    cv2.rectangle(wait, (880, 170), (990, 212), 90, -1)
+    cv2.putText(failed, "It did not work", (300, 600), cv2.FONT_HERSHEY_SIMPLEX, 0.8, 0, 2, cv2.LINE_AA)
+    late = text("It did not work", 110 * MS, 4700, [300, 580, 200, 24])
+    _, [(_, data)] = told(Film((15, LIST, None), (20, LIST, (920, 190)), (15, LIST, None), (60, wait, None), (30, failed, None)), SAVE, text("Wait", 50 * MS, 3600, [900, 180, 60, 22]), late)
+    assert data["shows"] == ["Wait"] and data["then"][1] == "It did not work" and abs(data["then"][0] - 2000) < 60
+
+
+def test_the_same_answer_twice_may_be_two_clicks():
+    one, two, three = (page(("Save", 900, 200), (n, 700, 300)) for n in "123")
+    job, both = told(Film((15, one, None), (20, one, (920, 190)), (15, one, None), (30, two, None), (30, three, None)), SAVE)
+    assert [round(at / MS) for at, _ in both] == [50, 80] and all(e.conf < 0.6 for e in job.of("click"))
+
+
+def test_a_click_that_changes_nothing_is_told_so():
+    film = Film((15, LIST, None), (20, LIST, (920, 190)), (60, LIST, None))
+    _, [(_, data)] = told(film, SAVE, sound(1500))
+    assert data["on"] == "Save" and data["after"] is None
+
+
+def test_a_silent_click_is_a_guess_unless_what_is_under_the_pointer_answers():
+    job, [(at, data)] = told(clicked(), SAVE, SAVED)
+    assert abs(at - 50 * MS) < 40 and not data["heard"] and job.of("click")[0].conf < 0.6
+    pressed = cv2.rectangle(LIST.copy(), (880, 170), (990, 212), 90, -1)
+    job, [(at, data)] = told(Film((15, LIST, None), (20, LIST, (920, 190)), (15, LIST, None), (5, pressed, None), (30, LIST, None)), SAVE)
+    assert abs(at - 50 * MS) < 40 and job.of("click")[0].conf > 0.8
+
+
+def test_a_line_of_help_that_comes_up_under_the_pointer_is_no_answer_to_a_click():
+    hint = cv2.rectangle(LIST.copy(), (915, 225), (1080, 250), 60, 1)
+    cv2.putText(hint, "Save this list", (922, 243), cv2.FONT_HERSHEY_SIMPLEX, 0.5, 30, 1, cv2.LINE_AA)
+    assert not told(Film((15, LIST, None), (20, LIST, (920, 190)), (15, LIST, None), (30, hint, None)), SAVE)[1]
+
+
+def test_keys_that_are_heard_without_a_text_are_no_clicks():
+    film = Film((15, LIST, None), (20, LIST, (920, 190)), (60, LIST, None))
+    assert not told(film, SAVE, *(sound(1500 + at) for at in (0, 130, 520, 650)))[1] and len(told(film, SAVE, sound(1500), sound(1700))[1]) == 1
+
+
+def test_a_picture_drawn_afresh_by_a_key_frame_is_no_answer():
+    fresh = LIST.copy()
+    fresh[188:200, 905:935] = np.clip(fresh[188:200, 905:935].astype(int) - 40, 0, 255)
+    film = Film((15, LIST, None), (20, LIST, (920, 190)), (15, LIST, None), (30, fresh, None))
+    assert len(told(film, SAVE)[1]) == 1
+    film.keys = np.array([0, 50 * MS])
+    assert not told(film, SAVE)[1]
+
+
+def test_scrolling_is_no_click():
+    rng = np.random.default_rng(1)
+    long = np.full((1600, 1280), 245, np.uint8)
+    for y in range(40, 1590, 36):
+        cv2.putText(long, "".join(rng.choice(list("abcdefghiklmnop "), 50)), (60, y), cv2.FONT_HERSHEY_SIMPLEX, 0.8, 10, 2, cv2.LINE_AA)
+    scroll = [(1, long[y : y + 720], None) for y in range(0, 800, 40)]
+    assert not told(Film((15, long[:720], None), (20, long[:720], (920, 190)), (15, long[:720], None), *scroll, (30, long[800:1520], None)))[1]
+
+
+def test_keys_are_no_clicks_and_neither_is_what_changes_by_itself_later():
+    typing = text("harbour", 1400, 3000, [300, 300, 90, 24], enter="type", enter_ms=900)
+    assert not told(Film((15, LIST, None), (20, LIST, (920, 190)), (60, LIST, None)), typing, *(sound(1500 + 120 * k) for k in range(6)))[1]
+    assert not told(clicked(after=150), SAVE, sound(40_000), sound(41_000))[1]
+
+
+def test_the_pointer_is_no_longer_told_as_something_that_moves():
+    itself = Event("picture", "move", 520, 1150, data={"box_from": [200, 500, 16, 24], "box_to": [920, 190, 16, 24]})
+    card = Event("picture", "move", 520, 1150, data={"box_from": [200, 500, 160, 240], "box_to": [920, 190, 160, 240]})
+    job, _ = told(clicked(), itself, card)
+    assert card in job.events and itself not in job.events
+
+
+def test_the_brief_tells_a_click_with_its_place_and_its_answer():
+    def event(kind, start, end, conf=1.0, **data):
+        return {"id": f"{kind}{start}", "track": "picture", "kind": kind, "start": start, "end": end, "conf": conf, "data": data}
+
+    events = [event("shot", 0, 9000, n=1) | {"id": "S01"}, event("pointer", 0, 2000, place=[200, 500], on="Inbox"), event("pointer", 2500, 9000, place=[920, 190], on="Save")]
+    events += [event("click", 3000, 3000, place=[920, 190], on="Save", after=170, shows=["All saved"]), event("click", 5000, 5000, place=[920, 190], near="Save", after=None)]
+    events += [event("click", 7000, 7000, conf=0.5, place=[920, 190], about=True, after=0, changes="most of the picture", double=True, then=[2300, "It failed"])]
+    source = {"file": "a.mp4", "width": 1280, "height": 720, "fps": 30, "frames": 270, "duration": 9000, "sound": False, "measured": ["shots", "pointer"]}
+    told = brief.render({"source": source, "events": events}, [])
+    line = next(line for line in told.splitlines() if line.startswith("  pointer: "))
+    assert line == (
+        "  pointer: 0.00-2.00 the pointer rests at 200,500 on “Inbox” · 3.00 click at 920,190 on “Save”, “All saved” appears 0.2 s later"
+        " · 5.00 click at 920,190 near “Save”, nothing changes · 7.00 double click about 920,190, most of the picture changes at once, then “It failed” 2.3 s later?"
+    )
+
+
+def test_a_click_that_is_heard_belongs_to_the_pointer_and_makes_no_habit():
+    clicks = [Event("picture", "click", at, at, id=f"click{at}", data={"place": [9, 9]}) for at in (1000, 3000, 5000)]
+    sounds = [Event("sound", "effect", at, at + 20, id=f"effect{at}", data={"shape": "click", "onset": at}) for at in (1000, 3000, 5000)]
+    things = [Event("picture", "change", at + 4, at + 90, id=f"change{at}", data={"box": [0, 0, 9, 9]}) for at in (1000, 3000, 5000)]
+    found, sync = links.join([*clicks, *sounds, *things], 6000, MS)
+    assert [link["picture"] for link in found] == ["click1000", "click3000", "click5000"] and not sync.get("habits")

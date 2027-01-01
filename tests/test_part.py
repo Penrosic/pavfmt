@@ -126,7 +126,7 @@ def test_what_was_found_is_told_in_the_times_of_the_whole_and_ends_at_the_edges(
     assert job.media.times[0] == 7000 and next(job.media.frames(pick={25})).ms == 12_000
 
 
-LENGTHS = {"earlier", "every", "gap", "sound_after", "still_for"}
+LENGTHS = {"after", "earlier", "every", "gap", "sound_after", "still_for", "then"}
 
 
 def test_every_time_an_event_names_is_moved():
