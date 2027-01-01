@@ -10,7 +10,7 @@ import re
 from bisect import bisect_left, bisect_right
 from collections import Counter, defaultdict
 from difflib import SequenceMatcher
-from functools import cached_property
+from functools import cache, cached_property
 from itertools import accumulate, groupby
 from statistics import median
 
@@ -74,6 +74,10 @@ def span(e: dict) -> str:
 
 def box(b: list[float]) -> str:
     return ",".join(str(round(v)) for v in b)
+
+
+def listed(words: list[str]) -> str:
+    return " and ".join(filter(None, [", ".join(words[:-1]), words[-1]]))
 
 
 def many(n: int, one: str, more: str | None = None) -> str:
@@ -335,20 +339,27 @@ def clear(word: dict) -> bool:
     return not word["data"].get("doubt") and not word["data"].get("sung")
 
 
+@cache
 def colour(code: str) -> str:
     """A colour in plain words. The exact one stays in timeline.json."""
     if not re.fullmatch(r"#[0-9a-fA-F]{6}", code):
         return code
     r, g, b = (int(code[i : i + 2], 16) / 255 for i in (1, 3, 5))
     hue, light, strong = colorsys.rgb_to_hls(r, g, b)
-    if max(r, g, b) - min(r, g, b) < 0.1:
+    brightest = max(r, g, b)
+    if brightest < 0.1 or brightest - min(r, g, b) < 0.03 + 0.11 * brightest:  # a dark green needs less to be green than a pale one
         return ("black", "dark grey", "grey", "light grey", "white")[sum(light > edge for edge in (0.13, 0.35, 0.65, 0.92))]
-    if 0.02 < hue < 0.11 and (0.1 < light < 0.35 or strong < 0.6 and light < 0.6):
+    red = hue < 0.035 or hue > 0.95
+    if red and (light > 0.72 or strong < 0.3 and light > 0.55):
+        name = "pink"
+    elif red and strong < 0.3 or not red and (hue < 0.11 and strong < 0.6 and light < 0.6 or hue < 0.15 and light < 0.35):
         name = "brown"
+    elif 0.71 < hue < 0.93 and light < 0.35:
+        name = "purple"
     else:
         names = ("red", "orange", "yellow", "green", "teal", "blue", "purple", "pink", "red")
         name = names[sum(hue > edge for edge in (0.035, 0.11, 0.19, 0.46, 0.52, 0.71, 0.86, 0.95))]
-    return f"dark {name}" if light < 0.25 else f"pale {name}" if light > 0.77 else name
+    return f"dark {name}" if light < (0.15 if name == "brown" else 0.25) else f"pale {name}" if light > 0.77 else name
 
 
 def _covers(text: list[float] | None, thing: list[float]) -> bool:
@@ -665,7 +676,7 @@ class Brief:
             return {"still": "nothing moves"}.get(d, f"{d} movement") if isinstance(d, str) else ""
         if key == "camera":
             return {"still": "camera still", "sways": "camera sways a little", "drifts": "camera drifts, as when held by hand"}.get(d, "")
-        return f"mostly {' and '.join(list(dict.fromkeys(colour(c) for c in d))[:2])}" if d and self.detail >= 2 else ""
+        return f"mostly {listed(list(dict.fromkeys(colour(c) for c in d)))}" if d and self.detail >= 2 else ""
 
     @cached_property
     def usual(self) -> dict[str, str]:

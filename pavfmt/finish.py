@@ -6,7 +6,7 @@ import cv2
 import numpy as np
 
 from .core import Event, Job
-from .scan import BLOCK, Scan, block_likeness, chain, tiles, warp
+from .scan import BLOCK, Scan, block_likeness, chain, lit, tiles, warp
 from .speech import ends
 
 SQUARE = 6  # thumb pixels
@@ -115,12 +115,6 @@ def plain(scan: Scan, a: int, b: int, box: tuple[int, int, int, int]) -> float:
     frames = scan.small[a:b][:: max(1, (b - a) // 3)]
     top, bottom, left, right = (round(v * frames.shape[2] / scan.luma.shape[2]) for v in box)
     return float((tiles(frames[:, top:bottom, left:right]).std(2) < 0.7).mean())
-
-
-def lit(frames: np.ndarray) -> tuple[int, int, int, int]:
-    """The part of the frames that is picture and not plain bars, as top, bottom, left, right. Empty when all is plain."""
-    rows, cols = (np.flatnonzero(np.ptp(frames, axis=axis).max(0) > 8) for axis in (2, 1))
-    return (int(rows[0]), int(rows[-1]) + 1, int(cols[0]), int(cols[-1]) + 1) if len(rows) and len(cols) else (0, 0, 0, 0)
 
 
 def area(scan: Scan, a: int, b: int, known: list[list[int]] = ()) -> dict:

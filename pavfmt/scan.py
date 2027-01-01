@@ -293,6 +293,12 @@ def _agree(one: np.ndarray, two: np.ndarray, step: np.ndarray | None = None, sca
     return float(np.nan_to_num(likeness(one[None], two[None])[0]))
 
 
+def lit(frames: np.ndarray) -> tuple[int, int, int, int]:
+    """The part of the frames that is picture and not plain bars, as top, bottom, left, right. Empty when all is plain."""
+    rows, cols = (np.flatnonzero(np.ptp(frames, axis=axis).max(0) > 8) for axis in (2, 1))
+    return (int(rows[0]), int(rows[-1]) + 1, int(cols[0]), int(cols[-1]) + 1) if len(rows) and len(cols) else (0, 0, 0, 0)
+
+
 def tiles(thumbs: np.ndarray) -> np.ndarray:
     """(n, h, w) cut into blocks: (n, blocks, BLOCK * BLOCK), row by row."""
     n, rows, cols = len(thumbs), thumbs.shape[1] // BLOCK, thumbs.shape[2] // BLOCK

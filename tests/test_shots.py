@@ -7,6 +7,7 @@ import pytest
 from test_scan import save, textured, view
 
 from pavfmt import shots
+from pavfmt.brief import colour
 from pavfmt.media import Media
 from pavfmt.scan import Scan
 
@@ -204,3 +205,20 @@ def test_a_cut_between_pages_on_which_things_still_fade_in_is_found(tmp_path):
             sheet[y : y + h, x : x + w] = 245 - 200 * np.clip((k - 5) / 40, 0, 1)
     events, _ = found(tmp_path / "a.mp4", pages)
     assert [e[:2] for e in events if e[0] != "shot"] == [("cut", 15)]
+
+
+def test_a_shot_has_the_colours_a_viewer_names_without_the_bars(tmp_path):
+    def told(*fields, bar=0):
+        """Names for a picture of flat fields, each (share of its height, red, green, blue)."""
+        rows = [np.tile(np.array(rgb, np.uint8), (round(share * 60), 96, 1)) for share, *rgb in fields]
+        for row in rows:
+            row[:, ::12] = np.minimum(row[:, ::12], 240) + 12  # no row of a picture is quite plain
+        picture = np.concatenate([np.zeros((bar, 96, 3), np.uint8), *rows, np.zeros((bar, 96, 3), np.uint8)])
+        yuv = cv2.cvtColor(picture, cv2.COLOR_RGB2YUV)
+        film = SimpleNamespace(scan=SimpleNamespace(luma=np.stack([yuv[..., 0]] * 9), chroma=np.stack([yuv[::2, ::2, 1:]] * 9)))
+        return [colour(c) for c in shots.Film.colours(film, np.arange(9))]
+
+    sand, sky = (0.5, 230, 170, 60), (0.5, 120, 170, 220)
+    assert told(sand, sky, bar=30) == told(sand, sky) == ["orange", "blue"]
+    assert told((0.6, 8, 8, 10), (0.4, 240, 150, 60)) == ["orange", "black"]  # a low sun behind dark houses
+    assert told((0.8, 30, 42, 26), (0.2, 90, 92, 96)) == ["dark green"]  # a wood from above

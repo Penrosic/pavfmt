@@ -2,13 +2,14 @@
 
 from __future__ import annotations
 
-from collections import Counter
+from collections import defaultdict
 
 import cv2
 import numpy as np
 
+from .brief import colour
 from .core import Event, Job
-from .scan import BLOCK, Scan, chain, likeness, tiles, warp
+from .scan import BLOCK, Scan, chain, likeness, lit, tiles, warp
 
 LAGS = (1600, 1000, 530, 270, 130)  # ms between frames compared for slow changes. Longest first, to see each change whole
 INSERT = 5  # frames
@@ -488,7 +489,7 @@ class Film:
             if setup is None:
                 setups.append(face)
                 setup = len(setups)
-            data = {"n": n, "setup": setup, "brightness": round(float(self.mean[inside].mean() / 2.55)), "colours": self.colours(face), "movement": self.movement(inside)}
+            data = {"n": n, "setup": setup, "brightness": round(float(self.mean[inside].mean() / 2.55)), "colours": self.colours(inside), "movement": self.movement(inside)}
             if b - a <= INSERT and edges:
                 data["insert"] = True
             out.append(self.event("shot", a, b, 1.0, **data))
@@ -499,13 +500,36 @@ class Film:
         level = np.percentile(change, 75) if len(change) else 0
         return "still" if level < 0.4 else "some" if level < 4 else "much"
 
-    def colours(self, i: int) -> list[str]:
-        """The few colours that fill the picture, largest first."""
-        small = cv2.resize(self.scan.luma[i], self.scan.chroma.shape[2:0:-1], interpolation=cv2.INTER_AREA)
-        rgb = cv2.cvtColor(np.dstack([small, self.scan.chroma[i]]), cv2.COLOR_YUV2RGB)
-        bins = (rgb // 48).reshape(-1, 3)
-        top = [key for key, count in Counter(map(tuple, bins.tolist())).most_common(4) if count > 0.06 * len(bins)]
-        return ["#%02x%02x%02x" % tuple(int(v) for v in rgb.reshape(-1, 3)[(bins == key).all(1)].mean(0)) for key in top]
+    def colours(self, inside: np.ndarray) -> list[str]:
+        """Up to three colours a viewer would name, the most striking first: bars do not count, and a vivid colour counts for more than a grey or a dark one."""
+        frames = inside[np.linspace(0, len(inside) - 1, 7).astype(int)[1:-1]]
+        luma, chroma = self.scan.luma[frames], self.scan.chroma[frames]
+        high, wide = chroma.shape[1:3]
+        small = luma[:, : 2 * high, : 2 * wide].reshape(-1, high, 2, wide, 2).mean((2, 4))[..., None]
+        top, bottom, left, right = (v // 2 for v in lit(luma)) if lit(luma)[1] else (0, high, 0, wide)
+        yuv = np.concatenate([small, chroma], -1)[:, top:bottom, left:right].astype(np.uint8)
+        rgb = cv2.cvtColor(yuv.reshape(-1, 1, 3), cv2.COLOR_YUV2RGB)[:, 0]
+        _, bins, counts = np.unique(rgb // 16 @ (256, 16, 1), return_inverse=True, return_counts=True)
+        shades = np.stack([np.bincount(bins, rgb[:, k]) for k in range(3)], 1) / counts[:, None]
+        groups: dict[str, list] = defaultdict(list)
+        for shade, count in zip(shades, counts):
+            name = colour(_code(shade)).split()[-1]
+            vivid = 0 if name in ("black", "grey", "white") else (1 - shade.min() / shade.max()) * (shade.max() / 255) ** 0.5
+            groups[name].append((count * (0.5 + 2.5 * vivid), count, shade))
+        weight = lambda group: sum(w for w, *_ in group)
+        found = [(name, group) for name, group in groups.items() if sum(c for _, c, _ in group) > 0.12 * len(rgb)]
+        found.sort(key=lambda g: -weight(g[1]))
+        told = []
+        for name, group in found[:3]:
+            if weight(group) < 0.3 * weight(found[0][1]):
+                break
+            mean = _code(np.average([b for *_, b in group], axis=0, weights=[c for _, c, _ in group]))
+            told.append(mean if colour(mean).split()[-1] == name else _code(max(group, key=lambda g: g[1])[2]))
+        return told
+
+
+def _code(rgb: np.ndarray) -> str:
+    return "#%02x%02x%02x" % tuple(int(v) for v in rgb)
 
 
 def reach(signal: np.ndarray, least: float) -> int:

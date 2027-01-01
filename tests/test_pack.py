@@ -686,6 +686,11 @@ def test_what_most_shots_share_is_told_once():
     assert text.count("camera still") == 1 and "S02 1.00-2.00\n  picture: much movement\n" in text
 
 
+def test_dark_and_pale_colours_keep_their_name():
+    names = {"#1e2a1a": "dark green", "#5a4a30": "brown", "#c0a09a": "pink", "#f5b4be": "pale pink", "#5a0a5a": "dark purple", "#5a0c08": "dark red", "#0c0e14": "black", "#c8beb4": "light grey"}
+    assert {code: brief.colour(code) for code in names} == names
+
+
 def test_orange_is_not_brown():
     names = {"#cc6600": "orange", "#d35400": "orange", "#e07000": "orange", "#8b4513": "brown", "#a0522d": "brown", "#6b4a2f": "brown", "#a05050": "red"}
     assert {code: brief.colour(code) for code in names} == names
