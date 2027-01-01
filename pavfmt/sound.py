@@ -509,7 +509,8 @@ def pitched(mono: np.ndarray, start: float, end: float) -> float:
 
     def spectra(a: float, b: float) -> np.ndarray:
         at = np.arange(max(0, int(a * 48) - quarter), max(int(b * 48) - 3 * quarter, int(a * 48) - quarter + 1), quarter)
-        rows = [np.fft.rfft(mono[i : i + size] * np.hanning(size)) for i in at if i + size <= len(mono)]
+        whole = [i for i in at if i + size <= len(mono)] or at[:1]  # a sound in the last moment: silence follows it
+        rows = [np.fft.rfft(mono[i : i + size] * np.hanning(size)[: max(0, len(mono) - i)], size) for i in whole if i < len(mono)]
         return np.square(np.abs(np.array(rows).reshape(-1, size // 2 + 1)))
 
     hz = np.fft.rfftfreq(size, 1 / RATE)

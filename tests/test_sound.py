@@ -574,3 +574,13 @@ def test_resampling_keeps_the_wave():
         assert len(low) == int(np.ceil(len(n) * up / down))
         inner = np.arange(int(0.1 * rate), int(1.9 * rate))
         assert np.abs(low[inner] - np.sin(2 * np.pi * 1000 * inner / rate)).max() < 3e-3  # the window's own ripple
+
+
+def test_a_whoosh_and_a_bell_right_at_the_end_are_told_apart():
+    rng, t = np.random.default_rng(0), np.arange(RATE) / RATE
+    for left in (60, 100, 160):  # ms from its start to the end of the sound
+        k = RATE - left * 48
+        air, bell = rng.normal(0, 1e-4, RATE), rng.normal(0, 1e-4, RATE)
+        air[k:] += 0.2 * hearing.filtered(rng.normal(0, 1, RATE - k), hearing.butterworth(600, 6000, 2)) * np.hanning(RATE - k)
+        bell[k:] += sum(0.1 * np.sin(2 * np.pi * f * t[: RATE - k]) for f in (880, 2217, 3951)) * np.exp(-8 * t[: RATE - k])
+        assert sound.pitched(air, 1000 - left, 1000) < 0.35 and sound.pitched(bell, 1000 - left, 1000) > 0.8, left
