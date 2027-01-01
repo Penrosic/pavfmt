@@ -15,6 +15,8 @@ from .pack import Pack, folder_for, typed
 VIDEO = "mp4|mov|webm|mkv|gif|avi|m4v|mpg|mpeg|mpe|m2v|vob|mxf|wmv|flv|ts|mts|m2ts|3gp|ogv"
 SOUND = "mp3|m4a|wav|flac|ogg|opus|aac|wma|aif|aiff"
 RELATIVE = True  # not for an app: nobody knows in which folder it stands
+FEW, SOON = 3, 600_000  # new videos, and ms of them, that are measured without a question
+LISTED = 40  # of them by name
 SHEETS = 10  # pictures an agent takes in at once
 
 
@@ -154,14 +156,29 @@ def measure(video: Path, out: Path | None, again: bool, quick: bool = False) -> 
     return last or "it stopped without a word" if run.returncode else ""
 
 
-def make(folder: Path, out: Path | None = None, again: bool = False, quick: bool = False) -> str:
-    """The packs of all videos in a folder. Those that are there are kept, so it may be stopped and started at any time."""
+def priced(todo: dict[Path, float], folder: Path, quick: bool) -> str:
+    """What there is to measure and how long that takes, before anything is done: somebody may have named a folder with all he ever downloaded."""
+    rows = [f"{v.relative_to(folder).as_posix()}, {lasts(ms) if ms else 'cannot be read'}" for v, ms in todo.items()]
+    whole = sum(todo.values())
+    return "\n".join([
+        f"{many(len(todo), 'video')} here {'is' if len(todo) == 1 else 'are'} not measured yet, {lasts(whole)} in all. Measuring {'them' if len(todo) > 1 else 'it'} takes about {lasts((whole * (0.3 if quick else 1.5)) + 30_000 * len(todo))}. Nothing was measured now.",
+        *rows[:LISTED],
+        *([f"and {len(rows) - LISTED} more"] if len(rows) > LISTED else []),
+        f"Only some: name them one by one. All, once the user agrees: pavfmt {path(folder)} --all{' --quick' * quick}" + ("" if quick else ". A first look at all, with cuts and what is said, is much faster: add --quick"),
+    ])  # fmt: skip
+
+
+def make(folder: Path, out: Path | None = None, again: bool = False, quick: bool = False, everything: bool = False) -> str:
+    """The packs of all videos in a folder. Those that are there are kept, so it may be stopped and started at any time. Many new ones are only listed, until somebody asks for `everything`."""
     packs, videos = walk(folder)
     if not packs and not videos:
         raise SystemExit(f"There is no video in {path(folder)}.")
     place = {v: out and out / v.parent.relative_to(folder) for v in videos}
     todo = [v for v in videos if again or not Pack.kept(folder_for(v, place[v]), v, quick=quick)]
     lengths = {v: length(v) for v in todo}
+    if not everything and (len(todo) > FEW or sum(lengths.values()) > SOON):
+        there = overview(*shelf(out or folder), out or folder) + "\n\n" if len(todo) < len(videos) or packs else ""
+        return there + priced(lengths, folder, quick)
     if todo:
         say(f"{many(len(videos), 'video')}, {len(videos) - len(todo)} done before. {lasts(sum(lengths.values()))} of video to measure, which takes {'a part of that' if quick else 'one to two times as long'}. Stop and start again at will.")
     wrong, spent, over = [], 0.0, 0.0

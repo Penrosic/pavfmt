@@ -275,6 +275,23 @@ def test_a_video_is_found_by_the_name_a_user_gives(tmp_path, monkeypatch):
         mcp.locate("my reel.mp4")
 
 
+def test_an_app_hears_nothing_of_the_user_but_what_it_asked_for(app, here, pack, tmp_path, monkeypatch):  # noqa: F811
+    home = tmp_path / "Ada Example"
+    (home / "Downloads").mkdir(parents=True)
+    monkeypatch.setattr(Path, "home", lambda: home)
+    monkeypatch.setenv("USERPROFILE", str(home))
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.delenv("OneDrive", raising=False)
+    shutil.copytree(pack.folder, home / "Downloads/reel.mp4.pavfmt")
+    (home / "Downloads/tax return, reel.pdf").touch()
+    (home / "Downloads/reel two.mp4").touch()
+    answers = [app.call("watch", video="reel.mp4"), app.call("at", video="~/Downloads/reel.mp4", what="1.2"), app.call("open", video="reel.mp4", files=["brief.md"]), app.call("at", video="real.mp4", what="1"), app.call("watch", video=str(home / "Downloads/reel tw.mp4"))]
+    assert not any("Ada Example" in json.dumps(a, ensure_ascii=False) or "tax" in json.dumps(a) for a in answers) and [a["isError"] for a in answers] == [False, False, False, True, True]
+    slash = os.sep
+    assert f"~{slash}Downloads{slash}reel.mp4.pavfmt" in said(answers[0]) and f"~{slash}Downloads{slash}reel two.mp4" in said(answers[4])
+    assert mcp.homely(f"{home}son{slash}x and {home.as_posix()}/y") == f"{home}son{slash}x and ~/y"  # another folder keeps its name
+
+
 def test_only_the_pack_is_opened(app, pack, tmp_path):  # noqa: F811
     shown = app.call("open", video=str(pack.folder), files=["brief.md", "stills/S01.webp"])
     assert [c["type"] for c in shown["content"]] == ["text", "text", "text", "image"] and "# two shots.mp4" in said(shown)
@@ -298,6 +315,8 @@ def test_the_pictures_of_steps_can_be_seen(app, pack):  # noqa: F811
 def test_every_picture_a_command_names_is_handed_over(app, pack, tmp_path, monkeypatch):  # noqa: F811
     """`compare` draws into the pack of the copy, and `render` takes a page and no video."""
     shutil.copytree(pack.folder, other := tmp_path / "copy.mp4.pavfmt")
+    (other / "build/html").mkdir(parents=True)
+    (other / "build/html/index.html").touch()
     (tmp_path / "secret.webp").write_bytes((other / "stills/S01.webp").read_bytes())
 
     def work(job):
@@ -326,7 +345,7 @@ def test_what_does_not_fit_into_one_answer_is_named(app, pack, monkeypatch):  # 
 
 def test_the_brief_comes_with_its_sheets_and_what_is_wrong_in_words(app, here, pack):  # noqa: F811
     shown = app.call("watch", video=str(pack.folder))
-    assert said(shown).startswith("# two shots.mp4") and str(pack.folder) in said(shown) and shown["content"][-1]["type"] == "image"
+    assert said(shown).startswith("# two shots.mp4") and mcp.homely(str(pack.folder)) in said(shown) and shown["content"][-1]["type"] == "image"
     for name, given, says in (
         ("at", {"video": str(pack.folder), "what": ["x:y"]}, "not said, shown or heard"),
         ("look", {"video": str(pack.folder), "what": "1", "fps": -1}, "--fps needs"),
@@ -406,7 +425,7 @@ def test_a_part_of_a_video_comes_with_its_own_sheets(app, here, pack, video, tmp
     part.timeline["source"] |= {"part": [1000, 2000], "file": clip.name, "path": f"../{clip.name}"}
     part.save()
     done = app.call("watch", video=str(clip), part="0:01-0:02")
-    assert "only 0:01-0:02" in said(done) and f"PACK is {part.folder}" in said(done) and any(c["type"] == "image" for c in done["content"])
+    assert "only 0:01-0:02" in said(done) and f"PACK is {mcp.homely(str(part.folder))}" in said(done) and any(c["type"] == "image" for c in done["content"])
 
 
 def test_given_words_may_be_typed_or_lie_in_a_file(pack, tmp_path):  # noqa: F811

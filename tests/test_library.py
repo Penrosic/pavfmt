@@ -42,6 +42,27 @@ def test_all_videos_of_a_folder_get_a_pack_and_those_that_have_one_are_kept(film
     assert "b.mp4" in asked and "a b.MOV" not in asked
 
 
+def test_many_new_videos_are_listed_with_their_price_before_any_is_measured(films, capsys, monkeypatch):
+    folder, asked = films
+    (folder / "b.mp4").rename(folder / "c.mp4")
+    main([str(folder / "deep")])  # one is there already
+    for n in range(4):
+        (folder / "deep" / f"new {n}.mp4").write_bytes(b"x%d" % n)
+    monkeypatch.setattr(library, "length", lambda v: 120_000.0)
+    asked.clear()
+    capsys.readouterr()
+    main([str(folder / "deep")])
+    said = capsys.readouterr().out
+    assert not asked and said.startswith("1 video, 1:05 in all") and "4 videos here are not measured yet, 8:00 in all. Measuring them takes about 14:00. Nothing was measured now." in said
+    assert "new 2.mp4, 2:00" in said and "--all" in said
+    main([str(folder / "deep"), "--all"])
+    assert len(asked) == 4
+    monkeypatch.setattr(library, "length", lambda v: 900_000.0)
+    asked.clear()
+    main([str(folder), "--again"])
+    assert not asked and "Nothing was measured now" in capsys.readouterr().out  # few, but long
+
+
 def test_packs_may_go_to_another_folder_under_the_same_names(films, tmp_path_factory, capsys):
     folder, out = films[0], tmp_path_factory.mktemp("out")
     main([str(folder), "--out", str(out)])

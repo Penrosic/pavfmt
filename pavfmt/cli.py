@@ -52,6 +52,7 @@ pavfmt find PACK_OR_FOLDER "some words"   the same in one video or in all of a f
             [--image shot.png]            instead of words: when does this picture come
             without words: a line on each video
 pavfmt FOLDER                             the packs of all videos in it, one after another; may be stopped and started again
+            [--all]                       many new ones are first listed, with the time it takes: this measures them
 pavfmt note PACK "what the video is" "S01 what is seen" "S02-S04 ..." "6.1-7.4 ..."
                                           write down what you saw: in the brief for every later reader, and found by `find`
             a FILE or - instead           the same, one line each
@@ -873,9 +874,10 @@ def analyse(args: list[str]) -> str:
     p.add_argument("--part")
     p.add_argument("--words", action="append")
     p.add_argument("--quick", action="store_true")
+    p.add_argument("--all", action="store_true")
     a = p.parse_args(args)
     if a.video.is_dir() and not (a.video / "timeline.json").is_file():
         from . import library
 
-        return library.make(a.video, a.out, a.again, a.quick)
+        return library.make(a.video, a.out, a.again, a.quick, a.all)
     return make(a.video, a.out, a.again, a.sound, when(a.part) if a.part else None, a.words, a.quick)
