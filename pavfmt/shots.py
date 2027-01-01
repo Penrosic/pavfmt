@@ -40,7 +40,7 @@ def run(job: Job) -> None:
     job.events += found + film.shots(edges, joins, {t for t, (_, data) in cuts.items() if "jump_cut" in data})
     for kind, words in (("cut", "straight cut"), ("transition", "dissolve, wipe, push, whip, zoom or fade between shots"), ("flash", "flash")):
         if not any(e.kind == kind for e in found):
-            job.absent.append(f"No {words}: every frame was compared with its neighbours.")
+            job.absent.append(f"No {words}: every frame was compared with its neighbours, but a light leak, the flash of a camera or a turn in depth can be missed.")
 
 
 class Film:
