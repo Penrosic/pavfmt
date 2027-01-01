@@ -51,10 +51,16 @@ def shelf(place: Path) -> tuple[list[Pack], list[Path]]:
     packs = []
     for folder in folders:
         try:
-            packs.append(Pack(folder))
+            pack = Pack(folder)
         except SystemExit as problem:
             say(str(problem))
-    bare = [v for v in videos if folder_for(v) not in folders]
+            continue
+        if pack.replaced:
+            say(f"{pack.timeline['source']['file']} has changed since it was measured and is left out. `pavfmt {path(place)}` measures it again.")
+            continue
+        packs.append(pack)
+    good = {p.folder for p in packs}
+    bare = [v for v in videos if folder_for(v) not in good]
     if not packs:
         raise SystemExit(f"There is no pack in {path(place)}." + (f" It has {many(len(bare), 'video')}: `pavfmt {path(place)}` makes the packs." if bare else ""))
     return packs, bare

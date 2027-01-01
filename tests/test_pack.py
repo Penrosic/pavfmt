@@ -542,6 +542,72 @@ def test_every_command_measures_a_new_video_first(tmp_path, video, pack, monkeyp
         main(["at", str(tmp_path / "gone.mp4"), "1.5"])
 
 
+def test_a_video_that_was_replaced_is_measured_again_and_one_that_was_only_touched_is_not(tmp_path, video, pack, monkeypatch, capsys):
+    from pavfmt import cli, library
+
+    clip, folder = tmp_path / video.name, folder_for(tmp_path / video.name)
+    shutil.copy(video, clip)
+    shutil.copytree(pack.folder, folder)
+    made = []
+    monkeypatch.setattr(cli, "make", lambda path, out, *_, **__: made.append((path.resolve(), out.resolve())))
+    os.utime(clip, (1, 1))
+    for given in (clip, folder):
+        main(["at", str(given), "1.5"])
+    assert not made and "changed" not in capsys.readouterr().err
+    assert library.shelf(tmp_path)[1] == []
+    clip.write_bytes(clip.read_bytes() + b"one more")
+    for given in (clip, folder):
+        main(["at", str(given), "1.5"])
+        assert made.pop() == (clip.resolve(), tmp_path.resolve()) and "has changed since it was measured" in capsys.readouterr().err
+    with pytest.raises(SystemExit, match="no pack .* has 1 video"):
+        library.shelf(tmp_path)
+
+
+def test_a_pack_kept_under_another_name_never_shows_the_video_that_came_after(tmp_path, video, pack, monkeypatch, capsys):
+    from pavfmt import cli
+
+    first = tmp_path / "first edit.pavfmt"
+    shutil.copytree(pack.folder, first)
+    (tmp_path / video.name).write_bytes(video.read_bytes() + b"one more")
+    monkeypatch.setattr(cli, "make", None)
+    main(["at", str(first), "1.5"])
+    told = capsys.readouterr()
+    assert "S02" in told.out and "an earlier version of two shots.mp4" in told.err
+    with pytest.raises(SystemExit, match="an earlier version of two shots.mp4"):
+        main(["look", str(first), "1.5"])
+
+
+def test_a_change_in_the_middle_of_a_file_of_the_same_size_is_noticed(tmp_path):
+    from pavfmt.pack import fingerprint
+
+    found = set()
+    for spot in (None, 40 << 20, 50 << 20):
+        with (tmp_path / "raw.avi").open("wb") as f:
+            f.truncate(90 << 20)
+            if spot:  # one second of nine was made anew
+                f.seek(spot)
+                f.write(b"x" * (10 << 20))
+        found.add(fingerprint(tmp_path / "raw.avi"))
+    assert len(found) == 3
+
+
+def test_what_was_noted_about_a_replaced_video_is_not_told_of_the_new_one(tmp_path, video, monkeypatch, capsys):
+    from pavfmt import cli
+
+    clip = tmp_path / video.name
+    shutil.copy(video, clip)
+    monkeypatch.setattr(cli, "measure", lambda job, video, folder, quick: timeline(SHOTS, warnings=job.media.warnings) | {"source": cli.describe_source(job, folder, [])})
+    main([str(clip)])
+    main(["note", str(clip), "S01 a grey page"])
+    main([str(clip), "--again"])
+    assert "a grey page" in capsys.readouterr().out
+    clip.write_bytes(clip.read_bytes() + b"one more")
+    main([str(clip)])
+    told = capsys.readouterr().out
+    assert "a grey page" not in told and "noted about an earlier version of this video is not told here" in told
+    assert "a grey page" in (folder_for(clip) / "findings.before.jsonl").read_text("utf-8")
+
+
 @pytest.mark.parametrize("left", ["", '{"version": 1, "source": {"file": "a', "{}", "[]", '{"version": 99, "source": {}, "events": []}', '{"version": 1, "source": {"file": "a"}, "events": [{"kind": "cut"}]}'])
 def test_a_pack_that_is_not_whole_is_named_and_made_again(tmp_path, video, monkeypatch, capsys, left):
     from pavfmt import cli

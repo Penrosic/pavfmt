@@ -21,7 +21,7 @@ if TYPE_CHECKING:  # reading a pack must not wait for the video libraries
     from .core import Event, Job
     from .media import Media
 
-SCHEMA = 3  # one more whenever older packs lack something: their videos are measured again
+SCHEMA = 4  # one more whenever older packs lack something: their videos are measured again
 
 
 def tool() -> str:
@@ -35,15 +35,27 @@ def folder_for(video: Path, out: Path | None = None, part: tuple[float, float] |
     return (out or video.parent) / f"{video.name}{only}.pavfmt"
 
 
+def stamp(video: Path) -> list[int]:
+    """Size and time of change. While both stay, nobody needs to read the file."""
+    now = video.stat()
+    return [now.st_size, now.st_mtime_ns]
+
+
 def fingerprint(video: Path) -> str:
-    """Enough of the file to notice a new version of it, without reading gigabytes."""
-    size = video.stat().st_size
+    """Enough of the file to notice a new version of it, also one of the same size, without reading gigabytes."""
+    size, piece = video.stat().st_size, 1 << 16
     found = hashlib.sha256(str(size).encode())
     with video.open("rb") as f:
-        found.update(f.read(1 << 20))
-        f.seek(max(0, size - (1 << 20)))
-        found.update(f.read())
+        for at in (*range(0, size, max(piece, size // 64)), max(0, size - piece)):
+            f.seek(at)
+            found.update(f.read(piece))
     return found.hexdigest()[:16]
+
+
+def identity(job: Job) -> dict:
+    """What tells this video from another one of its name. Asked before it is read: it may be replaced meanwhile."""
+    video = job.media.whole.path
+    return {"stamp": stamp(video), "id": fingerprint(video)}
 
 
 def number(events: list[Event]) -> list[Event]:
@@ -112,7 +124,6 @@ def describe_source(job: Job, folder: Path, stages: list[str]) -> dict:
     return {
         "file": video.name,
         "path": path,
-        "id": fingerprint(video),
         "tool": tool(),
         "width": media.width,
         "height": media.height,
@@ -121,7 +132,7 @@ def describe_source(job: Job, folder: Path, stages: list[str]) -> dict:
         "duration": round(media.duration_ms, 1),
         "sound": media.has_audio,
         "measured": stages,
-    } | ({"track": media.track} if media.track else {}) | ({} if media.has_picture else {"picture": False}) | ({"part": list(job.media.part)} if job.media is not media else {})
+    } | job.once(identity) | ({"track": media.track} if media.track else {}) | ({} if media.has_picture else {"picture": False}) | ({"part": list(job.media.part)} if job.media is not media else {})
 
 
 class Pack:
@@ -155,10 +166,10 @@ class Pack:
                 pack = cls(folder)
                 if pack.timeline["version"] < SCHEMA:
                     print(f"{folder.name} was made by an older pavfmt and may lack something. `pavfmt VIDEO` measures the video again.", file=sys.stderr)
-                return pack
+                return pack.renewed()
         parts = sorted(Path(given).parent.glob(f"{glob.escape(Path(given).name)}.part-*.pavfmt"))
         if len(parts) == 1:
-            return cls(parts[0])
+            return cls(parts[0]).renewed()
         if parts:
             raise SystemExit(f"Only parts of {Path(given).name} were measured. Name the one you mean, or measure all of it with `pavfmt VIDEO`: {', '.join(map(str, parts))}")
         if Path(given).is_file():
@@ -175,16 +186,50 @@ class Pack:
 
     def fits(self, video: Path, track: int | None = None) -> bool:
         source = self.timeline["source"]
-        return (self.timeline["version"], source["tool"]) == (SCHEMA, tool()) and source["id"] == fingerprint(video) and track in (None, source.get("track", 1))
+        return (self.timeline["version"], source["tool"]) == (SCHEMA, tool()) and self.of(video) and track in (None, source.get("track", 1))
+
+    def of(self, video: Path) -> bool:
+        """Was it made from this very file? One that was only copied or touched is the same. Packs of older versions cannot tell."""
+        source = self.timeline["source"]
+        return self.timeline["version"] < SCHEMA or "id" not in source or source.get("stamp") == stamp(video) or source["id"] == fingerprint(video)
+
+    @property
+    def places(self) -> list[Path]:
+        """Where its video was, and beside the pack: the files that are there, be it the same one or not."""
+        source = self.timeline["source"]
+        return [p for p in (self.folder / source["path"], self.folder.resolve().parent / source["file"]) if p.is_file()]
+
+    @property
+    def replaced(self) -> bool:
+        """Another video has taken the place of the one it was made from."""
+        return bool(self.places) and not any(map(self.of, self.places))
+
+    def renewed(self) -> Pack:
+        """This pack, measured again if its video was replaced. One that was put aside under another name stays what it is."""
+        if not self.replaced:
+            return self
+        video, source = self.places[0], self.timeline["source"]
+        part = tuple(source["part"]) if "part" in source else None
+        if folder_for(video, None, part).name != self.folder.resolve().name:
+            print(f"{self.folder.name} was made from an earlier version of {video.name}, and tells of that one.", file=sys.stderr)
+            return self
+        print(f"{video.name} has changed since it was measured. It is measured again.", file=sys.stderr)
+        from . import cli
+
+        cli.make(video, self.folder.parent, False, source.get("track"), part, quick=self.quick)
+        new = Pack(self.folder)
+        return new if new.of(video) else Pack(folder_for(video, self.folder.parent))  # of which this was a part
 
     @cached_property
     def media(self) -> Media:
         from .media import Media
 
         source = self.timeline["source"]
-        for path in (self.folder / source["path"], self.folder.resolve().parent / source["file"]):
-            if path.is_file():
+        for path in self.places:
+            if self.of(path):
                 return Media(path, source.get("track"))
+        if self.places:
+            raise SystemExit(f"{self.folder.name} was made from an earlier version of {source['file']}, which is gone. `pavfmt VIDEO` measures the new one.")
         raise SystemExit(f"The video is gone. Put {source['file']} beside the folder {self.folder.name} and try again.")
 
     @property

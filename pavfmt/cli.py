@@ -14,7 +14,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from . import brief, notes
-from .pack import SCHEMA, Pack, describe_source, fingerprint, folder_for, number, tool, write
+from .pack import SCHEMA, Pack, describe_source, folder_for, identity, number, tool, write
 from .times import told, when, within
 
 if TYPE_CHECKING:  # so that `at` and `note` answer at once
@@ -241,7 +241,7 @@ def measure(job: Job, video: Path, folder: Path, quick: bool = False) -> dict:
     refused.clear()
     cv2.setNumThreads(1)  # analysers work on several pictures at once, which is faster than several threads on one
     say(f"{video.name}: {job.media.duration_ms / 1000:.1f} s, {f'{len(job.media.times)} frames' if job.media.has_picture else 'sound only'}")
-    mark, saved, done = f"{SCHEMA} {tool()} {fingerprint(video)} {job.media.track}", folder / ".work", []
+    mark, saved, done = f"{SCHEMA} {tool()} {job.once(identity)['id']} {job.media.track}", folder / ".work", []
     names = tuple(name for name, there in (("shots", job.media.has_picture), ("speech", job.media.has_audio)) if there)
     after, ahead = NEXT, AHEAD
     if quick:
@@ -383,6 +383,7 @@ def make(video: Path, out: Path | None, again: bool, track: int | None = None, p
     except (ValueError, OSError) as problem:
         raise SystemExit(f"{video.name} cannot be read as a video: {problem}") from None
     folder.mkdir(parents=True, exist_ok=True)
+    put_aside(folder, job)
     if words:
         from . import script
 
@@ -398,6 +399,21 @@ def make(video: Path, out: Path | None, again: bool, track: int | None = None, p
         shutil.rmtree(folder / ".work", ignore_errors=True)
     say(f"pack: {folder}")
     return text
+
+
+def put_aside(folder: Path, job: Job) -> None:
+    """What was noted about another video that stood here under this name is kept, but not told of the new one."""
+    told, aside = folder / "findings.jsonl", folder / "findings.before.jsonl"
+    try:
+        same = Pack(folder).of(job.media.whole.path)
+    except SystemExit:
+        same = True
+    if told.is_file() and not same:
+        with aside.open("ab") as f:
+            f.write(told.read_bytes())
+        told.unlink()
+    if aside.is_file() and not told.is_file():
+        job.media.note(f"What was noted about an earlier version of this video is not told here. It is kept in {aside.name}.")
 
 
 def closer(args: list[str]) -> str:

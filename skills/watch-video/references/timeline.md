@@ -3,10 +3,11 @@
 One clock: milliseconds from the first shown frame, or from the first sound where that comes over 0.2 s before it. `end` is when the thing is gone, so `end - start` is its length.
 
 ```
-{"version": 3, "source": {...}, "events": [...], "links": [...], "sync": {...}, "absent": [...], "warnings": [...], "pictures": [...]}
+{"version": 4, "source": {...}, "events": [...], "links": [...], "sync": {...}, "absent": [...], "warnings": [...], "pictures": [...]}
 ```
 
 `source` has the file's name, size, `fps`, `frames`, `duration`, and `measured`: the analysers that ran. What is not in that list was not looked for.
+`source.id` and `source.stamp` (bytes, time of change in ns) tell this very file from another one of its name: when the video is replaced, the next command measures it again.
 `source.quick` is there after `pavfmt VIDEO --quick`. Then only `shot`, `cut`, `transition`, `flash`, `speech` and `word` (without who speaks and how), `silence`, `loudness`, `singing`, `music` (only from when to when, to 3 s) and `text` were measured. The `start` and `end` of a `text` are then the first and last of the frames in a row it was read in, not when it came and went. The full run replaces all of it.
 `source.track` is the sound track that was measured, counted from 1, when the file has several. `pavfmt VIDEO --sound N` measures another.
 `source.part` is there after `pavfmt VIDEO --part A-B`: `[start, end]` in ms. Only that was measured, all times are those of the whole video, and `duration` and `frames` are the whole video's. An event that was there when the part begins has `from_before` in its data and starts at the edge, one that goes on after it has `goes_on` and ends there. Sentences that run over an edge are whole, with their own times.
