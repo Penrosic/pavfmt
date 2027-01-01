@@ -452,17 +452,15 @@ def test_a_drummer_who_keeps_no_time_makes_no_effects():
     assert [f for f in sound.find_effects(without_beats(), both(x), heard) if f["sure"] >= sound.SURE] == []
 
 
-@pytest.mark.parametrize("silent", (True, False))
-def test_hiss_while_the_voice_is_away_may_be_an_s_and_over_the_voice_it_is_a_sound(monkeypatch, silent):
+@pytest.mark.parametrize("said", (True, False))
+def test_a_sound_inside_a_word_may_be_that_word_and_beside_it_it_is_a_sound(monkeypatch, said):
     t = np.arange(16 * RATE) / RATE
     voice = 0.1 * sum(np.sin(2 * np.pi * 140 * k * t) / k for k in range(1, 7)) * ((t > 6) & (t < 9))
     hiss = slice(int(7.4 * RATE), int(7.6 * RATE))
-    if silent:
-        voice[hiss] = 0
     x = song() + voice
     x[hiss] += 0.25 * hearing.filtered(np.random.default_rng(21).standard_normal(RATE // 5), hearing.butterworth(4000, None, 2)) * np.hanning(RATE // 5)
-    (one,) = [f for f in over_music(monkeypatch, x, ((6000, 9000),), voice) if abs(f["peak"] - 7500) < 100]
-    assert one["doubt"] == silent
+    (one,) = [f for f in over_music(monkeypatch, x, ((6000, 9000),) if said else (), voice) if abs(f["peak"] - 7500) < 100]
+    assert one["doubt"] == said
 
 
 @pytest.mark.parametrize("again", (False, True))

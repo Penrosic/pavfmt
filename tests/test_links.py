@@ -47,6 +47,14 @@ def test_a_sound_is_without_a_picture_only_while_the_picture_stands_still():
     assert join(sounds, 9000, 40)[1]["unpaired_sounds"] == []  # nobody looked
 
 
+def test_a_sound_in_doubt_belongs_to_nothing():
+    sounds = [effect(3010, "click", "s1"), effect(5000, "click", "s2")]
+    for e in sounds:
+        e.conf = 0.5
+    links, sync = join([cut(3000, "c1"), *sounds], 9000, 33.3, STILL)
+    assert links == [] and sync["unpaired_sounds"] == []
+
+
 def test_on_beat_needs_more_than_luck():
     beats = [Event("music", "beat", t, t) for t in range(0, 10000, 500)]
     on = beat_sync(beats + [cut(t + 10, "") for t in (1000, 2500, 4000, 6000, 7500)], 33.3)

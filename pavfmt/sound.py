@@ -763,18 +763,11 @@ def measure(mono, left, right, voice, power, bed, over, centres, a: int, b: int,
     if row["shape"] == "riser" and row["climb"] < 4:
         row["shape"] = "other"  # its loudest moment is its last, and that is all
     row["band"] = [int(round(x, -1)) for x in centres[row["bands"] > 0.1 * row["bands"].max()][[0, -1]]]
-    row["doubt"] = start < 50 or row["talk"] > 0.3 and steep < 12 and end - start <= 350 and voiceless(voice, centres, int(start / STEP), int(end / STEP))
+    row["doubt"] = start < 50 or row["talk"] > 0.3  # what is heard inside a word is mostly that word: a breath at a p or t, a syllable the enhancer left
     if row["shape"] == "riser":
         first, before = foot(power, bed, use, int(start / STEP), a + p)
         row["start"], row["earlier"] = first * STEP, round(before * STEP)  # not in `err`: its end, by which it is placed, is exact
     return row
-
-
-def voiceless(voice: np.ndarray, centres: np.ndarray, a: int, b: int) -> bool:
-    """Whether the voice falls silent just while a sound lasts: then it may be an s or sh of that voice, or music heard through a hole in it."""
-    low = max(0, a - 60)
-    tone = db(mean_near(voice[low : b + 60][:, (centres > 100) & (centres < 900)].sum(1), 5) + 1e-12)
-    return bool(np.percentile(tone, 90) - np.median(tone[a - low : max(b, a + 3) - low]) > 36)
 
 
 def foot(power: np.ndarray, bed: np.ndarray, use: np.ndarray, start: int, peak: int) -> tuple[int, float]:
@@ -1007,7 +1000,7 @@ def run(job: Job) -> None:
     for a, b, data in ambience(job, np.concatenate([levels(sound[m] - spoken[m, None]) for m in minutes]), found):
         add("ambience", a, b, 0.7, 250, "level without the voice, sound names", **data)
     kept = [f for f in found if f["sure"] >= SURE or f["towers"]]
-    used_again(kept)
+    used_again([f for f in kept if not f["doubt"]])
     for f in kept:
         data = {"shape": f["shape"], "onset": round(f["start"], 1), "peak": round(f["peak"], 1), "level": round(f["level"], 1), "pan": f["pan"]} | ({"band": f["band"]} if f["shape"] == "other" else {})
         add("effect", f["start"], f["end"], min(f["sure"], 0.5) if f["doubt"] else 0.5 if f["towers"] else f["sure"], 5 if f["hit"] else 25, "sound over its bed", **data, **{k: f[k] for k in ("steady", "earlier", "same", "labels", "names") if f.get(k)})

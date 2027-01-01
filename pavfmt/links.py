@@ -13,6 +13,7 @@ from statistics import median
 
 import numpy as np
 
+from .brief import UNSURE
 from .core import Event
 from .finish import SAME, blocks
 
@@ -56,12 +57,12 @@ def anchors(events: list[Event]) -> list[tuple[float, str, Event]]:
 
 
 def pair_effects(events: list[Event], length: float) -> list[dict]:
-    """Give each sound effect the picture event it most likely belongs to, with the runners-up."""
+    """Give each sure sound effect the picture event it most likely belongs to, with the runners-up."""
     moments = sorted([*anchors(events), *((e.start, "click", e) for e in events if e.kind == "click")], key=lambda a: a[0])
     times = [m[0] for m in moments]
     crowd = len(set(np.round(times, -1))) / max(length, 1)
     links = []
-    for sound in (e for e in events if e.kind == "effect"):
+    for sound in (e for e in events if e.kind == "effect" and e.conf >= UNSURE):
         shape = sound.data.get("shape", "other")
         point = POINT.get(shape, "onset")
         at = sound.data.get(point, sound.end if point == "end" else sound.start)
@@ -230,6 +231,6 @@ def join(events: list[Event], length: float, frame_ms: float, scan=None) -> tupl
         "captions": caption_sync(events),
         "voice_at_cuts": voices,
         "habits": habits(links, events),
-        "unpaired_sounds": [e.id for e in events if e.kind == "effect" and e.id not in {l["sound"] for l in links} and scan is not None and still(scan, e.start)],
+        "unpaired_sounds": [e.id for e in events if e.kind == "effect" and e.conf >= UNSURE and e.id not in {l["sound"] for l in links} and scan is not None and still(scan, e.start)],
     }
     return links + pair_voices(voices), sync
