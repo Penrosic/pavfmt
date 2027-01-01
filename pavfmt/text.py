@@ -1000,8 +1000,12 @@ def _shared(one: str, two: str) -> tuple[int, int, int] | None:
 def _rolled(job: Job, strip: list[tuple[Line, float, Track]]) -> tuple[Track, list[Track]] | None:
     """The whole line, when it moves on all the time and more or less of it is seen, and the texts it takes the place of."""
     lines, moves = [line for line, _, _ in strip], np.array([move for _, move, _ in strip[1:]])
-    if abs(moves.sum()) < 3 * lines[0].tall or (np.sign(moves) != np.sign(moves.sum())).mean() > 0.1:
+    took = np.diff([job.media.times[x.frame] for x in lines])
+    pace = moves / np.maximum(took, 1)
+    if abs(moves.sum()) < 3 * lines[0].tall or (np.sign(moves) != np.sign(moves.sum())).mean() > 0.1 or took.sum() < 1500:
         return None
+    if np.median(np.abs(pace - np.median(pace))) > 0.3 * abs(np.median(pace)):
+        return None  # a page that is scrolled goes by fits and starts
     left, text = moves.sum() < 0, lines[0].text
     for line in lines[1:]:  # joined in the middle of what they share: letters at the edge of the picture are cut
         near = max(0, len(text) - len(line.text) - 9) if left else 0
@@ -1021,7 +1025,9 @@ def _rolled(job: Job, strip: list[tuple[Line, float, Track]]) -> tuple[Track, li
     told = replace(max(lines, key=lambda x: x.conf), text=text[:period].strip(), at=[], box=box, mask=None, tints=[])
     way = {"to": "left" if left else "right", "per_second": round(abs(speed) * 1000), "repeats": period is not None}
     track = Track([first, last], best=told, rolls=way, enter="slide", exit="slide" if done < times[-1] else "cut")
-    track.first, track.last = int(np.searchsorted(times, begun)), int(np.searchsorted(times, done))
+    cuts = [0, *(int(np.searchsorted(times, e.start - 1)) for e in job.of("cut")), len(times)]
+    track.first = max(int(np.searchsorted(times, begun)), max(c for c in cuts if c <= first.frame))
+    track.last = min(int(np.searchsorted(times, done)), min(c for c in cuts if c > last.frame))
     track.before, track.after = track.first, track.last
     return track, [t for _, _, t in strip]
 
@@ -1505,6 +1511,8 @@ def lay(job: Job, tracks: list[Track]) -> list[Track]:
             track.enter = track.exit = "cut"
             track.words = [(w, track.first) for w, _ in track.words]
             track.adrift = False
+    _keep_to_shots(tracks, stands, small, ratio, cuts, drift)
+    _one_card(tracks, stands, [0, *cuts, len(small)], round(1500 / job.media.frame_ms))
     tracks = _fixed(tracks, stands, small, ratio, cuts, drift, round(8000 / job.media.frame_ms))
     return _carried_on(tracks, stands, small, ratio, cuts, drift, round(2500 / job.media.frame_ms))
 
@@ -1580,7 +1588,7 @@ def _stands(track: Track, follower: Follower, small: np.ndarray) -> bool | None:
     reach = max(6, int(0.06 * max(small.shape[1:])))
     found = [follower.find(small[i], follower.box, np.zeros(2), reach) for i in moved]
     places = [place for like, _, place in found if like > 0.6] + [np.zeros(2)] * (len(asked) - len(moved))
-    usual = np.median(places or [np.zeros(2)], axis=0)  # the line may have been read on its way there
+    usual = np.sort(places or [np.zeros(2)], axis=0)[(max(len(places), 1) - 1) // 2]  # the line may have been read on its way there. Not a place between two
     there = [float(np.abs(place - usual).max()) for place in [p for like, _, p in found if like > 0.4] + [np.zeros(2)] * (len(asked) - len(moved))]
     near = sum(away <= 1 for away in there)
     return near >= 0.6 * len(asked) and sum(away < 0.6 for away in there) >= 0.85 * near  # a thing that is held still wanders a little all the same
@@ -1629,6 +1637,44 @@ def _beside(one: Track, two: Track, cuts: list[int]) -> bool:
     return bool(together and apart < 2.5 * max(a.height, b.height) and not any(min(one.first, two.first) < c < max(one.last, two.last) for c in cuts))
 
 
+def _keep_to_shots(tracks: list[Track], stands: dict, small: np.ndarray, ratio: float, cuts: list[int], drift: np.ndarray) -> None:
+    """A text begins and ends with its shot, unless it was read on both sides of a cut or its letters are seen to stand on."""
+    for track in (t for t in tracks if not t.rolls and not t.counts):
+        line = _resting(track)
+        read = track.lines[0].frame, track.lines[-1].frame
+        before, after = [c for c in cuts if track.first < c <= read[0]], [c for c in cuts if read[1] < c < track.last]
+        if not before and not after:
+            continue
+        follower = Follower(track, line, {line.frame: small[line.frame]}, ratio, cuts, drift)
+        if before and not (stands.get(id(track)) and _there_still(follower, small[before[-1] - 1])):
+            track.first, track.enter, track.ready = before[-1], "cut", 0
+        if after and not (stands.get(id(track)) and _there_still(follower, small[after[0]])):
+            track.last, track.exit, track.back = after[0], "cut", None
+        track.words = [(w, max(f, track.first)) for w, f in track.words]
+
+
+def _one_card(tracks: list[Track], stands: dict, edges: list[int], wait: int) -> None:
+    """The lines of a page or a card that moves or grows as a whole came and went with it, whenever each could be read."""
+    for a, b in zip(edges, edges[1:]):
+        loose = sorted((t for t in tracks if not stands.get(id(t)) and not t.rolls and not t.counts and t.enter == "cut" and a <= t.first and t.last <= b), key=lambda t: t.first)
+        while loose:
+            card = [t for t in loose if t.first - loose[0].first <= wait and min(t.last, loose[0].last) > t.first]
+            loose = [t for t in loose if not any(t is c for c in card)]
+            if sum(t.adrift or t.filmed for t in card) > 2:
+                last = max(t.last for t in card)
+                for t in card:
+                    t.words = [(w, card[0].first) for w, _ in t.words]
+                    t.first, t.last = card[0].first, last if last - t.last <= wait else t.last
+                    t.adrift = not t.filmed  # also one that was there too short to tell
+
+
+def _told_by_longer(track: Track, first: int, last: int, others: list[Track]) -> bool:
+    """Whether from one frame to another mostly longer texts stand there that hold these words, as credit lines that begin alike."""
+    said = _plain(track.full.text)
+    longer = [o for o in others if o is not track and said in (whole := _plain(o.full.text)) and len(whole) > len(said) and _covered(track.full.box, o.full.box) > 0.5]
+    return sum(max(0, min(last, o.last) - max(first, o.first)) for o in longer) > 0.5 * (last - first)
+
+
 def _fixed(tracks: list[Track], stands: dict, small: np.ndarray, ratio: float, cuts: list[int], drift: np.ndarray, long: int) -> list[Track]:
     """A mark or a logo that keeps its place through several shots is one text from the first to the last frame that shows
     its letters, however seldom it could be read, and is told by what was read there most."""
@@ -1644,7 +1690,7 @@ def _fixed(tracks: list[Track], stands: dict, small: np.ndarray, ratio: float, c
             continue
         first, last = there[0], there[-1]
         within = sum(first <= i <= last for i in asked)
-        if last - first < long or len(there) < 0.75 * within or not any(first < c <= last for c in cuts) or last - first < 1.2 * (track.last - track.first):
+        if last - first < long or _told_by_longer(track, first, last, tracks) or len(there) < 0.75 * within or not any(first < c <= last for c in cuts) or last - first < 1.2 * (track.last - track.first):
             continue
         while first > 0 and _there_still(follower, small[first - 1]):
             first -= 1
@@ -1694,6 +1740,8 @@ def _carried_on(tracks: list[Track], stands: dict, small: np.ndarray, ratio: flo
             if not more or max(o.last for o in more) - 1 <= last:
                 break
             last = max(o.last for o in more) - 1
+        if not taken and _told_by_longer(track, track.last, last + 1, tracks):
+            continue
         if last + 1 > track.last + 2 or taken:
             latest = max([track, *taken], key=lambda t: t.last)
             if last + 1 > latest.last + 2:  # it was still there when it seemed to go
@@ -2139,6 +2187,8 @@ def group(job: Job, tracks: list[Track]) -> list[Event]:
         for way, taken in (("enter", ends[min(came, len(ends) - 1)] - start), ("exit", end - ends[went])):
             if data[way] != "cut" and taken > 0:
                 data[f"{way}_ms"] = round(float(taken))
+        if fills := next(filter(None, map(_fills, block)), None):
+            data["fills_from"], data["colour"] = map(_colour, fills)
         if lit := next(filter(None, map(_highlight, block)), None):
             data["colour"], data["highlight"] = map(_colour, lit)
         if counts := next((t.counts for t in block if t.counts), None):
@@ -2196,8 +2246,27 @@ def _filmed(job: Job, track: Track, cuts: list[int]) -> bool:
     return bool(far > max(6, 0.01 * 2 * middle.min()) and np.abs(went - carried).max() < 0.5 * far)
 
 
+def _fills(track: Track) -> tuple[tuple[int, int, int], tuple[int, int, int]] | None:
+    """From which colour to which a line fills from its start on, as it is sung: once its first words have the new colour and the rest the old one, in the end all have the new."""
+    looks = [np.array(x.tints, float) for x in _looks(track) if len(x.tints) > 2]
+    if len(looks) < 2:
+        return None
+    new, shares = np.median(looks[-1], axis=0), []
+    for tints in looks:
+        as_new = np.abs(tints - new).max(1) < np.abs(tints - tints[-1]).max(1) if np.abs(tints[-1] - new).max() > 50 else np.ones(len(tints), bool)
+        if not as_new[: as_new.sum()].all():
+            return None
+        shares.append((as_new.mean(), tints[-1]))
+    begun = [old for share, old in shares if 0 < share < 1]
+    if not begun or [share for share, _ in shares] != sorted(share for share, _ in shares) or shares[-1][0] < 1:
+        return None
+    return tuple(int(c) for c in begun[0]), tuple(int(c) for c in new)
+
+
 def _highlight(track: Track) -> tuple[tuple[int, int, int], tuple[int, int, int]] | None:
     """The colour of the words and that of the one word that stands out, when most readings show one."""
+    if _fills(track):
+        return None
     found, tried = [], 0
     for line in track.lines:
         tints = np.array(line.tints)
@@ -2346,7 +2415,7 @@ def roles(job: Job, events: list[Event]) -> None:
         long = e.end - e.start
         crowd = sum(min(o.end, e.end) - max(o.start, e.start) > 0.5 * long and o.data["height"] < 0.06 * short for o in events if o is not e)
         crossed = sum(e.start + 1 < c < e.end - 1 for c in cuts)
-        turns = sum(_takes_turns(o, e, short) for o in events if o is not e)
+        turns = 0 if _no_caption(e) else sum(_takes_turns(o, e, short) for o in events if o is not e and not _no_caption(o))
         fills = any(abs(e.start - a) < 2 * media.frame_ms and abs(e.end - b) < 2 * media.frame_ms for a, b in shots)
         if "role" in d and crowd <= FULL:
             continue
@@ -2393,6 +2462,11 @@ def one_role(events: list[Event]) -> None:
                 o.data["role"] = e.data["role"]
 
 
+def _no_caption(e: Event) -> bool:
+    """Whether a text drifts with the picture or is gone before anybody could read it, as a page that is scrolled."""
+    return bool(e.data.get("adrift")) or len(_plain(e.data["text"])) > 0.06 * max(e.end - e.start, 1)
+
+
 def voiced(job: Job) -> None:
     """Texts that follow each other in one place and say what is being said are captions, small and crowded as they may be.
     It needs the words that were spoken, so it runs once both are known."""
@@ -2400,7 +2474,11 @@ def voiced(job: Job) -> None:
     starts = [w.start for w in words]
     lanes: list[list[Event]] = []
     open_: list[list[Event]] = []
-    for e in (e for e in job.of("text") if e.data["role"] != "scene"):
+    texts = job.of("text")
+    still = [e for e in texts if not _no_caption(e)]
+    for e in texts:
+        e.data.pop("adrift", None)
+    for e in (e for e in still if e.data["role"] != "scene"):
         open_ = [lane for lane in open_ if e.start - lane[-1].end < PAUSE]
         lane = next((lane for lane in open_ if _takes_turns(lane[-1], e, short, PAUSE)), None)
         if lane is None:
@@ -2423,7 +2501,7 @@ def voiced(job: Job) -> None:
 def one_sign(events: list[Event], cuts: list[float]) -> list[Event]:
     """Print in the scene, and what drifts about in a drawn picture, is one text from when to when it can be read in a shot,
     however often it was lost between. Bits of a word and doubtful readings are no texts."""
-    drifts = {_plain(e.data["text"]) for e in events if e.data.pop("adrift", False)}  # also where it stood for a moment, or only a part was read
+    drifts = {_plain(e.data["text"]) for e in events if e.data.get("adrift")}  # also where it stood for a moment, or only a part was read
     loose = [e for e in events if e.data["role"] == "scene" or (said := _plain(e.data["text"])) in drifts or len(said) > 2 and any(said in d for d in drifts)]
     known, before = {id(e) for e in loose}, 0
     while len(loose) != before:  # what was joined may reach further now

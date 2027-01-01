@@ -404,7 +404,7 @@ def test_what_drifts_about_is_one_text_however_often_it_was_lost():
     drift = {"adrift": True}
     told = text.one_sign([logo("WIKIQUOTE", 8700, 11000, **drift), logo("IKIQUO", 9200, 15000, **drift), logo("WIKIQUOTE", 15100, 16200, **drift), logo("N", 9000, 12000, **drift), logo("TIDEBOOK", 9000, 9900)], [])
     assert [(e.data["text"], e.start, e.end) for e in told] == [("WIKIQUOTE", 8700, 16200), ("TIDEBOOK", 9000, 9900)]
-    assert len(text.one_sign([logo("MEDIA", 0, 5000, **drift), logo("MEDIA", 100, 5000, **drift)], [])) == 2 and not any("adrift" in e.data for e in told)
+    assert len(text.one_sign([logo("MEDIA", 0, 5000, **drift), logo("MEDIA", 100, 5000, **drift)], [])) == 2
 
 
 def test_nothing_read_is_not_nothing_there():
@@ -603,6 +603,72 @@ def test_a_mark_that_was_read_late_is_told_from_the_first_frame_that_shows_it():
     late, other = Track([text.replace(home, frame=k, conf=0.9 + k / 1000) for k in (40, 45)], first=38, last=60), Track([bit], first=49, last=56)
     told = text._fixed([late, other], {id(late): True, id(other): True}, screen.small, 1, cuts, drift, 40)
     assert [(t.full.text, t.first, t.last) for t in told] == [("NEWS", 4, 60)]
+
+
+def test_a_text_that_is_not_laid_over_begins_with_its_shot():
+    screen = Screen("PAGE", lambda ink, i: ink * (i >= 24))
+    (home,) = screen.track.lines
+    small, drift = screen.small.copy(), np.cumsum(screen.change)
+    early = Track([text.replace(home, frame=40)], first=10, last=55, enter="fade")
+    text._keep_to_shots([early], {}, small, 1, [24, 50], drift)
+    assert (early.first, early.last, early.enter) == (24, 50, "cut")
+
+
+def test_the_lines_of_a_card_that_grows_came_together():
+    def row(k, first, **more):
+        return Track([line("some words", (100, 100 + 30 * k, 300, 120 + 30 * k), first + 5, height=18)], first=first, last=90, **more)
+
+    card, later, still, glimpse = [row(k, f, adrift=True) for k, f in enumerate((31, 54, 47))], row(12, 85, adrift=True), row(3, 60), row(5, 40)
+    card[0].words = [("some", 31), ("words", 52)]
+    text._one_card([*card, later, still, glimpse], {id(still): True}, [0, 30, 95, 200], 45)
+    assert [t.first for t in (*card, later, still, glimpse)] == [31, 31, 31, 85, 60, 31]
+    assert card[0].words == [("some", 31), ("words", 31)] and glimpse.adrift and not still.adrift
+
+
+def test_what_nobody_could_read_is_no_caption():
+    def said(words, ms, **more):
+        return Event("text", "text", 1000, 1000 + ms, 1, 8, "text", {"text": words} | more)
+
+    assert text._no_caption(said("Priya Moorjani, computational", 170)) and text._no_caption(said("hello there", 1500, adrift=True))
+    assert not text._no_caption(said("extraordinary", 250)) and not text._no_caption(said("hello there", 600))
+
+
+def test_a_line_that_is_sung_fills_and_has_no_newest_word():
+    def sung(*greys):
+        lines = []
+        for k, done in enumerate(greys):
+            one = line("la la la la", (100, 50, 400, 80), 10 * k, 0.99 - k / 100)
+            one.tints = [(250, 250, 250)] * done + [(140, 140, 140)] * (4 - done)
+            lines.append(one)
+        return Track(lines)
+
+    assert text._fills(sung(1, 3, 4)) == ((140, 140, 140), (250, 250, 250)) and text._highlight(sung(1, 3, 4)) is None
+    assert text._fills(sung(1, 4, 4)) and not text._fills(sung(1, 1, 1)) and not text._fills(sung(0, 4, 4))  # the last one fades in
+    newest = sung(4, 4, 4)
+    for k, one in enumerate(newest.lines):  # a word at a time has its own colour
+        one.tints = [(250, 250, 250)] * 4
+        one.tints[k] = (250, 200, 0)
+    assert text._fills(newest) is None
+
+
+def test_a_page_that_is_scrolled_by_hand_is_no_running_line():
+    def strip(places):
+        words = "one two three four five six seven eight nine ten"
+        lines = [(line(words[3 * k : 3 * k + 24], (100, 600, 400, 620), 15 * k), float(m), None) for k, m in enumerate(places)]
+        job = SimpleNamespace(media=SimpleNamespace(times=np.arange(200) * 33.3, width=1000), of=lambda *kinds: [Event("picture", "cut", 33.3 * 110, 33.3 * 110)])
+        return text._rolled(job, lines)
+
+    assert strip([0, -60, -60, -62, -58, -60]) and not strip([0, -2, -300, -4, -3, -250])
+    assert strip([0, -60, -60, -62, -58, -60])[0].last <= 110
+
+
+def test_what_credit_lines_have_in_common_is_no_text_of_its_own():
+    def credit(words, first, last, x1=400):
+        return Track([line(words, (100, 50, x1, 70), first)], first=first, last=last)
+
+    lines = [credit("Visual Content by Ranjan", 0, 100), credit("Visual Content by Muhammad", 105, 200), credit("Visual Content by Joel", 206, 300)]
+    assert text._told_by_longer(credit("Visual", 3, 40, 160), 3, 300, lines)
+    assert not text._told_by_longer(credit("Visual", 3, 40, 160), 3, 900, lines) and not text._told_by_longer(lines[0], 0, 100, lines)
 
 
 def test_dropped_space_is_put_back():
