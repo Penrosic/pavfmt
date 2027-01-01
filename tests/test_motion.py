@@ -392,6 +392,18 @@ def test_ground_that_runs_away_under_a_far_background_is_travel_and_no_zoom(tmp_
     assert not [e for e in surely(job, "camera") if e.data["move"].startswith("zoom")]
 
 
+def test_a_page_that_is_enlarged_inside_a_frame_that_stands_still_is_a_zoom(tmp_path):
+    frame, sheet = textured(47)[:H, :W] // 3, textured(48)
+
+    def at(k):
+        picture = frame.copy()
+        picture[H // 5 : -H // 5, W // 12 : -W // 12] = view(sheet, 1 + 0.5 * np.clip((k - 8) / 32, 0, 1))[H // 5 : -H // 5, W // 12 : -W // 12]
+        return picture
+
+    (zoom,) = surely(moved(tmp_path / "a.mp4", [at(k) for k in range(50)]), "camera")
+    assert zoom.data["move"] == "zoom_in"
+
+
 def test_a_pan_that_lands_slowly_ends_where_the_way_back_begins(tmp_path):
     picture = np.hstack([textured(k) for k in (45, 46)])
     way = lambda k: 320 * (1 - np.exp(-min(k, 45) / 22)) - 200 * np.clip((k - 45) / 30, 0, 1)  # it has not come to rest yet when it turns back

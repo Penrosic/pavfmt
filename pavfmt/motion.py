@@ -1521,9 +1521,10 @@ def _camera(s: Stretch, job: Job) -> tuple[list[Event], bool]:
                 last[0].end, event.start = min(last[0].end, last[1]), max(event.start, last[1])
             last = event, float(s.ms[b])
             events.append(event)
-            along[id(event)] = _carries(s, a, b) * (3 if fixed else 1)  # bars of a page may hold its border
+            rim = _carries(s, a, b) * (3 if fixed else 1)  # bars of a page may hold its border
+            along[id(event)] = rim, _as_one(s, a, b) if k == "zoom" and rim < 5 else None
     zooms = [e for e in events if e.data["move"].startswith("zoom")]
-    events = _believed([(e, along[id(e)]) for e in events if not any(_shifts(z, e, short * s.ratio) for z in zooms)])
+    events = _believed([(e, *along[id(e)]) for e in events if not any(_shifts(z, e, short * s.ratio) for z in zooms)])
     return events + ([] if wild else _trembles(s, job, shakes)), sways
 
 
@@ -1552,23 +1553,46 @@ def _carries(s: Stretch, a: int, b: int) -> float:
     return float(went / held) if went + held > 40 else 3.0
 
 
-def _believed(moves: list[tuple[Event, float]]) -> list[Event]:
-    """Camera moves told for what they are, each given with how well the border goes along.
+def _as_one(s: Stretch, a: int, b: int) -> float | None:
+    """Share of the points on their way from frame a to b that fit one scaling: nearly all when a picture is enlarged, few when a camera travels past near and far things."""
+    shares, way = [], np.cumsum([s.moved(k, k + 1) for k in range(a, b)])
+    for part in (0.25, 0.5, 0.75):  # of the way, not of the time: a slow start may take long
+        i = j = a + int(np.searchsorted(way, part * way[-1]))
+        while s.moved(i, j) < 24 and (i, j) != (a, b):
+            i, j = max(i - 1, a), min(j + 1, b)
+        here = cv2.goodFeaturesToTrack(s.luma[i], 300, 0.01, 8)
+        if here is None:
+            continue
+        m, flow = s.carry(i, j), {"winSize": (15, 15), "maxLevel": 2, "flags": cv2.OPTFLOW_USE_INITIAL_FLOW}
+        there, ok, _ = cv2.calcOpticalFlowPyrLK(s.luma[i], s.luma[j], here, (here @ m[:2, :2].T + m[:2, 2]).astype(np.float32), **flow)
+        back, again, _ = cv2.calcOpticalFlowPyrLK(s.luma[j], s.luma[i], there, here.copy(), **flow)
+        here, there, back = (v.reshape(-1, 2) for v in (here, there, back))
+        goes = (ok & again).ravel().astype(bool) & (np.linalg.norm(back - here, axis=1) < 1) & (np.linalg.norm(there - here, axis=1) > 0.5)  # a frame or a caption stays
+        if goes.sum() < 12:
+            continue
+        fit, _ = cv2.estimateAffinePartial2D(here[goes], there[goes], method=cv2.LMEDS)
+        if fit is not None:
+            shares.append((np.linalg.norm(here[goes] @ fit[:, :2].T + fit[:, 2] - there[goes], axis=1) < 0.7).mean())
+    return float(np.median(shares)) if shares else None
 
-    The whole picture goes along with a zoom, a pan or a turn. Where the border does not keep up, the camera travels through depth or something
-    in front of it moves: that stays a guess, and so much that small pans and turns beside it are not told.
+
+def _believed(moves: list[tuple[Event, float, float | None]]) -> list[Event]:
+    """Camera moves told for what they are, each given with how well the border goes along and, for a zoom, how much of the picture grows as one.
+
+    The whole picture goes along with a pan or a turn. Where the border does not, something in front of it moves: that stays a guess. A zoom may fill
+    a part of the frame only, but all of it grows as one. What does not is a camera on its way through depth, and the small pans and turns in that are not told.
     """
     kept: list[Event] = []
-    for e, along in moves:
+    for e, along, one in moves:
         move = e.data["move"]
-        if along < 2:
+        if along < 2 and (one or 0) < 0.7:
             if move == "rotate" and along < 1:
                 continue
-            if move.startswith("zoom") and along > 0.5 and e.data["made_by"] == "camera" and e.data["amount"] > 1.15:
+            if one is not None and e.data["amount"] > 1.15:
                 way = "forward" if move == "zoom_in" else "back"
-                e.data = {"move": way, "made_by": "camera", "evidence": "the middle and the border of the picture do not grow alike, as when a camera travels or something comes closer"}
+                e.data = {"move": way, "made_by": "camera", "evidence": "near and far things grow by different amounts, as when a camera travels or something comes closer"}
             e.conf = min(e.conf, 0.5)
-        if along < 5 and e.data.get("made_by") == "edit" and "fixed" not in e.data:
+        if along < 5 and (one or 0) < 0.7 and e.data.get("made_by") == "edit" and "fixed" not in e.data:
             e.data |= {"made_by": "unknown", "evidence": "parts of the border move in another way"}
         kept.append(e)
 
