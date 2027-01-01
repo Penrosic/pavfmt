@@ -93,6 +93,7 @@ def found() -> list[Event]:
         Event("picture", "change", 6500, 6600, data={"light": 1.5}),
         Event("text", "text", 3000, 5400, data={"text": "intro", "enter": "fade", "enter_ms": 300, "exit": "pop", "words": [{"text": "intro", "start": 3000, "end": 5400}]}),
         Event("text", "text", 200, 900, data={"text": "gone"}),
+        Event("picture", "camera", 3000, 5500, data={"move": "pan_right", "amount": 900.0, "ease": "in", "peak": 5200}),
         Event("voice", "speech", 4200, 5600, data={"text": "We begin here", "speaker": "V1"}),
         *(Event("voice", "word", a, a + 300, data={"text": word, "speaker": "V1"}) for a, word in ((1000, "No."), (4200, "We"), (4600, "begin"), (5300, "here"))),
         Event("music", "music", 300, 12_000, data={"tempo": 120, "jumps": [6200], "swaps": [[5200, 6400]]}),
@@ -117,6 +118,7 @@ def test_what_was_found_is_told_in_the_times_of_the_whole_and_ends_at_the_edges(
     times = {e.kind: (e.start, e.end) for e in job.events if e.kind != "word"}
     assert times["text"] == (12_000, 12_400) and times["music"] == (12_000, 14_000) and times["speech"] == (11_200, 12_600) and times["effect"] == (13_900, 14_000)
     data = {e.kind: e.data for e in job.events}
+    assert data["camera"] == {"move": "pan_right", "from_before": True}  # 900 pixels are those of the whole move
     assert data["text"] == {"text": "intro", "exit": "pop", "words": [{"text": "intro", "start": 10_000, "end": 12_400}], "from_before": True}
     assert data["cut"] == {"frame": 65, "light": [12_900, 13_100], "colour": "white"} and data["change"] == {"light": 1.5} and data["section"] == {"from_before": True}
     assert data["music"] == {"tempo": 120, "jumps": [13_200], "swaps": [[12_200, 13_400]], "from_before": True, "goes_on": True}

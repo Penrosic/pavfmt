@@ -77,6 +77,8 @@ class Part:
         a, b = (ms - self.offset for ms in self.part)
         for e in events:
             if e.kind not in ("speech", "word", "name"):
+                if e.kind in ("camera", "move") and e.data.get("move") != "shake" and (e.start < a or e.end > b):  # these are of the whole move, not of the piece that lies in the part
+                    e.data = {k: v for k, v in e.data.items() if k not in ("amount", "scale", "ease", "curve", "peak", "overshoot")}
                 if e.start < a:
                     e.start, e.data = a, without(e.data, "enter", "enter_ms", label="intro") | {"from_before": True}
                 if e.end > b:
