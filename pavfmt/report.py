@@ -31,7 +31,7 @@ LANES = {
     "sound": ("effect", "ambience", "duck", "silence", "fade_in", "fade_out"),
     "music": ("music", "section", "stop"),
 }
-ELSEWHERE = {"shot", "cut", "name", "word", "pause", "breath", "beat", "loudness", "ending"}  # kinds the page tells in other ways
+ELSEWHERE = {"shot", "cut", "name", "word", "pause", "breath", "beat", "loudness", "ending", "pointer"}  # kinds the page tells in other ways, and where the mouse rested
 TOLD = ("Who is who", "Across shots", "Unlike the rest", "Patterns", "None found", "Not known", "Limits")  # the parts of the brief that are not told moment by moment
 MOST = 400  # frames. Half an hour has about 340
 STEPS = 90_000  # of the loudness, at most
@@ -81,7 +81,7 @@ def row(b: Brief, lane: str, e: dict) -> dict:
     else:
         line = odds(b.plain(e) if lane == "move" else b.told(b.apt(e)).removeprefix("music: "))
         line = re.sub(r"only what is in [\d,-]+\d, the rest stands still", "only a part of the picture", line)  # the page can draw it
-        found |= {"s": re.match(r"(?:“[^”]*”|[^,“])*", line)[0], "c": int(kind == "silence")}
+        found |= {"s": re.match(r"(?:“[^”]*”|,(?=\d)|[^,“])*", line)[0], "c": int(kind == "silence")}
         more = line.removeprefix(found["s"])
     if box := d.get("box_to") or d.get("box") or d.get("part"):
         found |= {"b": box} | ({"a": d["box_from"]} if "box_from" in d else {})

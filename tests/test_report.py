@@ -59,6 +59,11 @@ def test_a_kind_of_event_the_page_does_not_know_is_shown_plainly():
     assert rows([new]) == [{"k": "other", "t": 500, "e": 900, "s": "blimp", "m": "size 3, name Ann, the first"}]
 
 
+def test_a_click_keeps_its_place_and_where_the_mouse_rested_is_not_told():
+    click = event("click", 500, 500, place=[549, 680], heard=True, on="Save, now", after=None)
+    assert [(r["s"], r["m"]) for r in rows([click, event("pointer", 100, 900, place=[549, 680])])] == [("click at 549,680 on “Save, now”", "nothing changes")]
+
+
 def test_a_sentence_has_its_own_words_and_not_those_of_another_voice():
     said = [event("speech", 100, 900, "voice", text="Grind one step", speaker="V1"), event("word", 100, 300, "voice", text="Grind", speaker="V1", stressed=True)]
     said += [event("word", 320, 500, "voice", text="Yes", speaker="V2"), event("word", 520, 700, "voice", text="one", speaker="V1", doubt=True), event("word", 720, 900, "voice", text="step", speaker="V1")]
