@@ -360,3 +360,41 @@ def test_a_page_that_only_gets_brighter_keeps_its_contrast(up):
         (_, s.h, s.w), s.level, s.contrast = s.luma.shape, s.luma.mean((1, 2)), s.luma.std((1, 2))
         for one, two, more in ((0, 1, up), (1, 0, -up)):
             assert s.light(one, two) == pytest.approx((1, more), abs=0.6)
+
+
+def surely(job, *kinds):
+    return [e for e in job.of(*kinds) if e.conf >= 0.6]
+
+
+def test_something_large_that_nods_before_a_still_wall_is_no_turn_of_the_picture(tmp_path):
+    wall = np.clip(textured(41)[:H, :W].astype(float) * 0.35 + 90, 0, 255)
+    head, inside = textured(42), np.zeros((900, 700), np.float32)
+    cv2.ellipse(inside, (350, 450), (190, 250), 0, 0, 360, 1, -1)
+
+    def frame(k):
+        turn = cv2.getRotationMatrix2D((350, 450), 9 * np.sin(np.clip((k - 15) / 10, 0, 1) * np.pi / 2), 1)
+        turn[:, 2] -= (110, 130)
+        cover = cv2.warpAffine(inside, turn, (W, H))
+        return (wall * (1 - cover) + cv2.warpAffine(head, turn, (W, H)) * cover).astype(np.uint8)
+
+    assert not surely(moved(tmp_path / "a.mp4", [frame(k) for k in range(45)]), "camera")
+
+
+def test_ground_that_runs_away_under_a_far_background_is_travel_and_no_zoom(tmp_path):
+    far, near = textured(43), textured(44)
+
+    def frame(k):
+        picture = view(far, 1.5 - 0.001 * k)
+        picture[H // 2 :] = view(near, 2.2 * 0.985**k, dx=3 * np.sin(k))[H // 2 :]
+        return picture
+
+    job = moved(tmp_path / "a.mp4", [frame(k) for k in range(60)])
+    assert not [e for e in surely(job, "camera") if e.data["move"].startswith("zoom")]
+
+
+def test_a_pan_that_lands_slowly_ends_where_the_way_back_begins(tmp_path):
+    picture = np.hstack([textured(k) for k in (45, 46)])
+    way = lambda k: 320 * (1 - np.exp(-min(k, 45) / 22)) - 200 * np.clip((k - 45) / 30, 0, 1)  # it has not come to rest yet when it turns back
+    frames = [cv2.warpAffine(picture, np.float32([[1, 0, -60 - way(k)], [0, 1, -100]]), (W, H)) for k in range(80)]
+    one, two = moved(tmp_path / "a.mp4", frames).of("camera")
+    assert (one.data["move"], two.data["move"]) == ("pan_right", "pan_left") and one.end <= two.start + 1

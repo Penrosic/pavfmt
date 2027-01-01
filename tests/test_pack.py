@@ -1046,7 +1046,7 @@ def test_over_a_picture_that_moves_only_texts_laid_on_it_and_drawn_pages_keep_th
     def event(kind, start, long=100, **data):
         return Event("picture", kind, start, start + long, 0.95, 16, "motion", data)
 
-    shots = [event("shot", 0, 5000, made="scene"), event("shot", 5000, 5000, made="graphics"), event("shot", 10000, 9000, living=0.6)]
+    shots = [event("shot", 0, 5000), event("shot", 5000, 5000, made="page"), event("shot", 10000, 9000, living=0.6)]
     texts = [Event("text", "text", 0, 900, 1, 0, "text", {"text": "SALE", "role": "title"}), Event("text", "text", 0, 900, 1, 0, "text", {"text": "EXIT", "role": "scene"})]
     flare, sign, title, still = event("appear", 100, loose=True), event("move", 200, loose=True, what="“EXIT”"), event("move", 300, loose=True, what="“SALE”"), event("appear", 400)
     passing, page, somebody, perhaps = event("move", 2000, 2500), event("appear", 6000, loose=True), event("move", 11000, 2500), event("appear", 12000)

@@ -1499,27 +1499,84 @@ def _camera(s: Stretch, job: Job) -> tuple[list[Event], bool]:
     if sways:
         least = {k: v * (1.5 if k == "zoom" else 2.5) for k, v in least.items()}
 
-    events = []
+    events, along = [], {}
     for k, line in calm.items():
         if wild:
             strokes = [(0, len(s) - 1)] if abs(line[-1] - line[0]) > 2 * least[k] else []
         else:
             strokes = _strokes(line, s.ms, 0.25 * least[k], least[k], 0, len(s) - 1)
+        last = None  # the move before on this line, and where it ended
         for a, b in strokes:
             travel, others = float(line[b] - line[a]), np.sort(swings[k])[:-1]
-            if len(others) > 2 and abs(travel) < 2.5 * np.percentile(others, 75):
+            if len(others) > 2 and abs(travel) < 2.5 * np.percentile(others, 75) or k in "xy" and s.moved(a, b) < 0.3 * abs(travel):
                 continue
             event = _stroke(s, k, lines, line, a, b, travel, unit, centre, sways, wild)
-            if k == "zoom" and event.data["amount"] < 1.03 and (sways or event.end - event.start < 1000):
+            if event.end - event.start < 1.5 * s.frame_ms or k == "zoom" and event.data["amount"] < 1.03 and (sways or event.end - event.start < 1000):
                 continue
             fixed = _fixed(s, a, b) if k in "xy" and not sways else None
             if fixed:
                 event.data |= {"made_by": "edit", "fixed": fixed, "evidence": "content slides, as a page scrolls, while the part in `fixed` stays put"}
             event.conf = float(np.clip(np.median(job.scan.trust[s.index[a : b + 1]]), 0, 0.6 if wild else 0.95))
+            if last and last[0].end > event.start:  # a slow end may be drawn out too far, but not past the point where the next one begins
+                last[0].end, event.start = min(last[0].end, last[1]), max(event.start, last[1])
+            last = event, float(s.ms[b])
             events.append(event)
+            along[id(event)] = _carries(s, a, b) * (3 if fixed else 1)  # bars of a page may hold its border
     zooms = [e for e in events if e.data["move"].startswith("zoom")]
-    events = [e for e in events if not any(_shifts(z, e, short * s.ratio) for z in zooms)]
+    events = _believed([(e, along[id(e)]) for e in events if not any(_shifts(z, e, short * s.ratio) for z in zooms)])
     return events + ([] if wild else _trembles(s, job, shakes)), sways
+
+
+def _carries(s: Stretch, a: int, b: int) -> float:
+    """How much more of the picture's border goes along with the camera from frame a to b than stands still. Below 1 something in the picture moves, not the camera."""
+    went = held = 1.0
+    for part in (1, 3, 5):
+        i = j = a + (b - a) * part // 6
+        while (i, j) != (a, b) and s.moved(i, j) < 8 and s.ms[j] - s.ms[i] < (400 if s.moved(i, j) > 3 else 2000):
+            i, j = max(i - 1, a), min(j + 1, b)
+        if s.moved(i, j) < 2:
+            continue
+        now, old, along = s.luma[j], s.luma[i], s.plate(i, j)
+        gain = s.contrast[j] / max(s.contrast[i], 1)  # a flicker is no movement
+        old, along = (cv2.convertScaleAbs(x, None, gain, s.level[j] - gain * s.level[i]) for x in (old, along))
+        now, old, along = (cv2.blur(x, (3, 3)) for x in (now, old, along))
+        stays, slides = cv2.absdiff(now, old), cv2.absdiff(now, along)
+        rows, cols, wide = np.flatnonzero(now.std(1) > 3), np.flatnonzero(now.std(0) > 3), round(0.15 * min(s.w, s.h))
+        if not len(rows) or not len(cols):
+            continue
+        rim = np.zeros(now.shape, bool)  # inside plain bars
+        rim[rows[0] : rows[-1] + 1, cols[0] : cols[-1] + 1] = True
+        rim[rows[0] + wide : rows[-1] + 1 - wide, cols[0] + wide : cols[-1] + 1 - wide] = False
+        went += (cv2.subtract(stays, slides)[rim] > FAINT).sum()
+        held += (cv2.subtract(slides, stays)[rim] > FAINT).sum()
+    return float(went / held) if went + held > 40 else 3.0
+
+
+def _believed(moves: list[tuple[Event, float]]) -> list[Event]:
+    """Camera moves told for what they are, each given with how well the border goes along.
+
+    The whole picture goes along with a zoom, a pan or a turn. Where the border does not keep up, the camera travels through depth or something
+    in front of it moves: that stays a guess, and so much that small pans and turns beside it are not told.
+    """
+    kept: list[Event] = []
+    for e, along in moves:
+        move = e.data["move"]
+        if along < 2:
+            if move == "rotate" and along < 1:
+                continue
+            if move.startswith("zoom") and along > 0.5 and e.data["made_by"] == "camera" and e.data["amount"] > 1.15:
+                way = "forward" if move == "zoom_in" else "back"
+                e.data = {"move": way, "made_by": "camera", "evidence": "the middle and the border of the picture do not grow alike, as when a camera travels or something comes closer"}
+            e.conf = min(e.conf, 0.5)
+        if along < 5 and e.data.get("made_by") == "edit" and "fixed" not in e.data:
+            e.data |= {"made_by": "unknown", "evidence": "parts of the border move in another way"}
+        kept.append(e)
+
+    def shared(e: Event, other: Event) -> float:
+        return (min(e.end, other.end) - max(e.start, other.start)) / max(e.end - e.start, 1)
+
+    travels = [e for e in kept if e.data["move"] in ("forward", "back")]
+    return [e for e in kept if e in travels or e.conf > 0.5 or not any(shared(e, t) > 0.5 for t in travels)]
 
 
 def _fixed(s: Stretch, a: int, b: int) -> list[int] | None:
@@ -1603,10 +1660,11 @@ def _trembles(s: Stretch, job: Job, shakes: list[tuple[int, int, float]]) -> lis
             loose.append((a, b, size))
     if loose:
         out.append((loose[0][0], loose[-1][1], max(size for *_, size in loose), "camera", "irregular tremble, as when held by hand"))
+    rated = [(row, _carries(s, *row[:2])) for row in out if row[2] > 0.004 * s.w]
     return [
-        _event("camera", s.ms[a], s.ms[b], 0.8, 2 * s.frame_ms, move="shake", amount=round(size * s.ratio, 1), made_by=maker, evidence=why)
-        for a, b, size, maker, why in out
-        if size > 0.004 * s.w
+        _event("camera", s.ms[a], s.ms[b], 0.8 if along >= 2 else 0.5, 2 * s.frame_ms, move="shake", amount=round(size * s.ratio, 1), made_by=maker, evidence=why)
+        for (a, b, size, maker, why), along in rated
+        if along >= 1
     ]
 
 
@@ -1641,12 +1699,14 @@ def _stretch(job: Job, a: float, b: float) -> tuple[list[Event], dict]:
     freezes = _freezes(s, job, active, pace)
     speeds = _speeds(s, pace, job.scan.diff[s.index])
     if speeds:  # one steady drift seen at changing speed
-        drifts = [e for e in camera if e.data["move"].startswith(("pan", "tilt"))]
-        for drift in drifts[1:]:
-            camera.remove(drift)
-        for drift in drifts[:1]:
-            drift.end = max(e.end for e in drifts)
-            drift.data = {k: drift.data[k] for k in ("move", "made_by")} | {"amount": round(sum(e.data["amount"] for e in drifts), 1), "ease": "linear"}
+        ends = [-np.inf, *(f.start + 1 for f in freezes), np.inf]
+        for low, high in zip(ends, ends[1:]):  # a frozen picture does not drift
+            drifts = [e for e in camera if e.data["move"].startswith(("pan", "tilt")) and low <= e.start < high]
+            for drift in drifts[1:]:
+                camera.remove(drift)
+            for drift in drifts[:1]:
+                drift.end = max(e.end for e in drifts)
+                drift.data = {k: drift.data[k] for k in ("move", "made_by")} | {"amount": round(sum(e.data["amount"] for e in drifts), 1), "ease": "linear"}
     speeds += [e for e in _leaps(s, job.scan.luma[s.index], freezes) if all(abs(e.start - x.start) > 1000 for x in speeds)]
     return camera + things + speeds + freezes, about | _paced(job.scan.repeat[within], job.scan.ms[within]) | ({} if camera else _rest(s))
 

@@ -36,6 +36,8 @@ MOVES = {
     "tilt_down": "camera tilts down",
     "zoom_in": "zoom in",
     "zoom_out": "zoom out",
+    "forward": "camera travels forward",
+    "back": "camera travels back",
     "rotate": "picture turns",
     "shake": "picture shakes",
 }
