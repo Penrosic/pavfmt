@@ -335,7 +335,31 @@ def test_music_without_a_pattern_only_gets_louder_or_quieter():
     power[1500:1600] *= 100  # the hit comes half a second before the bar line
     assert sections(job, power, centres) == [("quiet", 0.0), ("louder", 7.5), ("quieter", 15.0)]
     assert [e.data["level"] < -15 for e in job.events if e.kind == "section"] == [True, False, True]
+    under = [("effect", 2000.0 * bar, 2000.0 * bar + 2000) for bar in (2, 5, 9)]  # bars that no one can hear are not like the others
+    assert [label for label, _ in sections(*film([-50] * 16 + [-30] * 14 + [-52] * 18), *under)] == ["quiet", "louder", "quieter"]
     assert sections(*film(list(np.linspace(-45, -30, 12)) + [-31] * 24))[0] == ("swells", 0.0)
+
+
+def test_a_swell_is_told_once_and_what_follows_is_held_against_its_end():
+    labels = [label for label, _ in sections(*film(list(np.linspace(-46, -30, 12)) + [-37] * 24))]  # louder than the swell was in its middle
+    assert labels[0] == "swells" and "louder" not in labels
+    assert [label for label, _ in sections(*film(list(np.linspace(-46, -30, 12)) + [-50] * 24))] == ["swells", "quieter"]
+
+
+def test_music_that_breaks_off_under_a_word_is_no_dip():
+    talk = [("word", 1000.0 * t, 1000.0 * t + 900) for t in range(8, 14)]
+    dip = film([-30] * 16 + [-45] * 12 + [-30] * 20)  # makes way for the voice
+    stop = film([-30] * 16 + [-75] * 12 + [-30] * 20)
+    assert sections(*dip, *talk) == [] and ("quieter", 8.0) in sections(*stop, *talk)
+
+
+def test_a_bar_nobody_can_hear_is_not_like_the_others():
+    apart = np.full((12, 12), 0.8)
+    apart[[2, 5, 9]] = apart[:, [2, 5, 9]] = np.nan  # under effects from end to end
+    assert music.repeats(apart) == 0
+    apart[6:, 6:] = np.where(np.isnan(apart[6:, 6:]), np.nan, 0.1)
+    assert 0.4 < music.repeats(apart) < 0.7
+    assert music.repeats(np.full((4, 4), np.nan)) == 0
 
 
 def test_even_music_without_a_pattern_has_no_parts():
@@ -349,7 +373,8 @@ def test_a_part_that_is_no_louder_is_no_drop():
     assert "drop" not in [label for label, _ in sections(*song)]
 
 
-def test_a_slow_drift_is_no_border():
+def test_a_slow_drift_is_no_border_and_not_steady():
     job, power, centres = plays([(16, "bass pad drums")])
-    power *= np.geomspace(1, 0.02, len(power))[:, None]
-    assert sections(job, power, centres) == [("steady", 0.0)]
+    assert sections(job, power * np.geomspace(1, 0.02, len(power))[:, None], centres) == [("fades", 0.0)]
+    job, power, centres = plays([(16, "bass pad drums")])
+    assert sections(job, power * np.geomspace(1, 0.4, len(power))[:, None], centres) == [("steady", 0.0)]
