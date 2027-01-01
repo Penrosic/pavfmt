@@ -1037,3 +1037,29 @@ def test_a_counter_read_as_letters_once_stays_a_counter(first):
     word = Track([line("IOO", (100, 100, 200, 160), 40, conf=0.999)], first=11 if first == "counter" else 9, last=61)
     (one,) = text._whole([counter, word], 30, 30)
     assert text._told(one) == "12 \u2192 97%"
+
+
+@pytest.mark.parametrize("seconds", [2, 5])
+def test_slides_that_change_every_few_seconds_are_read_to_the_end(tmp_path, monkeypatch, seconds):
+    if not all(text.models.kept(repo, "inference.onnx", revision).is_file() for repo, revision in (text.READ, text.DETECT, text.DRAFT)):
+        pytest.skip("model files are not on this machine")
+    with av.open(str(tmp_path / "a.mp4"), "w") as box:
+        stream = box.add_stream("libx264", rate=25, width=640, height=360, pix_fmt="yuv420p")
+        for i in range(6):
+            slide = np.full((360, 640, 3), 40, np.uint8)
+            cv2.putText(slide, "First topic" if i < 4 else "Next", (60, 190), cv2.FONT_HERSHEY_DUPLEX, 2.2, (240, 240, 240), 4, cv2.LINE_AA)
+            frame = av.VideoFrame.from_ndarray(slide, "rgb24")
+            frame.pts = i * 25 * seconds
+            box.mux(stream.encode(frame))
+        box.mux(stream.encode(None))
+    rounds, start = [], text.Follower.__init__
+
+    def counted(self, *given):
+        rounds.append(1)
+        assert len(rounds) < 60, "the same frames are followed again and again"
+        start(self, *given)
+
+    monkeypatch.setattr(text.Follower, "__init__", counted)
+    job = Job(tmp_path / "a.mp4", tmp_path)
+    text.run(job)
+    assert [(e.data["text"], round(e.start / 1000), round(e.end / 1000)) for e in job.of("text")][0] == ("First topic", 0, 4 * seconds)

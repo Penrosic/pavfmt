@@ -1179,7 +1179,7 @@ def follow(job: Job, tracks: list[Track]) -> None:
     in one more pass over the frames that matter."""
     media, small = job.media, job.scan.small
     total = len(media.times)
-    reach, longer = round(1500 / media.frame_ms), round(1000 / media.frame_ms)
+    reach, longer = max(2, round(1500 / media.frame_ms)), max(1, round(1000 / media.frame_ms))
     cuts = [int(np.searchsorted(media.times, e.start - 1)) for e in job.of("cut")]
     drift = np.cumsum(job.scan.change)
     work = []
