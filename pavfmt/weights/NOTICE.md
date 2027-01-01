@@ -56,7 +56,8 @@ SOFTWARE.
 
 # Model files fetched on first use
 
-These are downloaded from Hugging Face and used unchanged.
+These are downloaded from Hugging Face. Their files stay as they are. On your computer a second copy of the two largest recognisers is written in which slow steps are put in a faster form.
+The melody of the voice is measured with SwiftF0 (MIT, by Lars Nieradzik), which comes inside the package swift-f0.
 
 | Used for | Files | Licence | By |
 |---|---|---|---|

@@ -4,10 +4,14 @@ from __future__ import annotations
 
 import gc
 import json
+import os
 import platform
 import re
 import shutil
+import sys
 import tempfile
+import time
+from contextlib import suppress
 from difflib import SequenceMatcher
 from pathlib import Path
 
@@ -83,15 +87,20 @@ def recogniser(source: tuple[str, str], kind: str, files: list[str], keep: bool 
 
 def prepared(folder: Path, names: list[str], revision: str) -> Path | None:
     """The model with its graphs already optimised for this processor and runtime. Made on first use, None when it cannot be."""
-    machine = "".join(c for c in platform.processor() if c.isalnum())
+    machine = "".join(c for c in platform.processor() or platform.node() if c.isalnum())  # many Linux systems do not name the processor
     ready = Path(constants.HF_HUB_CACHE).parent / "pavfmt" / f"{revision[:12]}-{ort.__version__}-{machine}"
     if ready.exists():
+        with suppress(OSError):
+            os.utime(ready)  # so that it is known to be in use
         return ready
     making = None
     try:
         ready.parent.mkdir(parents=True, exist_ok=True)
+        for old in ready.parent.iterdir():  # each is hundreds of MB, and every new version of the runtime needs its own
+            if time.time() - old.stat().st_mtime > (1 if old.name.startswith("tmp") else 30) * 86400:
+                shutil.rmtree(old, ignore_errors=True)
         if shutil.disk_usage(ready.parent).free < 3e9:
-            return None
+            raise OSError("less than 3 GB are free")
         making = Path(tempfile.mkdtemp(dir=ready.parent))
         for name in names:
             if name.endswith(".onnx"):
@@ -103,9 +112,10 @@ def prepared(folder: Path, names: list[str], revision: str) -> Path | None:
             else:
                 shutil.copyfile(folder / name, making / name)
         return making.rename(ready)
-    except Exception:  # a read-only disk or a second run doing the same must not stop the analysis
+    except Exception as problem:  # a read-only disk or a second run doing the same must not stop the analysis
         if making:
             shutil.rmtree(making, ignore_errors=True)
+        print(f"  a model is loaded the slow way, no faster copy could be kept: {problem}"[:200], file=sys.stderr, flush=True)
         return None
 
 

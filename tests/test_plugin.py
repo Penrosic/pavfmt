@@ -46,6 +46,20 @@ def test_every_command_in_the_skill_exists():
             assert set(re.findall(r"pavfmt help (\w+)", words)) <= pages, f"{page.name}: {words}"
 
 
+def test_every_model_is_named_with_its_licence():
+    code = "\n".join(file.read_text("utf-8") for file in (ROOT / "pavfmt").glob("*.py"))
+    models = {m.split("/")[1] for m in re.findall(r'"([\w.-]+/[\w.-]+)", (?:"[^"]+", )?"[0-9a-f]{40}"', code) if not m.endswith(".onnx")}
+    assert len(models) >= 12
+    for paper in ("README.md", "pavfmt/weights/NOTICE.md"):
+        text = (ROOT / paper).read_text("utf-8")
+        assert [m for m in sorted(models) if m not in text] == [] and "SwiftF0" in text, paper
+
+
+def test_no_package_may_jump_to_a_version_nobody_tried():
+    needs = tomllib.loads((ROOT / "pyproject.toml").read_text("utf-8"))["project"]["dependencies"]
+    assert all(re.search(r">=[\d.]+,<\d+", need) for need in needs), needs
+
+
 def test_help_prints_the_page_of_a_job(capsys, monkeypatch):
     from pavfmt import cli
 

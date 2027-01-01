@@ -1,3 +1,4 @@
+import os
 import time
 from types import SimpleNamespace
 
@@ -361,6 +362,21 @@ def test_without_the_recogniser_it_is_still_told_when_somebody_speaks(monkeypatc
     with pytest.raises(models.Missing):
         speech.run(job)
     assert job.warnings == ["A voice is heard at 0:01.3 to 0:03.2. What it says was not read."]
+
+
+def test_faster_copies_of_models_are_cleared_when_nobody_uses_them_any_more(monkeypatch, tmp_path, capsys):
+    monkeypatch.setattr(languages.constants, "HF_HUB_CACHE", str(tmp_path / "hub"))
+    place, model = tmp_path / "pavfmt", tmp_path / "model"
+    model.mkdir()
+    (model / "vocab.txt").write_text("a b")
+    for name, days in (("of an older runtime", 40), ("in use by another", 3), ("tmphalf", 2)):
+        (place / name).mkdir(parents=True)
+        os.utime(place / name, (time.time() - days * 86400,) * 2)
+    ready = languages.prepared(model, ["vocab.txt"], "0123456789abcdef")
+    assert (ready / "vocab.txt").read_text() == "a b" and {p.name for p in place.iterdir()} == {ready.name, "in use by another"}
+    os.utime(ready, (1, 1))
+    assert languages.prepared(model, ["vocab.txt"], "0123456789abcdef") == ready and time.time() - ready.stat().st_mtime < 60
+    assert languages.prepared(model, ["gone.txt"], "fedcba9876543210") is None and "the slow way" in capsys.readouterr().err
 
 
 def test_one_missing_language_model_costs_no_word_of_the_others(monkeypatch):

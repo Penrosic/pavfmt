@@ -6,7 +6,7 @@ Some AIs take a video themselves by now, but they usually see about one frame a 
 
 ## Install
 
-You need [uv](https://docs.astral.sh/uv/). pavfmt runs on Windows, macOS and Linux without a graphics card.
+You need [uv](https://docs.astral.sh/uv/). pavfmt runs on Windows, on Linux (glibc 2.28 or newer, so not on Alpine) and on macOS 15 or newer, without a graphics card. It is made and tested on Windows.
 
 ```
 uv tool install git+https://github.com/Penrosic/pavfmt
@@ -38,7 +38,7 @@ Now talk to it as you would to an editor who has seen the video:
 - "Why does this reel work?", "What do these five videos have in common?", "Rebuild this intro as a web page."
 - "Write an audio description", "Log this footage", "Is this clip fit for children?"
 
-The first run downloads its models and says so: about 100 MB, and 720 MB more the first time a video has voices in it. A language outside the main speech model, such as Hindi or Russian, adds up to 940 MB. After that it works offline. Your video is not uploaded by pavfmt; your agent sends what it reads to its own model.
+The first run downloads its models and says so: about 100 MB, and 720 MB more the first time a video has voices in it. A language outside the main speech model, such as Hindi or Russian, adds up to 940 MB. After that it works offline. On disk all this takes 1.8 GB, and up to 2.9 GB with such a language: the program is 0.4 GB, and two models are kept a second time in a form that loads faster. Your video is not uploaded by pavfmt; your agent sends what it reads to its own model.
 
 ## Use it yourself
 
@@ -86,6 +86,12 @@ A folder `reel.mp4.pavfmt` beside the video:
 | `stills/` | one full-size frame per shot (up to 60 shots) |
 | `parts/` | a brief for each stretch of a video over ten minutes, or over three when a lot happens |
 | `timeline.json` | every event with start, end, error and source, for programs |
+| `findings.jsonl` | what you or your AI noted about the video. It is nowhere else: who deletes the folder deletes it |
+| `frames.npz` | small copies of the pictures, in which `find --image` searches |
+
+`look`, `listen`, `steps`, `export`, `build`, `reframe` and `report` put their files into the same folder, unless you name another place.
+
+To remove pavfmt: `uv tool uninstall pavfmt`, then delete the folders ending in `.pavfmt` beside your videos, and its models in `~/.cache/huggingface`, which other programs may share: the folder `pavfmt` there, and those named like the models below in `hub`.
 
 A few lines of a brief:
 
@@ -113,11 +119,12 @@ Without a way to Hugging Face the rest is still measured: cuts, motion, beats, s
 |---|---|---|
 | Speech | [Cohere Transcribe 2.0 nano](https://huggingface.co/istupakov/cohere-transcribe-2.0-nano-onnx) | Apache-2.0 |
 | Which language is spoken | [Whisper base](https://huggingface.co/onnx-community/whisper-base) | Apache-2.0 |
-| Where there is speech | [Silero VAD](https://huggingface.co/istupakov/silero-vad-onnx) | MIT |
+| Where there is speech (comes with pavfmt) | [Silero VAD](https://github.com/snakers4/silero-vad) | MIT |
+| Melody of the voice (comes with the package swift-f0) | [SwiftF0](https://pypi.org/project/swift-f0/) | MIT |
 | Who speaks | [Nemotron 3 Diarization](https://huggingface.co/onnx-community/Nemotron-3-Diarization-ONNX) | OpenMDW-1.1 |
 | Telling voices apart | [WeSpeaker ResNet34-LM](https://huggingface.co/onnx-community/wespeaker-voxceleb-resnet34-LM) | CC BY 4.0 |
 | Speech in other languages | [Qwen3-ASR 0.6B](https://huggingface.co/istupakov/qwen3-asr-0.6b-onnx), and [IndicConformer](https://huggingface.co/OpenVoiceOS-Model-Exports/ai4bharat-indicconformer-hi-onnx) for word times in Hindi | Apache-2.0, MIT |
-| Words on screen | [PP-OCRv6](https://huggingface.co/PaddlePaddle/PP-OCRv6_small_rec_onnx), [PP-OCRv5 Devanagari](https://huggingface.co/PaddlePaddle/devanagari_PP-OCRv5_mobile_rec_onnx) | Apache-2.0 |
+| Words on screen | PP-OCRv6 ([where](https://huggingface.co/PaddlePaddle/PP-OCRv6_tiny_det_onnx), [quick](https://huggingface.co/PaddlePaddle/PP-OCRv6_tiny_rec_onnx), [exact](https://huggingface.co/PaddlePaddle/PP-OCRv6_small_rec_onnx)), [PP-OCRv5 Devanagari](https://huggingface.co/PaddlePaddle/devanagari_PP-OCRv5_mobile_rec_onnx) | Apache-2.0 |
 | Faces | [YuNet](https://huggingface.co/opencv/face_detection_yunet), [SFace](https://huggingface.co/opencv/face_recognition_sface) | MIT, Apache-2.0 |
 | Taking the voice out to hear what is under it | [DPDFNet](https://huggingface.co/Ceva-IP/DPDFNet) | Apache-2.0 |
 | Names for sounds | [CED small](https://huggingface.co/mispeech/ced-small) | Apache-2.0 |

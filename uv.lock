@@ -481,15 +481,15 @@ dev = [
 
 [package.metadata]
 requires-dist = [
-    { name = "av", specifier = ">=17" },
-    { name = "huggingface-hub", specifier = ">=0.30" },
-    { name = "numpy", specifier = ">=2" },
-    { name = "onnx-asr", specifier = ">=0.14" },
-    { name = "onnxruntime", specifier = ">=1.20" },
+    { name = "av", specifier = ">=17,<20" },
+    { name = "huggingface-hub", specifier = ">=0.30,<3" },
+    { name = "numpy", specifier = ">=2,<3" },
+    { name = "onnx-asr", specifier = ">=0.14,<1" },
+    { name = "onnxruntime", specifier = ">=1.20,<2" },
     { name = "opencv-python-headless", specifier = ">=5.1,<6" },
-    { name = "pillow", specifier = ">=11" },
-    { name = "pyyaml", specifier = ">=6" },
-    { name = "swift-f0", specifier = ">=0.1" },
+    { name = "pillow", specifier = ">=11,<14" },
+    { name = "pyyaml", specifier = ">=6,<7" },
+    { name = "swift-f0", specifier = ">=0.1,<1" },
 ]
 
 [package.metadata.requires-dev]
