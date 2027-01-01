@@ -642,6 +642,14 @@ def test_pauses_stand_where_they_are_heard():
     assert "said: “0.10 wait (pause 0.50 s) 1.00 for 1.20 it, (pause 0.60 s) [S03] 2.10 go” to 2.50\n" in text
 
 
+def test_captions_are_counted_in_signs_where_no_spaces_part_the_words_and_a_fill_is_told():
+    line = lambda n, text, **more: event("text", 1000 * n, 1000 * n + 900, text=text, role="caption", colour="#ffffff", box=[20, 250, 100, 20], height=20, **more)
+    sung = [line(n, text, fills_from="#808080") for n, text in enumerate(("雨下了一整夜", "船还在港口", "我们等着风"))]
+    assert "Captions: 3, usually 5 characters at a time, white, filling from grey as the words come" in brief.render(timeline([*SHOTS, *sung]), [])
+    alone = [line(n, text) for n, text in enumerate(("Rain", "Wind", "Snow"))]
+    assert "Captions: 3, usually 1 word at a time, white" in brief.render(timeline([*SHOTS, *alone]), [])
+
+
 def test_the_pace_says_where_the_shots_begin():
     starts = [0, 1000, 2000, 3000, 4000, 30_000, 60_000]
     shots = [event("shot", a, b, n=n + 1) for n, (a, b) in enumerate(zip(starts, [*starts[1:], 90_000]))]

@@ -975,7 +975,10 @@ class Brief:
             rows = [e["data"] for e in self.of("text") if e["data"].get("role") == role and e["id"] not in listed]
             if len(rows) < 3:
                 continue
-            style = {"count": len(rows), "words": median(len(d["text"].split()) for d in rows)}
+            signs = [len(re.sub(r"\W", "", d["text"])) for d in rows if re.search("[\u3040-\u30ff\u4e00-\u9fff]", d["text"])]  # no spaces part the words there
+            style = {"count": len(rows)} | ({"signs": median(signs)} if 2 * len(signs) > len(rows) else {"words": median(len(d["text"].split()) for d in rows)})
+            if fills := Counter(colour(d["fills_from"]) for d in rows if d.get("fills_from")):
+                style["fills"] = fills.most_common(1)[0][0]
             if all("height" in d for d in rows):
                 style["height"] = median(d["height"] for d in rows)
             if colours := Counter(colour(d["colour"]) for d in rows if d.get("colour")):
@@ -1153,9 +1156,10 @@ class Brief:
         if downs and self.detail >= FULL and not self.overview:
             lines.append(f"Bars {'may ' if self.bars_unsure else ''}start at {', '.join(downs[:40])}." + (" The list goes on." if len(downs) > 40 else ""))
         for role, style in () if self.overview else self.styles.items():
-            look = [f"{style['words']:g} words at a time"] if role == "caption" else []
+            look = [f"{many(round(style['signs']), 'character') if 'signs' in style else many(round(style['words']), 'word')} at a time"] if role == "caption" else []
             look += [style["colour"]] if "colour" in style else []
             look += [f"the newest word is {style['highlight']}"] if "highlight" in style else []
+            look += [f"filling from {style['fills']} as the words come"] if "fills" in style else []
             look += [style["spot"]] if "spot" in style else []
             lines.append(f"{role.capitalize() if role != 'ui' else 'Screen text'}{'' if role == 'ui' else 's'}: {style['count']}, usually {', '.join(look)}.")
         if caps := self.sync.get("captions"):
