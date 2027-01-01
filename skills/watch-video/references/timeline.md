@@ -40,7 +40,7 @@ Boxes are `[x, y, w, h]` in source pixels. Levels are dB. Pan runs from -1 (left
 | music | `beat` | `down` (true on beat one of a bar), `bar` |
 | music | `section` | the same instruments play on. `label`: intro (before the bass comes in, or much quieter than what follows), build (rises, no bass yet), drop (the bass is back after a build or break, or it is clearly louder than before), break (no bass for a while), outro (the last one, much quieter or short and without bass), steady (has bass and is none of these, so also where nothing is sure). Missing in music that never has bass. `level` against the loudest section, `bass` |
 | music | `stop` | the music is out for a moment |
-| sound | `effect` | `shape`: whoosh, riser, impact, click, pop, glitch, tone, other. `onset`, `peak`, `level` (dB above what surrounds it), `pan`, `to_pan` (when it travels), `same` (one number for the same sound used again), `labels`, `names` (the ten likeliest sound names with their scores, to search in). `earlier`: ms by which a riser may begin before its `start` at the most, where music covers its beginning |
+| sound | `effect` | `shape`: whoosh, riser, impact, click, pop, glitch, tone, or other when nothing proves a name: then `band` gives its Hz. `onset`, `peak`, `level` (dB above what surrounds it), `pan`, `to_pan` (when it travels), `same` (one number for the same sound used again), `labels`, `names` (the ten likeliest sound names with their scores, to search in). `earlier`: ms by which a riser may begin before its `start` at the most, where music covers its beginning |
 | sound | `ambience` | `labels`, `level` (dBFS) |
 | sound | `duck` | music pulled down: `depth` |
 | sound | `silence`, `fade_in`, `fade_out` | |

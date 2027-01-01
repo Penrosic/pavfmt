@@ -354,7 +354,60 @@ def test_hiss_while_the_voice_is_away_may_be_an_s_and_over_the_voice_it_is_a_sou
     x = song() + voice
     x[hiss] += 0.25 * hearing.filtered(np.random.default_rng(21).standard_normal(RATE // 5), hearing.butterworth(4000, None, 2)) * np.hanning(RATE // 5)
     (one,) = [f for f in over_music(monkeypatch, x, ((6000, 9000),), voice) if abs(f["peak"] - 7500) < 100]
-    assert one["spoken"] == silent
+    assert one["doubt"] == silent
+
+
+@pytest.mark.parametrize("again", (False, True))
+def test_a_boom_over_all_the_music_around_it_is_mentioned_and_the_first_of_many_is_not(again):
+    rng = np.random.default_rng(22)
+    power = hearing.mel(song())[0]
+    boom = hearing.mel(np.pad(8 * hearing.filtered(rng.standard_normal(RATE // 2), hearing.butterworth(None, 200, 2)) * np.hanning(RATE // 2), (6 * RATE, 0)))[0]
+    for late in (0, 400, 800) if again else (0,):
+        power[1200 + late : 1300 + late] += boom[1200:1300]
+    f = {"start": 6000.0, "end": 6500.0, "bands": boom[1200:1300].mean(0)}
+    assert (sound.towers(power, f) > 2.5) != again
+
+
+def test_a_name_needs_its_evidence_air_for_a_whoosh_and_pitch_for_a_tone():
+    t, rng = np.arange(RATE // 2) / RATE, np.random.default_rng(23)
+    swell, strike = np.hanning(len(t)), np.exp(-6 * t)
+    air = hearing.filtered(rng.standard_normal(len(t)), hearing.butterworth(600, 3000, 2)) * swell
+    call = sum(np.sin(2 * np.pi * k * (260 * t + 60 * t**2)) / k for k in range(1, 9)) * swell
+    bell, clatter = np.sin(2 * np.pi * 900 * t) * strike, rng.standard_normal(len(t)) * strike
+
+    def name(sound_):
+        x = 0.0005 * rng.standard_normal(4 * RATE)
+        x[2 * RATE : 2 * RATE + len(t)] += 0.3 * sound_ / np.abs(sound_).max()
+        (one,) = effects(x)
+        return one["shape"]
+
+    assert [name(x) for x in (air, call, bell, clatter)] == ["whoosh", "other", "tone", "other"]
+
+
+@pytest.mark.parametrize("down", (((3, 5), (5.5, 7), (7.6, 9), (9.6, 12)), ((0, 2), (2.6, 5), (5.5, 8), (8.6, 11))))  # the second: a voice from the first moment on
+def test_music_that_comes_back_in_every_pause_is_ducked_phrase_by_phrase(down):
+    x, asked = song(), playing()
+    for a, b in down:
+        turned_down(x, a, b)
+    said = [SimpleNamespace(start=1000 * a + 100, end=1000 * b - 100, data={}) for a, b in down]
+    found = sound.ducks(SimpleNamespace(of=lambda kind: said if kind == "word" else asked.of(kind)), hearing.mel(x)[0])
+    assert len(found) == len(down)
+    assert all(abs(a - 1000 * start) < 150 and abs(b - 1000 * end) < 150 for (a, b, _), (start, end) in zip(found, down))
+
+
+def test_a_duck_that_holds_through_the_pauses_stays_one():
+    asked = playing()
+    said = [SimpleNamespace(start=1000 * a, end=1000 * b, data={}) for a, b in ((4.1, 5), (5.6, 7), (7.6, 9), (9.6, 10.9))]
+    ((start, end, _),) = sound.ducks(SimpleNamespace(of=lambda kind: said if kind == "word" else asked.of(kind)), hearing.mel(turned_down(song(), 4, 11))[0])
+    assert abs(start - 4000) < 150 and abs(end - 11000) < 150
+
+
+def test_what_sounds_already_at_the_first_moment_is_doubted():
+    bell = 0.3 * np.sin(2 * np.pi * 900 * np.arange(RATE) / RATE) * np.exp(-6 * np.arange(RATE) / RATE)
+    x = 0.0005 * np.random.default_rng(25).standard_normal(5 * RATE)
+    x[: RATE // 2] += bell[RATE // 4 : 3 * RATE // 4]  # it was struck before the video begins
+    x[3 * RATE : 4 * RATE] += bell
+    assert [f["doubt"] for f in effects(x) if f["sure"] >= sound.SURE] == [True, False]
 
 
 def test_a_second_voice_over_the_first_is_no_effect(monkeypatch):

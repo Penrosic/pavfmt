@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import replace
+from itertools import pairwise
 from types import SimpleNamespace
 from typing import NamedTuple
 
@@ -275,6 +276,7 @@ def ducks(job: Job, power: np.ndarray) -> list[tuple[float, float, float]]:
     song = sum(bool(w.data.get("sung")) for w in words) > len(words) / 2  # then a line that is not marked is sung as well
     for w in words:
         (sung if song or w.data.get("sung") else talk)[int(w.start / 10) : int(w.end / 10) + 1] = True  # a softer verse is how the song goes
+    pause = ~bridged(talk, 20)
     talk = bridged(talk, 150)
     dips = talk.copy()
     playing, music = np.zeros(len(talk), bool), job.of("music")
@@ -287,7 +289,7 @@ def ducks(job: Job, power: np.ndarray) -> list[tuple[float, float, float]]:
                 dips[part] = True
     talk = dips
     clear = highest_near(talk.astype(np.uint8), 81, before=50) == 0  # a fader moves up to 0.3 s before the first word and 0.5 s after the last
-    found = []
+    rows = []
     for start, end in runs(playing):
         number, edges, level = beat_cells(power, beats, start * 10, min(end * 10, len(power) * STEP))
         alone = clear[(edges[:-1] / 10).astype(int)] & clear[np.minimum(edges[1:] / 10, len(clear) - 1).astype(int)]
@@ -303,14 +305,27 @@ def ducks(job: Job, power: np.ndarray) -> list[tuple[float, float, float]]:
             full = [float(np.median(s)) if len(s) >= 40 else None for s in sides]
             known = [f for f in full if f is not None]
             under = float(np.median(line[a:b]))
-            if not known or len(known) == 1 and b - a > 800:
+            if not known or min(known) - under < 3 or (depth := float(np.mean(known)) - under) > 26:
                 continue
-            if min(known) - under < 3 or (depth := float(np.mean(known)) - under) > 26:
+            short = [(a + i, a + j, min(known) - float(np.median(line[a + i + 5 : a + j - 5]))) for i, j in runs(pause[low + a : low + b]) if j - i >= 40]
+            rests = [r for r in short if r[2] > -4]  # an effect in a pause says nothing about the music
+            back = [(i, j) for i, j, missing in rests if missing < depth / 3]
+            opens = len(known) == 1 and b - a > 800  # a long quiet start under a voice may just be how the music begins
+            rows.append((low, line, since, a, b, until, (full[0] or known[0], full[1] or known[-1]), under, depth, rests, back, opens))
+    returns = sum(len(r[-2]) for r in rows)
+    each = returns >= 3 and returns >= sum(len(r[-3]) for r in rows) / 2  # the music is ducked phrase by phrase: that is set once for a video
+    found = []
+    for low, line, since, a, b, until, full, under, depth, _, back, opens in rows:
+        if opens and not (each and back):
+            continue
+        for (before, left), (right, after) in pairwise([(since, a), *(back if each else []), (b, until)]):
+            if right - left < 20:
                 continue
-            middle = (a + b) // 2
-            first, last = max(since, a - 120), min(until, b + 150)
-            i = first + ramp(line[first : max(middle, first + 1)], full[0] or known[0], under)[0]
-            j = middle + ramp(line[middle:last], under, full[1] or known[-1])[1]
+            middle = (left + right) // 2
+            first = max((before + left) // 2 if left > a else before, left - 120)
+            last = min((right + after) // 2 if right < b else after, right + 150)
+            i = first + ramp(line[first : max(middle, first + 1)], full[0], under)[0]
+            j = middle + ramp(line[middle:last], under, full[1])[1]
             found.append(((low + i) * 10.0, (low + min(j, len(line))) * 10.0, depth))
     return found
 
@@ -463,7 +478,44 @@ def find_effects(job: Job, whole: np.ndarray, heard: Heard, down: np.ndarray | f
         f["sure"] = trust(f)
     found = one_each(found)
     settle(found, len(power) * STEP)
+    for f in found:
+        if f["shape"] in ("whoosh", "tone"):
+            share = pitched(mono, f["start"], f["end"])
+            if share > 0.35 if f["shape"] == "whoosh" else share < 0.8:
+                f["shape"] = "other"
+        f["towers"] = f["music"] and f["talk"] <= 0.3 and f["sure"] < SURE and towers(power, f) > 2.5
     return found
+
+
+def pitched(mono: np.ndarray, start: float, end: float) -> float:
+    """Share of a sound's power in thin lines, without what sounds beside it: rushing air has next to none, a bell nothing else, voices and motors much."""
+    size, quarter = 8192, 2048
+
+    def spectra(a: float, b: float) -> np.ndarray:
+        at = np.arange(max(0, int(a * 48) - quarter), max(int(b * 48) - 3 * quarter, int(a * 48) - quarter + 1), quarter)
+        rows = [np.fft.rfft(mono[i : i + size] * np.hanning(size)) for i in at if i + size <= len(mono)]
+        return np.square(np.abs(np.array(rows).reshape(-1, size // 2 + 1)))
+
+    hz = np.fft.rfftfreq(size, 1 / RATE)
+    keep = (hz > 80) & (hz < 14000)
+    beside = [x.mean(0) for x in (spectra(max(0, start - 400), start - 40), spectra(end + 40, end + 400)) if len(x)]
+    hz, own = hz[keep], np.maximum(spectra(start, end) - 2 * np.max(beside or [np.zeros(len(hz))], 0), 0)[:, keep]
+    if not own.any():
+        return 0.5
+    own = own[own.sum(1) > 0.05 * own.sum(1).max()]
+    places = np.geomspace(80, 14000, 60)
+    usual = np.stack([np.percentile(own[:, np.abs(hz - p) < max(70, 0.2 * p)], 60, axis=1) for p in places], 1)
+    floor = np.stack([np.interp(hz, places, row) for row in usual])
+    return float(own[own > 6 * np.maximum(floor, 1e-5 * own.max(1, keepdims=True))].sum() / own.sum())
+
+
+def towers(power: np.ndarray, f: dict) -> float:
+    """dB by which a sound stands over everything in its bands within 8 s before it, and after it. The first of many strokes does not."""
+    a, b = int(f["start"] / STEP), max(int(f["end"] / STEP), int(f["start"] / STEP) + 3)
+    low = max(0, a - 1600)
+    line = mean_near(db(power[low : b + 1600][:, f["bands"] > f["bands"].max() * 0.05].sum(1) + 1e-12), 5)
+    sides = line[: max(0, a - 30 - low)], line[b + 30 - low :]
+    return float(line[a - low : b - low].max()) - max((float(np.percentile(s, 99)) for s in sides if len(s) > 100), default=np.inf)
 
 
 def settle(found: list[dict], length: int) -> None:
@@ -629,7 +681,8 @@ def measure(mono, left, right, voice, power, bed, over, centres, a: int, b: int,
     row["bands"] = extra.mean(0)
     row["like"] = alike(row["bands"], voice[a:b].mean(0))
     row["shape"] = shape(row)
-    row["spoken"] = row["talk"] > 0.3 and steep < 12 and end - start <= 350 and voiceless(voice, centres, int(start / STEP), int(end / STEP))
+    row["band"] = [int(round(x, -1)) for x in centres[row["bands"] > 0.1 * row["bands"].max()][[0, -1]]]
+    row["doubt"] = start < 50 or row["talk"] > 0.3 and steep < 12 and end - start <= 350 and voiceless(voice, centres, int(start / STEP), int(end / STEP))
     if row["shape"] == "riser":
         first, before = foot(power, bed, use, int(start / STEP), a + p)
         row["start"], row["earlier"] = first * STEP, round(before * STEP)  # not in `err`: its end, by which it is placed, is exact
@@ -819,11 +872,11 @@ def run(job: Job) -> None:
     name_effects(found, job.mono16, job.of("word"))
     for a, b, data in ambience(job, level, found):
         add("ambience", a, b, 0.7, 100, "level, sound names", **data)
-    kept = [f for f in found if f["sure"] >= SURE]
+    kept = [f for f in found if f["sure"] >= SURE or f["towers"]]
     used_again(kept)
     for f in kept:
-        data = {"shape": f["shape"], "onset": round(f["start"], 1), "peak": round(f["peak"], 1), "level": round(f["level"], 1), "pan": f["pan"]}
-        add("effect", f["start"], f["end"], min(f["sure"], 0.5) if f["spoken"] else f["sure"], 5 if f["hit"] else 25, "sound over its bed", **data, **{k: f[k] for k in ("earlier", "same", "labels", "names") if f.get(k)})
+        data = {"shape": f["shape"], "onset": round(f["start"], 1), "peak": round(f["peak"], 1), "level": round(f["level"], 1), "pan": f["pan"]} | ({"band": f["band"]} if f["shape"] == "other" else {})
+        add("effect", f["start"], f["end"], min(f["sure"], 0.5) if f["doubt"] else 0.5 if f["towers"] else f["sure"], 5 if f["hit"] else 25, "sound over its bed", **data, **{k: f[k] for k in ("earlier", "same", "labels", "names") if f.get(k)})
     if not kept:
         job.absent.append("sound effects")
     music.add_sections(job, lifted, voice, heard.centres)
