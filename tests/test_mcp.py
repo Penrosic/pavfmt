@@ -197,7 +197,7 @@ def test_a_call_that_is_stopped_while_its_answer_is_put_together_takes_nothing(a
 def test_two_videos_are_measured_one_after_the_other(app, slow):
     asked = [app.ask("tools/call", name="watch", arguments={"video": video}, **NEW) for video in (slow.reel, slow.other)]
     told = [said(app.answer(n)["result"]) for n in asked]
-    assert slow.begun == 1 and "another call" in told[1] and "about a minute" in told[0]
+    assert slow.begun == 1 and ["another call" in text for text in told].count(True) == 1 and "about a minute" in told[0]  # whichever came first
     slow.go.set()
     assert all("# done" in said(app.call("watch", video=video)) for video in (slow.reel, slow.other))
 

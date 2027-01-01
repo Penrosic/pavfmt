@@ -91,6 +91,7 @@ pavfmt chapters VIDEO                     where something new may begin, to choo
 pavfmt style PACK PACK ...                what several videos have in common and others do not: habits, numbers, ranges; or a FOLDER
             [--check PACK]                does one more video fit in, and where does it leave that style
 pavfmt mcp setup                          how to give all this to an AI app without a shell
+pavfmt mcp video_read VIDEO [CALLS.json]  for programs: answers GPT's own tool `video_read` from this computer, JSON in, JSON out
 
 pavfmt help NAME                          how to do a whole job well, for an AI: NAME is one of
             {", ".join(sorted(page.stem for page in GUIDE.glob("*.md")))}

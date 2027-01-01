@@ -770,7 +770,13 @@ Then ask the app: What happens in the video reel.mp4 in my Downloads?"""
 
 
 def serve(args: list[str]) -> str:
-    """`pavfmt mcp`, which an app runs. `pavfmt mcp setup` is for people, like `pavfmt mcp` typed in a terminal."""
+    """`pavfmt mcp`, which an app runs. `pavfmt mcp setup` is for people, like `pavfmt mcp` typed in a terminal. `pavfmt mcp video_read` is for programs that talk to GPT."""
+    if args[:1] == ["video_read"]:
+        from .answer import answer
+
+        if len(args) not in (2, 3):
+            raise SystemExit("Give the video, and the calls as JSON in a file or on standard input: pavfmt mcp video_read VIDEO CALLS.json")
+        return answer(Path(args[1]), Path(args[2]).read_text("utf-8") if args[2:] else sys.stdin.read())
     if args or sys.stdin.isatty():
         return setup()
     out, sys.stdout = sys.stdout.buffer, sys.stderr  # nothing but messages may go out

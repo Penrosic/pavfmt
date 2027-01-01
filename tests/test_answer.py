@@ -1,0 +1,63 @@
+import base64
+import io
+import json
+import wave
+
+import cv2
+import numpy as np
+import pytest
+from test_pack import FPS, SIZE, video  # noqa: F401  (a fixture)
+
+from pavfmt.answer import answer
+from pavfmt.cli import main
+
+
+def call(**more) -> dict:
+    return {"type": "video_read_call", "id": "vrc_1", "call_id": "call_1", "execution": "client", "status": "completed", "video_id": "clip", "start_seconds": 0.5, "end_seconds": 1.5, "modalities": ["frames", "audio"], "frames": {"fps": 4, "size": {"width": 60, "height": 80}}, "compression": 0.05} | more
+
+
+def image(frame: dict) -> np.ndarray:
+    head, _, data = frame["image_url"].partition(",")
+    assert head == "data:image/jpeg;base64"
+    return cv2.imdecode(np.frombuffer(base64.b64decode(data), np.uint8), cv2.IMREAD_COLOR)[..., ::-1]
+
+
+def test_a_read_gives_the_frames_on_screen_at_their_times_and_the_sound(video):  # noqa: F811
+    told = json.loads(answer(video, json.dumps(call())))
+    assert {k: told[k] for k in ("type", "call_id", "execution", "status")} == {"type": "video_read_call_output", "call_id": "call_1", "execution": "client", "status": "completed"}
+    frames = told["output"]["frames"]
+    assert [f["timestamp_seconds"] for f in frames] == [0.5, 0.75, 1.0, 1.25]  # the end does not belong to it
+    assert [image(f).shape for f in frames] == [(80, 60, 3)] * 4
+    assert [int(image(f)[70, 50, 2] > 130) for f in frames] == [0, 0, 1, 1]  # blue from the very frame of the cut
+    with wave.open(io.BytesIO(base64.b64decode(told["output"]["audio"]["audio_url"].partition(",")[2]))) as sound:
+        samples = np.frombuffer(sound.readframes(sound.getnframes()), "<i2")
+        assert sound.getnframes() == sound.getframerate() and told["output"]["audio"]["start_seconds"] == 0.5
+    quiet, loud = np.split(np.abs(samples.astype(int)), 2)
+    assert quiet[:-200].max() < 300 < 5000 < loud[200:].max()
+
+
+def test_a_crop_is_cut_out_of_the_original_before_it_is_made_small(video):  # noqa: F811
+    bar = call(start_seconds=2.5, end_seconds=2.6, modalities=["frames"], frames={"fps": 1, "size": {"width": 40, "height": 20}, "crop": {"x": 40, "y": 240, "width": 100, "height": 40}})
+    told = json.loads(answer(video, json.dumps(bar)))["output"]
+    assert "audio" not in told and image(told["frames"][0]).min() > 200
+
+
+def test_what_the_video_is_and_every_call_of_a_response(video, capsys, tmp_path):  # noqa: F811
+    asked = [{"type": "reasoning"}, {"type": "video_metadata_call", "call_id": "m", "video_id": "clip"}, call(call_id="r", modalities=["audio"])]
+    (tmp_path / "asked.json").write_text(json.dumps(asked), "utf-8")
+    main(["mcp", "video_read", str(video), str(tmp_path / "asked.json")])
+    about, heard = json.loads(capsys.readouterr().out)
+    assert about["output"] == {"duration_seconds": 3.0, "width": SIZE[0], "height": SIZE[1], "source_fps": FPS, "has_audio": True}
+    assert (heard["call_id"], list(heard["output"])) == ("r", ["audio"])
+
+
+@pytest.mark.parametrize("more, says", [({"start_seconds": 9, "end_seconds": 10}, "3.000 seconds long"), ({"frames": {"fps": 1e6, "size": {"width": 999, "height": 999}}}, "too large"), ({"frames": {"fps": 1, "size": {"width": 0, "height": 9}}}, "no size"), ({"modalities": None}, "understood"), ({"start_seconds": "now"}, "understood")])
+def test_what_cannot_be_read_is_said_to_the_ai(video, more, says):  # noqa: F811
+    told = json.loads(answer(video, json.dumps(call(**more))))
+    assert told["status"] == "completed" and says in told["output"]
+
+
+def test_what_is_no_call_is_said_to_the_program(video):  # noqa: F811
+    for wrong in ("", "[1]", '"watch"'):
+        with pytest.raises(SystemExit, match="as JSON"):
+            answer(video, wrong)
