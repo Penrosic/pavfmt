@@ -10,7 +10,7 @@
 
 **"Is it accessible?"** Measured here: contrast under 3 to 1 in titles and captions that were laid over the picture, and a large part of the picture flashing more than three times in a second. From the brief: whether what is said also stands there as captions (if not, `pavfmt export VIDEO` writes subtitles), and which titles nobody reads out, so that a blind person misses them: `pavfmt describe VIDEO` is for those. Say what was measured and what to do. Never say that it meets a law or a standard: flashing in red or in a small part, and much else, is not looked for.
 
-"Nothing looks wrong" means those faults are not there. It does not judge what is said or written. If the user asks whether it is ready, run `pavfmt VIDEO` as well, open the sheets and look for:
+"Nothing looks wrong" means those faults are not there. It does not judge what is said or written. "NOT CHECKED" in the second line names what nobody looked at, because it could not be measured: say so to the user before anything else, and never call the video safe or ready then. `pavfmt VIDEO --again` tries once more. If the user asks whether it is ready, run `pavfmt VIDEO` as well, open the sheets and look for:
 
 - a typing error in a text on screen, or a caption that differs from what is said
 - captions or a logo over a face

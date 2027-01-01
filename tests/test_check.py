@@ -71,6 +71,25 @@ def test_a_clean_video_and_one_fault_of_each_kind(tmp_path):
     assert len(stray) == 1 and "S02 is only 1 frame long, between S01 and S03" in stray[0]
 
 
+def test_what_was_not_measured_is_told_before_anything_else(tmp_path):
+    def checked(*without, **more):
+        about = {"file": "a.mp4", "path": "a.mp4", "width": 160, "height": 90, "fps": 25, "duration": 6000, "sound": True, "measured": [s for s in STAGES if s not in without]}
+        shots = [event("picture", "shot", 0, 6000, n=1, setup=1, brightness=50) | {"id": "S01"}]
+        pack = Pack(tmp_path, {"source": about, "events": shots, "links": [], "sync": {}, "pictures": [], "hangs": [], "flicker": []} | more)
+        pack.media = Film()
+        return Check(pack).run().splitlines()
+
+    assert checked()[0] == "a.mp4: nothing looks wrong." and "Not checked" not in " ".join(checked())
+    first, second, *rest = checked("text", warnings=["Measuring words on screen failed: MemoryError: too large", "Two frames share one time."])
+    assert first == "a.mp4: nothing wrong in what was measured, but not all was."
+    assert second.startswith("NOT CHECKED: private things on screen, texts at the edge or too short, contrast of titles and captions.")
+    assert "MemoryError" in second and "share one time" not in second
+    assert "private things that are said" in rest[-1] and "on screen" not in rest[-1]
+    _, second, *rest = checked("speech", "people")
+    assert "private things that are said" in second and "a last word that is cut off" in second and "faces" in second
+    assert "private things on screen" in rest[-1]
+
+
 def test_what_is_private_comes_first_and_is_never_told_whole(tmp_path, monkeypatch):
     covered = []
     monkeypatch.setattr(Check, "cover", lambda self, found: covered.extend(found) or "ffmpeg ...")

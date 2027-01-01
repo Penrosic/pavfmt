@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from bisect import bisect_left, bisect_right
 from itertools import groupby
 
@@ -9,7 +10,7 @@ import cv2
 import numpy as np
 
 from . import private
-from .brief import UNSURE, clock, hanging, listed, many, measured, shots_of, span
+from .brief import STAGES, UNSURE, clock, hanging, listed, many, measured, shots_of, span
 from .faint import contrasts
 from .flicker import LIMIT
 from .pack import Pack
@@ -35,6 +36,7 @@ class Check:
         self.pack, self.timeline, self.source = pack, pack.timeline, pack.timeline["source"]
         self.events, self.shots = pack.timeline["events"], shots_of(pack.timeline)
         self.tick, (self.begin, self.over) = 1000 / self.source["fps"], measured(self.source)
+        self.has = set(self.source.get("measured", STAGES))
         self.found: list[tuple[int, float, str]] = []
         self.after: list[str] = []  # what stands below the list
 
@@ -231,24 +233,34 @@ class Check:
 
     def run(self) -> str:
         self.private()
-        done, blind = ["private things in what can be read or is said"], []
-        if self.source.get("picture", True):
+        seen, heard, done, blind = self.source.get("picture", True), self.source["sound"], [], []
+        rate = lambda well, *names: (done if well else blind).extend(names)
+        if seen:
+            rate("text" in self.has, "private things on screen")
+        if heard:
+            rate("speech" in self.has, "private things that are said")
+        if seen:
             self.texts()
             self.buttons()
-            done.append("texts at the edge or too short")
-            (done if self.faint() else blind).append("contrast of titles and captions")
-            (done if self.flicker() else blind).append("flashing")
-            (done if self.strays() else blind).append("stray and black frames")
-            (done if self.hangs() else blind).append("hangs in what moves")
-        if self.source["sound"]:
+            rate("text" in self.has, "texts at the edge or too short")
+            rate("text" in self.has and self.faint(), "contrast of titles and captions")
+            rate(self.flicker(), "flashing")
+            rate("shots" in self.has and self.strays(), "stray and black frames")
+            rate(self.hangs(), "hangs in what moves")
+            rate("people" in self.has, "faces")
+        if heard:
             try:
                 self.sound()
-                done.append("holes, jumps, clipping and sides of the sound")
+                rate(True, "holes, jumps, clipping and sides of the sound")
+                rate("speech" in self.has, "a last word that is cut off")
             except SystemExit:
-                blind.append("the sound, because the video is gone")
+                rate(False, "the sound, because the video is gone")
         name, rows = self.source["file"], sorted(self.found)
         name += f", only {told(self.begin)}-{told(self.over)}" if "part" in self.source else ""
-        lines = [f"{name}: {many(len(rows), 'thing')} to look at, the worst first. Any of them may be meant." if len(rows) > 1 else f"{name}: 1 thing to look at. It may be meant." if rows else f"{name}: nothing looks wrong."]
+        quiet = "nothing wrong in what was measured, but not all was" if blind else "nothing looks wrong"
+        lines = [f"{name}: {many(len(rows), 'thing')} to look at, the worst first. Any of them may be meant." if len(rows) > 1 else f"{name}: 1 thing to look at. It may be meant." if rows else f"{name}: {quiet}."]
+        why = [w for w in self.timeline.get("warnings", []) if re.match("Measuring|The .* could not be (read|fetched)", w)]
+        lines += [f"NOT CHECKED: {', '.join(blind)}.{' Why: ' * bool(why)}{' '.join(why[:3])}"] if blind else []
         lines += [f"{n}. {clock(at)} {text}" for n, (_, at, text) in enumerate(rows[:MOST], 1)]
         lines += [f"And {len(rows) - MOST} more."] if len(rows) > MOST else []
-        return "\n".join([*lines, *self.after, *[""] * bool(self.after), f"Checked: {', '.join(done)}." + (f" Not checked: {', '.join(blind)}." if blind else "")])
+        return "\n".join([*lines, *self.after, *[""] * bool(self.after), f"Checked: {', '.join(done)}."])
