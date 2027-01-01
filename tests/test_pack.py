@@ -1274,6 +1274,52 @@ def test_a_stage_that_ran_out_of_memory_runs_again_by_itself(tmp_path, monkeypat
     assert [name for name, alone, _ in ran if alone] == ["text", "people", "speech", "music", "sound"] and ("music", True, ["speech"]) in ran  # what built on the words starts over
 
 
+def raised(problem, *, by=None):
+    try:
+        raise problem from by
+    except Exception as known:
+        return known
+
+
+@pytest.mark.parametrize("problem, short", [
+    (MemoryError(), True), (av.error.MemoryError(12, "Cannot allocate memory"), True), (cv2.error("OpenCV(5.1.0) alloc.cpp:73: error: (-4:Insufficient memory) Failed to allocate 40000000000 bytes in function 'OutOfMemoryError'"), True),
+    (cv2.error("bad allocation"), True), (RuntimeError("[ONNXRuntimeError] : 6 : RUNTIME_EXCEPTION : std::bad_alloc"), True), (RuntimeError("bfc_arena.cc Failed to allocate memory for requested buffer of size 8388608"), True),
+    (raised(SystemError("<built-in function resize> returned a result with an exception set"), by=MemoryError()), True), (RuntimeError("can't start new thread"), True),
+    (cv2.error("(-215:Assertion failed) !ssize.empty() in function 'resize'"), False), (SystemError("<built-in function resize> returned a result with an exception set"), False), (ValueError("none of it"), False),
+])  # fmt: skip
+def test_short_memory_is_known_whoever_says_it(problem, short):
+    from pavfmt.cli import starving
+
+    assert starving(problem) == short
+
+
+def test_pictures_that_could_not_be_read_or_drawn_for_want_of_memory_are_tried_again(tmp_path, monkeypatch, video, capsys):
+    from types import SimpleNamespace
+
+    from pavfmt import cli
+    from pavfmt.core import Job
+
+    class Short(Job):
+        tries = 0
+
+        @property
+        def scan(self):
+            Short.tries += 1
+            if Short.tries == 1:
+                raise cv2.error("(-4:Insufficient memory) Failed to allocate 9 bytes")
+            return super().scan
+
+    ran = []
+    monkeypatch.setattr(cli, "import_module", lambda name, _: SimpleNamespace(run=lambda job: ran.append(name)))
+    job = Short(video, tmp_path)
+    cli.run_all(job, ("shots",), tmp_path, "mark", done := [])
+    assert set(done) == {"shots", "motion", "text", "people", "pointer"} and not job.warnings
+    draw, short = sheets.draw, [MemoryError("no room")]
+    monkeypatch.setattr(sheets, "draw", lambda *given: draw(*given) if not short else (_ for _ in ()).throw(short.pop()))
+    made = cli.finish(timeline(SHOTS), job, tmp_path)
+    assert made["pictures"] and not made["warnings"]
+
+
 def test_no_note_from_one_stage_to_the_next_is_left_in_the_timeline():
     from types import SimpleNamespace
 

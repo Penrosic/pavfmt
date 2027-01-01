@@ -173,6 +173,12 @@ def run(job: Job, names: tuple[str, ...], saved: Path, mark: str, done: list[str
         job.warnings += side.warnings
 
 
+def starving(problem: BaseException | None) -> bool:
+    """Whether something failed because memory was short. Every library has words of its own for it."""
+    said = re.search(r"bad.alloc|[Ii]nsufficient memory|[Ff]ailed to allocate|[Uu]nable to allocate|can't start new thread", str(problem))
+    return bool(problem) and (isinstance(problem, MemoryError) or bool(said) or starving(problem.__cause__))
+
+
 def run_one(job: Job, name: str, saved: Path, mark: str, done: list[str]) -> bool:
     """Run one analyser, or take what it found in a run that was cut off. One that fails leaves a warning, not a hole in the rest.
 
@@ -194,6 +200,8 @@ def run_one(job: Job, name: str, saved: Path, mark: str, done: list[str]) -> boo
     except Exception as problem:
         job.warnings.append(f"The {what} could not be read: {type(problem).__name__}: {problem}"[:300])
         say(f"  the {what} could not be read: {problem}"[:200])
+        if starving(problem):
+            starved.append(name)
         return False
     begun, before = time.time(), copy.deepcopy(job.events)
     try:
@@ -207,7 +215,7 @@ def run_one(job: Job, name: str, saved: Path, mark: str, done: list[str]) -> boo
             job.events, job.absent = before, []
             job.warnings = [f"Measuring {brief.WORK[name]} failed: {type(problem).__name__}: {problem}"[:300]]
         say(f"  {brief.WORK[name]}: failed, {problem}"[:200])
-        if isinstance(problem, MemoryError) or "bad alloc" in str(problem):
+        if starving(problem):
             starved.append(name)
         return True
     found = {"mark": mark, "events": [keep(e) for e in job.events], "absent": job.absent, "warnings": job.warnings}
@@ -327,7 +335,14 @@ def finish(timeline: dict, job: Job, folder: Path) -> dict:
     for kind in ("sheets", "film", "sound", "stills", "parts"):
         shutil.rmtree(folder / kind, ignore_errors=True)
     try:
-        timeline["pictures"] = sheets.draw(timeline, job, folder, samples, rate)
+        try:
+            timeline["pictures"] = sheets.draw(timeline, job, folder, samples, rate)
+        except Exception as problem:
+            if not starving(problem):
+                raise
+            say("  memory was short: the pictures once more")
+            job.media.threads = 1  # every thread of the decoder holds a few frames
+            timeline["pictures"] = sheets.draw(timeline, job, folder, samples, rate)
     except Exception as problem:  # a brief without pictures is worth more than none
         timeline["pictures"] = []
         why = f"{type(problem).__name__}: {problem}"[:250]
