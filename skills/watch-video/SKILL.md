@@ -20,8 +20,10 @@ Print the page of your row in the same step: `pavfmt help check; pavfmt check VI
 | **Understand**: why it works, a breakdown | `pavfmt VIDEO` | breakdown |
 | a shot list, a log, is it fit for children | `pavfmt VIDEO` | log |
 | what videos share, does one more fit in | `pavfmt style A B C --check D` | style |
+| to ask about it in a chat on the web or a phone | `pavfmt VIDEO` | chat |
 | **Compare**: two versions, a copy with its original | `pavfmt compare FIRST SECOND` | compare |
 | **Make**: subtitles, the cuts for an editing program | `pavfmt export VIDEO` | captions |
+| pictures for a guide, a ticket, slides | `pavfmt look VIDEO 8.2 "words" --save FOLDER` | pictures |
 | audio description, captions that name the sounds | `pavfmt VIDEO` | describe |
 | ums and pauses out, a shorter version | `pavfmt VIDEO` | tidy |
 | it rebuilt, its easing as CSS, a spec | `pavfmt VIDEO` | rebuild |

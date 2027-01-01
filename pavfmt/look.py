@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import hashlib
 import wave
+from pathlib import Path
+from typing import TYPE_CHECKING
 
 import cv2
 import numpy as np
@@ -14,6 +16,9 @@ from .notes import at, inside
 from .pack import Pack
 from .sheets import INK, TILE, Cell, Track, capacity, fits, frame_at, full, grid, save, shape_for, sheet, shrink, slot, sound_picture, strip_times, tokens, write
 from .times import on_clock, when
+
+if TYPE_CHECKING:
+    from .media import Media
 
 SHEETS = 4  # the most one `look` may write
 
@@ -77,20 +82,54 @@ def look(pack: Pack, given: str, box: list[int] | None = None, every: bool = Fal
     return stretch(pack, [inside(pack, *when(g)) for g in given.split()], box, every, fps, tail)
 
 
+def save_frames(pack: Pack, wanted: list[int], folder: Path, box: list[int] | None = None) -> list[tuple[Path, float, int]]:
+    """Frames by their index as PNG files at the video's own size, numbered in the order given: path, ms and shot of each.
+
+    Only files of the same number and time are written over."""
+    try:
+        folder.mkdir(parents=True, exist_ok=True)
+    except OSError as e:
+        raise SystemExit(f"The folder {folder} cannot be made: {e.strerror}. Give another one after --save.")
+    rows = {}
+    for f in pack.media.frames(pick=set(wanted)):
+        for n in (n for n, i in enumerate(wanted) if i == f.index):
+            path = folder / f"{n + 1:02d}_{clock(f.ms)}.png"
+            Image.fromarray(crop(f.image, box)).save(path)
+            rows[n] = path, f.ms, shot_of(pack, f.ms)[0]
+    return [rows[n] for n in sorted(rows)]
+
+
+def saved(pack: Pack, asked: list[str], folder: Path, box: list[int] | None, every: bool, fps: float | None) -> str:
+    """Each time, and the frames `look` would choose from each stretch, as files of their own."""
+    wanted: list[int] = []
+    for given in asked:
+        start, end = inside(pack, *when(given))
+        wanted += chosen(pack.media, start, end, every, fps, 12) if end > start else [frame_at(pack.media, start)]
+    if len(wanted) > 500:
+        raise SystemExit(f"{len(wanted)} pictures are too many at once. Ask for at most 500.")
+    rows = save_frames(pack, wanted, folder, box)
+    lost = f"\n{len(wanted) - len(rows)} frames cannot be read: the file is damaged there." if len(rows) < len(wanted) else ""
+    return "\n".join(f"{path} · {clock(ms)}{on_clock(ms)} · S{shot:02d}" for path, ms, shot in rows) + lost
+
+
+def chosen(media: Media, start: float, end: float, every: bool, fps: float | None, some: int) -> list[int]:
+    """Which frames of a stretch are shown: all, so many a second, or `some` of them."""
+    first, last = frame_at(media, start), max(frame_at(media, start), int(np.searchsorted(media.times, end - 0.5)) - 1)
+    row = list(range(first, last + 1))
+    if fps:
+        return sorted({frame_at(media, ms) for ms in np.arange(media.times[first], end - 0.5, 1000 / fps)})
+    return row if every or len(row) <= some else [row[round(i)] for i in np.linspace(0, len(row) - 1, some)]
+
+
 def stretch(pack: Pack, spans: list[tuple[float, float]], box, every: bool, fps: float | None, tail: str) -> str:
     """Frames of one stretch as large as they fit, or of several on shared sheets, each beginning a new row."""
     media = pack.media
     some = 12 if len(spans) == 1 else 6
     rows, skipped = [], 0
     for start, end in spans:
-        first, last = frame_at(media, start), max(frame_at(media, start), int(np.searchsorted(media.times, end - 0.5)) - 1)
-        chosen = list(range(first, last + 1))
-        if fps:
-            chosen = sorted({frame_at(media, ms) for ms in np.arange(media.times[first], end - 0.5, 1000 / fps)})
-        elif not every and len(chosen) > some:
-            chosen = [chosen[round(i)] for i in np.linspace(0, len(chosen) - 1, some)]
-        rows.append(chosen)
-        skipped += last - first + 1 - len(chosen)
+        row, all_ = (chosen(media, start, end, whole, rate, some) for whole, rate in ((every, fps), (True, None)))
+        rows.append(row)
+        skipped += len(all_) - len(row)
     kind = "every" if every else f"{fps:g}fps" if fps else "some"
     name = f"look/{clock(spans[0][0])}-{clock(spans[-1][1])}_{kind}{tail}" + (f"_{len(spans)}parts-{digest(spans)}" if len(spans) > 1 else "")
     return drawn(pack, rows, box, name) + (f"\n{skipped} frames between them are not shown. Add --every for all." if skipped and not fps else "")

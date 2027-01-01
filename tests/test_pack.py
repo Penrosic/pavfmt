@@ -441,6 +441,32 @@ def test_three_and_more_frames_share_a_sheet_and_one_or_two_come_full_size(pack)
     assert look.look(pack, "0.2,0.6,1.0", [40, 20, 60, 60]).count("frame ") == 3  # a crop is cheap by itself
 
 
+def test_frames_are_saved_as_pictures_of_their_own_in_the_order_they_were_asked_for(pack, tmp_path, capsys):
+    folder = tmp_path / "guide für alle"
+    folder.mkdir()
+    (folder / "01_notes.txt").write_text("mine", "utf-8")
+    main(["look", str(pack.folder), "1.52", "0.2", "0:02", "--save", str(folder)])
+    told = capsys.readouterr().out.splitlines()
+    assert [Path(line.split(" · ")[0]).name for line in told] == ["01_1.52.png", "02_0.20.png", "03_2.00.png"]
+    assert told[1].endswith("02_0.20.png · 0.20 · S01") and told[2].endswith(" · 2.00 · S02") and (folder / "01_notes.txt").read_text("utf-8") == "mine"
+    one, two = (np.array(Image.open(folder / name)) for name in ("01_1.52.png", "02_0.20.png"))
+    assert one.shape == (SIZE[1], SIZE[0], 3) and one[300, 20, 2] > 120 > two[300, 20, 2]  # blue, then grey, at full size
+    main(["look", str(pack.folder), "--save", str(folder / "crops"), "1.4-1.52", "--every", "--box", "40,20,60,60"])
+    assert [p.name for p in sorted((folder / "crops").iterdir())] == ["01_1.40.png", "02_1.44.png", "03_1.48.png"]
+    assert Image.open(folder / "crops/01_1.40.png").size == (60, 60) and "tokens" not in capsys.readouterr().out
+
+
+def test_saving_needs_a_folder_and_goes_with_look_alone(pack, tmp_path):
+    (tmp_path / "a.txt").write_text("x", "utf-8")
+    for folder in (tmp_path / "a.txt", tmp_path / "a.txt" / "deeper"):
+        with pytest.raises(SystemExit, match="cannot be made"):
+            main(["look", str(pack.folder), "1.52", "--save", str(folder)])
+    with pytest.raises(SystemExit, match="--save goes with look"):
+        main(["at", str(pack.folder), "1.52", "--save", str(tmp_path)])
+    with pytest.raises(SystemExit, match="--diff"):
+        main(["look", str(pack.folder), "1.4,1.52", "--diff", "--save", str(tmp_path)])
+
+
 def test_many_short_stretches_share_sheets(pack, capsys):
     main(["look", str(pack.folder), "0.9-1.1", "1.4-1.6", "2.0-2.2", "2.5-2.7", "--every"])
     found = capsys.readouterr().out.strip().splitlines()

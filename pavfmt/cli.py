@@ -36,6 +36,7 @@ pavfmt look PACK 6.75                     a full-size frame, three and more on a
             [--every | --fps N]           all frames of the stretch, or N a second
             [--box x,y,w,h]               that part only, from the original pixels
             [--diff]                      with two times, 6.70,6.77: what changed
+            [--save FOLDER]               each frame as a PNG of its own, full size, for a guide or slides
 pavfmt listen PACK 6-9                    the sound as a picture, as text and as a .wav
             at, look and listen take several at once: at PACK 3.2 6.4-7.1 "some words"
 pavfmt note PACK FILE                     add what you saw to the brief: lines of  target | picture | text
@@ -315,7 +316,10 @@ def closer(args: list[str]) -> str:
     p.add_argument("--fps", type=float)
     p.add_argument("--box", nargs="+", default=[])
     p.add_argument("--diff", action="store_true")
-    a = p.parse_args(args)
+    p.add_argument("--save", type=Path)
+    a = p.parse_intermixed_args(args)
+    if a.save and (a.command != "look" or a.diff):
+        raise SystemExit("--save goes with look, and not with --diff: pavfmt look PACK 1.75 4.3 --save FOLDER")
     # a box may be written with spaces, or stand before the time
     numbers = [n for n in ",".join(a.box).split(",") if n]
     what = [w for w in numbers[4:] + a.what if w.strip(" ,")]
@@ -343,6 +347,8 @@ def closer(args: list[str]) -> str:
     if a.fps is not None and not 0 < a.fps <= 1000:
         raise SystemExit("--fps needs a number of frames a second, such as 10.")
     what = notes.moments(pack, what, spans=a.every or bool(a.fps))
+    if a.save:
+        return look.saved(pack, what, a.save, box or None, a.every, a.fps)
     moments = [w for w in what if "-" not in w]
     spans = [w for w in what if "-" in w]
     asked = ([",".join(moments)] if moments else []) + ([" ".join(spans)] if spans else [])
