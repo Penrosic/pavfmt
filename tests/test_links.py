@@ -30,6 +30,13 @@ def test_whoosh_is_measured_at_its_peak_and_a_lone_sound_stays_alone():
     assert sync["unpaired_sounds"] == ["s2"]
 
 
+def test_a_partner_is_near_in_time_and_arrives_while_the_video_runs():
+    title = Event("text", "text", 2000, 4000, data={"text": "one", "role": "title"}, id="t1")
+    there = Event("text", "text", 0, 1500, data={"text": "two", "role": "title"}, id="t2")  # it stands there from the first frame
+    links, _ = join([title, there, effect(1880, "impact", "s1"), effect(1760, "pop", "s2"), effect(10, "tone", "s3")], 5000, 33.3)
+    assert [(l["sound"], l["picture"], l["offset"]) for l in links] == [("s1", "t1", -120)]
+
+
 def test_a_sound_is_without_a_picture_only_while_the_picture_stands_still():
     times = np.arange(0, 9000, 40.0)
     luma = np.full((len(times), 36, 64), 90, np.uint8)

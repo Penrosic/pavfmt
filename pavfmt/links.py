@@ -16,7 +16,8 @@ import numpy as np
 from .core import Event
 from .finish import SAME, blocks
 
-REACH = 300.0  # ms, the furthest a sound may sit from the picture event it belongs to
+REACH = 300.0  # ms around a sound in which the picture is looked at
+NEAR = 150  # ms, the furthest a sound may sit from the picture event it belongs to: further away 1 link in 5 was right, nearer 7 in 10
 SPILL = 1500  # ms, the furthest a new voice may sit from its cut and still be a J-cut or an L-cut
 
 # The part of each sound that an editor lines up with the picture.
@@ -36,6 +37,8 @@ def anchors(events: list[Event]) -> list[tuple[float, str, Event]]:
     """Every picture moment a sound could belong to: (ms, what happens there, event)."""
     found = []
     for e in events:
+        if e.start < 50 and e.kind in ("text", "appear", "change"):  # it was there when the video began
+            continue
         if e.kind in ("cut", "flash", "appear", "change") and e.err < REACH / 2:  # what begins this vaguely lines up with nothing
             found.append((e.start, e.kind, e))
         elif e.kind == "text":
@@ -73,6 +76,8 @@ def pair_effects(events: list[Event], length: float) -> list[dict]:
             continue
         rated.sort(key=lambda r: r[0])
         cost, offset, what, event = rated[0]
+        if abs(offset) > NEAR:
+            continue
         others = [r for r in rated[1:] if r[0] < cost + 0.2 and abs(r[1] - offset) > 1]
         by_luck = 1 - np.exp(-crowd * 2 * abs(offset))
         links.append(

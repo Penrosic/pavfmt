@@ -489,6 +489,12 @@ def find_effects(job: Job, whole: np.ndarray, heard: Heard, down: np.ndarray | f
     found = one_each(found)
     settle(found, len(power) * STEP)
     for f in found:
+        if f["sure"] >= SURE and not f["music"] and f["talk"] <= 0.3:  # a market or a street is never at rest: what stands out there rises over its bustle
+            f["end"] = lasts(power, f)
+            usual, busy = bustle(power, f)
+            if usual < 16 and busy < 10:
+                f["doubt"] = True
+                f["sure"] = f["sure"] if busy >= 6 else 0.5
         if f["shape"] in ("whoosh", "tone"):
             share = pitched(mono, f["start"], f["end"])
             if share > 0.35 if f["shape"] == "whoosh" else share < 0.8:
@@ -526,6 +532,57 @@ def towers(power: np.ndarray, f: dict) -> float:
     line = mean_near(db(power[low : b + 1600][:, f["bands"] > f["bands"].max() * 0.05].sum(1) + 1e-12), 5)
     sides = line[: max(0, a - 30 - low)], line[b + 30 - low :]
     return float(line[a - low : b - low].max()) - max((float(np.percentile(s, 99)) for s in sides if len(s) > 100), default=np.inf)
+
+
+def nothing_but_voice(level: np.ndarray, words: list[Event], found: list[dict]) -> bool:
+    """Whether the track holds a voice and silence, and no sound away from the words or longer than a syllable: then what stands out in a word is one."""
+    if not words:
+        return False
+    talk = np.zeros(len(level), bool)
+    for w in words:
+        talk[int(w.start / 10) : int(w.end / 10) + 1] = True
+    syllable = lambda f: f["end"] - f["start"] < 300 and any(w.start - 250 < f["end"] and f["start"] < w.end + 250 for w in words)
+    return bool(np.percentile(level, 10) < np.percentile(level[talk], 95) - 45) and all(syllable(f) for f in found if f["sure"] >= SURE)
+
+
+def unbroken(found: list[dict]) -> list[dict]:
+    """Joins pieces of one noise that only jumped in between: one follows the other at once, with the same name in the same bands."""
+    out: list[dict] = []
+    for f in sorted(found, key=lambda f: f["start"]):
+        last = out[-1] if out else None
+        if last and min(last["sure"], f["sure"]) >= SURE and last["shape"] == f["shape"] and abs(f["start"] - last["end"]) < 50 and alike(last["bands"], f["bands"]) > 0.9:
+            louder = max(last, f, key=lambda x: x["over"])
+            out[-1] = last | {k: louder[k] for k in ("peak", "sure", "over", "level")} | {"end": max(last["end"], f["end"]), "shape": "other"}
+        else:
+            out.append(f)
+    return out
+
+
+def lasts(power: np.ndarray, f: dict) -> float:
+    """When a steady noise of a second or more really ends: not while its bands hold well over what was there before it. Its own bed rises with it."""
+    a, b = int(f["start"] / STEP), int(f["end"] / STEP)
+    low = max(0, a - 120)
+    line = mean_near(db(power[low : b + 3000][:, f["bands"] > f["bands"].max() * 0.05].sum(1) + 1e-12), 9)
+    a, b, before = a - low, b - low, line[: max(0, a - low - 10)]
+    if b - a < 200 or len(before) < 50 or np.ptp(np.percentile(line[a + (b - a) // 5 : b - 10], [10, 90])) > 12:  # too short, or it rings out
+        return f["end"]
+    under = float(np.median(before))
+    here = float(np.median(line[(a + b) // 2 : b]))
+    over = np.flatnonzero(line[b:] < under + 0.4 * (here - under))
+    return f["end"] + int(over[0]) * STEP if here - under > 10 and len(over) else f["end"]
+
+
+def bustle(power: np.ndarray, f: dict) -> tuple[float, float]:
+    """dB by which a sound stands over what its bands mostly hold within 8 s, and over what they hold in their loudest tenth of that time."""
+    a, b = int(f["start"] / STEP), max(int(f["end"] / STEP), int(f["start"] / STEP) + 3)
+    low = max(0, a - 1600)
+    line = mean_near(db(power[low : b + 1600][:, f["bands"] > f["bands"].max() * 0.05].sum(1) + 1e-12), 5)
+    around = np.concatenate([line[: max(0, a - 20 - low)], line[b + 20 - low :]])
+    if len(around) < 200:
+        return np.inf, np.inf
+    usual, busy = np.percentile(around, [50, 90])
+    top = float(line[a - low : b - low].max())
+    return top - usual, top - busy
 
 
 def settle(found: list[dict], length: int) -> None:
@@ -879,6 +936,10 @@ def run(job: Job) -> None:
             heard = without_voice(sound[cut], spoken[cut])
         here = find_effects(part.of(job), sound[cut], heard, down[part.low // STEP :][: len(heard.left)])
         found += [f | {k: f[k] + part.low for k in ("start", "peak", "end")} for f in here if part.first <= f["start"] + part.low < part.last]
+    found = unbroken(found)
+    if not job.of("music") and nothing_but_voice(level, job.of("word"), found):
+        for f in found:
+            f["sure"] = min(f["sure"], 0.5)
     name_effects(found, job.mono16, job.of("word"))
     for a, b, data in ambience(job, level, found):
         add("ambience", a, b, 0.7, 100, "level, sound names", **data)

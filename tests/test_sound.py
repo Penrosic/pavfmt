@@ -324,6 +324,52 @@ def test_faint_sounds_that_never_stop_are_the_place_and_a_clear_one_is_an_effect
     assert [round(f["start"], -2) for f in effects(x) if f["sure"] >= sound.SURE] == [7000]
 
 
+def test_in_a_restless_place_only_what_rises_over_its_bustle_is_an_effect():
+    rng, length = np.random.default_rng(27), 20
+    x = 0.01 * rng.standard_normal(length * RATE)
+    for at in np.sort(rng.uniform(0.3, length - 1, 200)):  # calls, steps and carts, loud and soft
+        n, low = int(rng.uniform(0.1, 0.5) * RATE), rng.uniform(300, 2500)
+        x[int(at * RATE) : int(at * RATE) + n] += rng.uniform(0.05, 0.4) * hearing.filtered(rng.standard_normal(n), hearing.butterworth(low, 2 * low, 2)) * np.hanning(n)
+    told = lambda y: [round(f["start"], -2) for f in effects(y) if f["sure"] >= sound.SURE and not f["doubt"]]
+    assert told(x) == []
+    x[10 * RATE : 10 * RATE + len(pop())] += 3 * pop()
+    assert told(x) == [10000]
+
+
+def test_a_motor_between_two_sentences_has_not_ended_when_it_gets_quieter(monkeypatch):
+    rng = np.random.default_rng(30)
+    x = 0.001 * rng.standard_normal(16 * RATE)
+    motor = 0.1 * hearing.filtered(rng.standard_normal(3 * RATE), hearing.butterworth(600, 4000, 2))
+    motor[int(1.5 * RATE) :] *= 0.35
+    x[6 * RATE : 9 * RATE] += motor
+    monkeypatch.setattr(sound.hearing, "voice_alone", lambda *_: np.zeros(len(x), np.float32))
+    one = max((f for f in effects(x, [(2000, 5900), (9100, 13500)]) if f["sure"] >= sound.SURE), key=lambda f: f["end"] - f["start"])
+    assert abs(one["start"] - 6000) < 60 and abs(one["end"] - 9000) < 60
+
+
+def test_in_a_track_that_holds_only_a_voice_the_sounds_in_words_are_that_voice():
+    words = [SimpleNamespace(start=a, end=a + 700) for a in (1000, 3000, 5000)]
+    level = np.full(700, -85.0)
+    for w in words:
+        level[w.start // 10 : w.end // 10] = -20
+    inside, beside, away = ({"start": a, "end": a + 80, "sure": 0.97} for a in (3200, 5800, 2300))
+    assert sound.nothing_but_voice(level, words, [inside, beside])
+    assert not sound.nothing_but_voice(level, words, [inside, away])  # somebody did put effects in
+    assert not sound.nothing_but_voice(level, words, [inside, {"start": 5100, "end": 5600, "sure": 0.97}])  # longer than any syllable
+    assert not sound.nothing_but_voice(np.maximum(level, -50), words, [inside])  # a room in which things happen
+    assert not sound.nothing_but_voice(level, [], [away])
+
+
+def test_one_unbroken_noise_is_one_sound():
+    low, high = np.eye(64)[5] + 0.01, np.eye(64)[40] + 0.01
+    piece = lambda a, b, bands, shape="glitch": {"start": a, "end": b, "peak": a + 10, "sure": 0.9, "over": 12.0, "shape": shape, "bands": bands, "level": 3.0}
+    (one,) = sound.unbroken([piece(1000, 1220, low), piece(1230, 1600, low)])
+    assert (one["start"], one["end"], one["shape"]) == (1000, 1600, "other")
+    assert len(sound.unbroken([piece(1000, 1220, low), piece(1230, 1600, high)])) == 2
+    assert len(sound.unbroken([piece(1000, 1220, low), piece(1500, 1600, low)])) == 2
+    assert len(sound.unbroken([piece(1000, 1220, low, "riser"), piece(1230, 1600, low, "impact")])) == 2
+
+
 def test_typing_is_no_restless_place():
     x = 0.0005 * np.random.default_rng(16).standard_normal(6 * RATE)
     n = np.arange(int(0.02 * RATE))
