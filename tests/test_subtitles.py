@@ -131,6 +131,12 @@ def test_a_transcript_has_a_time_and_a_name_where_somebody_begins():
     assert subtitles.transcript(events) == "1:01 V1: We wait here. Then we go.\n\n1:04 Nora: Why? It rains.\n\n1:10 Nora: And stops.\n"
 
 
+def test_a_sign_that_was_hardly_heard_is_named_with_its_neighbours(tmp_path):
+    events = said("我们去海边。", 0, 200, parts=list("我们去海边。")[:5])
+    next(e for e in events if e["kind"] == "word" and e["data"]["text"] == "海")["conf"] = 0.3
+    assert "misheard: 0:00 去海边." in subtitles.save(pack_of(film(tmp_path / "a.mp4", 25, seconds=2), events), "srt")
+
+
 def test_several_languages_are_told(tmp_path):
     events = said("We wait here now.", 0) + said("Hasta luego.", 1400)
     for e, code in zip([e for e in events if e["kind"] == "speech"], ("en", "es")):

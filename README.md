@@ -65,10 +65,10 @@ pavfmt check reel.mp4                before you publish: private things and how 
 pavfmt export reel.mp4               the cuts as files for Premiere Pro, DaVinci Resolve and Final Cut Pro
 pavfmt report reel.mp4               one page for people: the video beside everything that was measured
 pavfmt reframe reel.mp4 --to 9:16    a vertical or square version that keeps people and words in the picture: the plan, and with --out the video
-pavfmt tidy talk.mp4                 a talk without its pauses, "um"s and false starts: first the list, then the video
-pavfmt captions talk.mp4             what is said as captions: srt, vtt, or ass with the spoken word lit up
+pavfmt tidy talk.mp4                 a talk without its pauses, "um"s and false starts: first the list, then the video. Also a short version of it
+pavfmt captions talk.mp4             what is said as captions: srt, vtt, or in the picture in four looks. Also the transcript to read
 pavfmt talk pitch.mp4                how somebody talks, in numbers: pace, pauses, fillers, melody, questions
-pavfmt chapters talk.mp4             where something new begins, in the form video platforms read
+pavfmt chapters talk.mp4             where something new may begin; the chapters you choose are checked and can go into the video
 pavfmt build reel.mp4 2-7            those seconds as a web page that plays as measured, to start a copy from
 pavfmt render reel.mp4.pavfmt/build/html   that page as an mp4
 pavfmt style a.mp4 b.mp4 c.mp4       what several videos have in common

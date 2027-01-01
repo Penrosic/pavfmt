@@ -322,7 +322,10 @@ def save(pack: Pack, kind: str, fixes: list[str] = [], out: Path | None = None, 
     else:
         told.append(f"{many(len(cues), 'caption')} in {path}, {'up to three words at a time' if kind == 'ass' and look == 'words' else f'at most two lines of {line_of(size)} signs'}.")
     words = [e for e in events if e["kind"] == "word"]
-    if unsure := [f"{on_clock(e['start'] // 1000 * 1000)} {e['data']['text'].strip(' .,;:!?…')}" for e in sorted(words, key=lambda e: not e["data"].get("doubt")) if e["data"].get("doubt") or e.get("conf", 1) < DOUBT]:
+    words.sort(key=lambda e: e["start"])
+    heard = lambda n: "".join(w["data"]["text"] for w in words[max(n - 1, 0) : n + 2]) if NO_SPACES.search(words[n]["data"]["text"]) else words[n]["data"]["text"]  # one Chinese sign alone says nothing
+    poor = [n for n, e in enumerate(words) if e["data"].get("doubt") or e.get("conf", 1) < DOUBT]
+    if unsure := [f"{on_clock(words[n]['start'] // 1000 * 1000)} {heard(n).strip(' .,;:!?…，。、')}" for n in sorted(poor, key=lambda n: not words[n]["data"].get("doubt"))]:
         told.append(f"Look over these words, they may be misheard: {', '.join(unsure[:30])}{f' and {len(unsure) - 30} more' if len(unsure) > 30 else ''}. --fix \"as heard=as it should be\" mends them everywhere.")
     spoken_in = Counter(e["data"].get("language") for e in events if e["kind"] == "speech" for _ in e["data"]["text"].split())
     if len(spoken_in) > 1:
