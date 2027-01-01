@@ -1,3 +1,4 @@
+from fractions import Fraction
 from types import SimpleNamespace
 
 import av
@@ -237,3 +238,15 @@ def test_black_is_no_view_to_come_back_to(tmp_path):
     events, _ = found(tmp_path / "a.mp4", [black] * 20 + [a] * 20 + [black] * 20)
     views = [e[3]["setup"] for e in events if e[0] == "shot"]
     assert len(views) == len(set(views)) == 3
+
+
+def test_slides_that_stand_for_seconds_are_shots_though_each_is_one_frame(tmp_path):
+    slides = [page((60, 120, 300, 110)), 255 - page((60, 110, 300, 111)), view(textured(112)), view(textured(113)), page((200, 300, 240, 114))]
+    events = []
+    for n, rate in enumerate((Fraction(1, 3), Fraction(1, 40))):
+        media = save(tmp_path / f"{n}.mp4", slides, rate)
+        job = SimpleNamespace(scan=Scan(media), media=media, events=[], absent=[])
+        shots.run(job)
+        events.append([(e.kind, round(e.start / media.frame_ms)) for e in job.events if e.kind != "shot"])
+        assert not any("insert" in e.data for e in job.events)
+    assert events == [[("cut", k) for k in range(1, 5)]] * 2

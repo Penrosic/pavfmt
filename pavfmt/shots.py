@@ -14,6 +14,7 @@ from .scan import BLOCK, Scan, chain, likeness, lit, tiles, warp
 
 LAGS = (1600, 1000, 530, 270, 130)  # ms between frames compared for slow changes. Longest first, to see each change whole
 INSERT = 5  # frames
+RESTS = 500  # ms: a frame that stands this long is a picture of its own, as a slide in a talk
 PAGE = 0.25  # share of the picture that must be plain for it to be a page with things on it
 CHUNK = 500  # frames worked on at once, so memory does not grow with the video
 
@@ -61,6 +62,8 @@ class Film:
         self.alien = np.minimum(self.jump, 1 - scan.trust)  # what no camera move explains
         shown = 1 - self.bars.reshape(self.n, 2, 2).sum(2) / scan.luma.shape[1:]
         self.x, self.y = scan.step[:, 0] / (self.w * shown[:, 1]), scan.step[:, 1] / (self.h * shown[:, 0])
+        self.rests = np.diff(scan.ms, append=scan.ms[-1:] + self.frame_ms) >= RESTS
+        self.slide = self.rests & np.append(False, self.rests[:-1])  # it follows another that stands: what comes before and after has no say in it
         self.arrivals: list[tuple] = []  # what fades in or out on an empty page, which is no join between pictures
         self.leap = np.maximum.reduce([np.abs(self.x), np.abs(self.y), np.abs(scan.step[:, 2])])
 
@@ -143,7 +146,7 @@ class Film:
     def leaps(self, found: dict[int, tuple[float, dict]]) -> set[int]:
         """Cuts that are none: things that leap on a page, and the steps of stop motion or a time lapse, taken from one spot and shown quickly."""
         times = sorted(t for t in found if "jump_cut" not in found[t][1])
-        out = {t for t in found if "punch_in" not in found[t][1] and self.goes_on(t - 1, t)}
+        out = {t for t in found if "punch_in" not in found[t][1] and not self.slide[t] and self.goes_on(t - 1, t)}
         for a, b in runs(np.diff(times) * self.frame_ms < 350):
             group = times[a : b + 1]
             pairs = [(self.scan.luma[t - 1], self.scan.luma[t]) for t in group]
@@ -214,7 +217,7 @@ class Film:
 
     def emptied(self, taken: list[tuple], cuts: Iterable[int]) -> list[tuple]:
         """Everything on a page goes, and something else comes: a new scene, though the page itself stays."""
-        near, later, found = round(700 / self.frame_ms), round(1500 / self.frame_ms), []
+        near, later, found = max(1, round(700 / self.frame_ms)), max(1, round(1500 / self.frame_ms)), []
         low = np.array([x < 0.5 * min(self.spread[max(0, t - near) : t + 1].max(), self.spread[t : t + later].max()) for t, x in enumerate(self.spread)])
         for p, q in runs(low):
             if q - p < 3 or any(a < q and p < b for a, b, *_ in taken) or found and p < found[-1][1] + near:
@@ -311,18 +314,18 @@ class Film:
         for a, b, *_ in taken:
             free[a : b + 1] = False
         packed = np.zeros(self.n, bool)
-        for a, b in runs(self.jump > 0.5):
+        for a, b in runs((self.jump > 0.5) & ~self.rests):
             packed[a:b] = b - a > 2
         found = {}
         for t in np.flatnonzero(free & (self.jump > 0.1)):
             t = int(t)
             around = [k for k in range(max(1, t - 5), min(self.n, t + 6)) if k != t]
-            moving = [k for k in around if not self.scan.repeat[k]]
-            beside = [k for k in (t - 1, t + 1) if 0 < k < self.n]
+            moving = [k for k in around if not self.scan.repeat[k] and not self.rests[k]]
+            beside = [k for k in (t - 1, t + 1) if 0 < k < self.n and not self.slide[t]]
             rushing = len(moving) > 4 and np.median(self.jump[moving]) > 0.25 or packed[t]
             if rushing and self.recoloured(t - 1, t) < 6 and self.jump[t] < 1.8 * max((self.jump[k] for k in moving if abs(k - t) < 4), default=0):
                 continue  # a page rushing past or heavy shake: nothing here is a new shot
-            usual = np.median(self.alien[max(1, t - 8) : t + 9])
+            usual = 0 if self.slide[t] else np.median(self.alien[max(1, t - 8) : t + 9])
             stands_out = self.scan.diff[t] / np.max(self.scan.diff[beside], initial=0.1)
             if self.jump[t] > 0.5 and self.alien[t] > min(0.4 + usual, 0.6 if stands_out > 1.8 else max(0.6, 2 * usual)) and self.area[t] > 0.25:
                 if packed[t] and stands_out < 1.4 and self.alien[t] < 1.5 * np.max(self.alien[beside], initial=0):
@@ -367,7 +370,7 @@ class Film:
         """Several cuts with no picture at rest between them are one upheaval: a cut only if another scene comes out of it."""
         churn, change = np.zeros(self.n, bool), self.scan.diff
         for t in sorted(found):
-            if t + 1 in found and max(self.alien[t : t + 2]) < 0.8 and self.unlike(np.array([t - 1]), np.array([t + 1]))[0] < 0.4:
+            if t + 1 in found and not self.rests[t] and max(self.alien[t : t + 2]) < 0.8 and self.unlike(np.array([t - 1]), np.array([t + 1]))[0] < 0.4:
                 del found[t], found[t + 1]  # one odd frame in a shot: a flare or a glitch
         churn[list(found)] = True
         for t in list(found):
@@ -375,7 +378,7 @@ class Film:
                 churn[t + 1] = self.jump[t + 1] > 0.3 and change[t + 1] > 0.4 * min(change[t], change[t + 2])
                 if not churn[t + 1]:
                     found.pop(t + 1, None)
-        for a, b in runs(churn | (self.alien > 0.5)):
+        for a, b in runs((churn | (self.alien > 0.5)) & ~self.rests):
             if b - a < 3 or not any(t in found for t in range(a, b)):
                 continue
             best = max((t for t in range(a, b) if t in found), key=lambda t: self.alien[t])
@@ -515,7 +518,7 @@ class Film:
                 setups.append(face)
                 setup = len(setups)
             data = {"n": n, "setup": setup, "brightness": round(float(self.mean[inside].mean() / 2.55)), "colours": self.colours(inside), "movement": self.movement(inside)}
-            if b - a <= INSERT and edges:
+            if b - a <= INSERT and edges and not self.rests[a:b].any():
                 data["insert"] = True
             out.append(self.event("shot", a, b, 1.0, **data))
         return out
