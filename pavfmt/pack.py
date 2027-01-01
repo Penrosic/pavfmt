@@ -6,6 +6,7 @@ import glob
 import hashlib
 import json
 import os
+import re
 import sys
 import time
 from contextlib import contextmanager
@@ -61,6 +62,17 @@ def write(path: Path, text: str) -> None:
     part = path.with_name(f"{path.name}.{os.getpid()}")
     part.write_text(text, "utf-8", newline="\n")
     os.replace(part, path)
+
+
+def typed(what: Path | str) -> str:
+    """A path or name as it goes into a command. Names of videos come from strangers: bash, zsh, PowerShell and cmd must run nothing that stands in one."""
+    text = what.as_posix() if isinstance(what, Path) else what
+    if re.fullmatch(r"[\w./:~@%+=-]+", text):
+        return text
+    if not re.search(r'[$`"!\\“”„]', text):  # PowerShell ends a string at curly quotes too
+        return f'"{text}"'
+    ends = "'‘’‚‛&|<>^"  # what single quotes do not hold in one of the four
+    return "".join(f'"{part}"' if part[0] in ends else f"'{part}'" for part in re.findall(f"[{ends}]+|[^{ends}]+", text))
 
 
 class Kept:

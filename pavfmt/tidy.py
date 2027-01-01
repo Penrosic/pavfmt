@@ -23,7 +23,7 @@ from .chapters import chapters
 from .export import Edit, final_cut, premiere
 from .hearing import butterworth, db, filtered, mel_bank, runs
 from .film import FILMS, HERTZ, SOUNDS, Track, film, hdr, new
-from .pack import Pack, write
+from .pack import Pack, typed, write
 from .slips import KINDS, STOP, Slip, slips
 from .subtitles import captions, line_of, spoken, srt
 from .times import on_clock, read, when
@@ -345,7 +345,7 @@ class Tidy:
             begin = media.origin / 1000 - (box.start_time or 0) / av.time_base
         stays = "+".join(f"between(n,{a},{b - 1})" for a, b in self.kept)
         picture = f"[0:v]fps={self.edit.own}:start_time={begin:.4f},select='{stays}',setpts=N/FRAME_RATE/TB[v]"
-        return f'ffmpeg -i "{media.path.resolve()}" -i "{sound.resolve()}" -filter_complex "{picture}" -map "[v]" -map 1:a -c:v libx264 -crf 18 -pix_fmt yuv420p -c:a copy "{out}"\n'
+        return f'ffmpeg -i {typed(media.path.resolve())} -i {typed(sound.resolve())} -filter_complex "{picture}" -map "[v]" -map 1:a -c:v libx264 -crf 18 -pix_fmt yuv420p -c:a copy {typed(out)}\n'
 
     def write_sound(self, path: Path) -> None:
         with av.open(str(path), "w") as box:

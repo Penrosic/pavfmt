@@ -20,7 +20,7 @@ from av.filter import Graph
 from . import models
 from .brief import clock, listed, many, shots_of
 from .media import Media, _turn
-from .pack import Pack, write
+from .pack import Pack, typed, write
 from .people import FIND, MAYBE, SIDE, SURE, _near
 from .sheets import CUT, Cell, frame_at, save, shape_for, sheet
 
@@ -983,7 +983,7 @@ def commands(pack: Pack, ways: list[Way], to: str, target: tuple[int, int], plan
     """How to make the video: with pavfmt, or with ffmpeg."""
     media = pack.media
     name = f"{media.path.stem}-{plan.stem}.mp4"
-    lines = [f'Make it: pavfmt reframe "{pack.folder}" --to {to} --out "{name}"']
+    lines = [f'Make it: pavfmt reframe {typed(pack.folder)} --to {to} --out {typed(name)}']
     if not media.jumps:  # ffmpeg counts the time of such a file in its own way
         return lines
     kind = kind_of(media)._replace(upright=[])
@@ -991,8 +991,8 @@ def commands(pack: Pack, ways: list[Way], to: str, target: tuple[int, int], plan
     how, file = f'-vf "{graph}"', plan.with_suffix(".ffmpeg.txt")
     if len(graph) > 6000:  # a shell takes no longer line
         write(plan.with_suffix(".filter"), graph)
-        how = f'-/filter:v "{plan.with_suffix(".filter")}"'
+        how = f'-/filter:v {typed(plan.with_suffix(".filter"))}'
     sound = f" -map 0:{media.sound} -c:a {'copy' if kind.plays else 'aac -b:a 256k'}" if media.has_audio else ""
     code = "libx265 -tag:v hvc1" if kind.deep else "libx264"
-    write(file, f'ffmpeg -i "{media.path}" -map 0:{media.picture}{sound} {how} -fps_mode passthrough -c:v {code} -crf 17 -preset veryfast -movflags +faststart "{name}"\n')
+    write(file, f'ffmpeg -i {typed(media.path)} -map 0:{media.picture}{sound} {how} -fps_mode passthrough -c:v {code} -crf 17 -preset veryfast -movflags +faststart {typed(name)}\n')
     return [*lines, f"The same as a command for ffmpeg 7 or newer: {file}"]

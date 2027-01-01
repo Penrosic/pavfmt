@@ -11,6 +11,8 @@ import av
 import cv2
 import numpy as np
 
+from .pack import typed
+
 if TYPE_CHECKING:
     from collections.abc import Iterator
 
@@ -222,7 +224,7 @@ def command(media: Media, covers: list[list[Place]], mute: list[tuple[float, flo
     path = media.path.resolve()
     if path.drive == Path.cwd().drive:
         path = Path(os.path.relpath(path))
-    return f'ffmpeg -i "{path.as_posix()}"{picture}{sound} "{path.with_name(path.stem + "-covered" + path.suffix).as_posix()}"'
+    return f'ffmpeg -i {typed(path)}{picture}{sound} {typed(path.with_name(path.stem + "-covered" + path.suffix))}'
 
 
 def _bends(rows: list[tuple[float, float, float]], off: float = 2) -> list[tuple[float, float, float]]:

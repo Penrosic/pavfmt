@@ -23,7 +23,7 @@ from .brief import clock, many, named, span, tell
 from .standin import Film
 from .layers import Layer, Scene, camera_move, move_of
 from .notes import inside
-from .pack import Pack, write
+from .pack import Pack, typed, write
 from .times import when
 
 LONGEST = 180_000  # ms. A page holds its film inside, about 10 MB a minute
@@ -266,5 +266,5 @@ def report(folder: Path, scene: Scene, told: dict, files: dict) -> str:
     if not live[0] and not live[1]:
         lines.append("So there is hardly anything to change in it. To draw it anew from the measured numbers: pavfmt help rebuild")
     lines.append("The rest is the original as a stand-in. Give a shot a `src` of your own and it is gone. Nobody may publish a copy of what is not theirs: tell the user.")
-    lines.append(f"See moments beside the original: pavfmt render {folder} 1.2 3.4 · make an mp4: pavfmt render {folder}")
+    lines.append(f"See moments beside the original: pavfmt render {typed(folder)} 1.2 3.4 · make an mp4: pavfmt render {typed(folder)}")
     return "\n".join(lines)

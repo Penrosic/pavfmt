@@ -1,6 +1,8 @@
 import json
+import os
 import re
 import shutil
+import subprocess
 import time
 import wave
 from pathlib import Path
@@ -13,7 +15,7 @@ from PIL import Image
 
 from pavfmt import brief, find, look, notes, sheets
 from pavfmt.cli import main
-from pavfmt.pack import SCHEMA, Pack, folder_for
+from pavfmt.pack import SCHEMA, Pack, folder_for, typed
 
 FPS, SIZE = 25, (180, 320)
 
@@ -1222,3 +1224,19 @@ def test_hangs_stand_in_the_brief():
     told = lambda *hangs: brief.render(timeline([event("shot", 0, 3000, n=1, id="S01")], hangs=list(hangs)), [])
     assert "- The picture hangs while something moves: 2.00 for 0.30 s, 1.00 for 0.07 s, then jumps ahead" in told([1000, 67, "ahead"], [2000, 300, ""])
     assert "hangs" not in told()
+
+
+def test_the_name_of_a_video_cannot_run_a_command_from_a_printed_line():
+    for name, line in {
+        "a/plain-1.mp4": "a/plain-1.mp4",
+        "my clip & more (1).mp4": '"my clip & more (1).mp4"',
+        "clip $(calc).mp4": "'clip $(calc).mp4'",
+        "`calc`.mp4": "'`calc`.mp4'",
+        'a";calc;".mp4': "'a\";calc;\".mp4'",
+        "x”;calc;“.mp4": "'x”;calc;“.mp4'",  # PowerShell
+        "it's $(calc) & calc.mp4": """'it'"'"'s $(calc) '"&"' calc.mp4'""",  # cmd
+        "a’;calc;‘$.mp4": """'a'"’"';calc;'"‘"'$.mp4'""",  # PowerShell
+    }.items():
+        assert typed(name) == line
+        if os.name != "nt":
+            assert subprocess.run(["sh", "-c", f"printf %s {line}"], capture_output=True, text=True).stdout == name

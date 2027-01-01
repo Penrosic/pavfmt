@@ -10,7 +10,7 @@ import time
 from pathlib import Path
 
 from .brief import FULL, LIMIT, Brief, called, doubt, listed, many
-from .pack import Pack, folder_for
+from .pack import Pack, folder_for, typed
 
 VIDEO = "mp4|mov|webm|mkv|gif|avi|m4v|mpg|mpeg|wmv|flv|ts|mts|m2ts|3gp|ogv"
 SHEETS = 10  # pictures an agent takes in at once
@@ -27,7 +27,7 @@ def path(of: Path) -> str:
         near = min(near, Path(os.path.relpath(of)).as_posix(), key=len)
     except ValueError:  # another drive
         pass
-    return near if re.fullmatch(r"[\w./:~@%+=-]+", near) else f'"{near}"'
+    return typed(near)
 
 
 def walk(place: Path) -> tuple[list[Path], list[Path]]:
@@ -118,7 +118,7 @@ def unseen(packs: list[Pack], place: Path) -> list[str]:
         f"{of} no notes: what is only to be seen there is not found yet. Look once, and it is found for ever. Open these, several in one step:",
         *sheets[:SHEETS],
         *([f"and {len(sheets) - SHEETS} more, which `pavfmt note {path(place)}` lists when these are done"] if len(sheets) > SHEETS else []),
-        "Then save what you saw, all in one command: " + (f'pavfmt note {path(place)} "{name} what the video is" "{name} S01-S03 what is seen" ...' if len(packs) > 1 else f'pavfmt note {path(blind[0].folder)} "what the video is" "S01-S03 what is seen" ...'),
+        "Then save what you saw, all in one command: " + (f'pavfmt note {path(place)} {typed(f"{name} what the video is")} {typed(f"{name} S01-S03 what is seen")} ...' if len(packs) > 1 else f'pavfmt note {path(blind[0].folder)} "what the video is" "S01-S03 what is seen" ...'),
     ]
 
 
