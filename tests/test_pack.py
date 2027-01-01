@@ -1302,6 +1302,123 @@ def test_the_interrupt_key_ends_a_run_at_once_and_keeps_what_is_finished(tmp_pat
     assert "the same command goes on from there" in ended.stderr and (folder_for(tmp_path / "a.mp4") / ".work" / "shots.json").is_file()
 
 
+@pytest.mark.parametrize("asked, first", [
+    (["cmopare", "a", "b"], "There is no command cmopare, and no file of that name. Did you mean `pavfmt compare`?"), (["xyzzy"], "There is no command xyzzy, and no file of that name."),
+    (["a.mp4", "--part"], "--part: expected one argument"), (["captions", "a.mp4", "--as", "txt"], "--as: invalid choice: 'txt'"), (["tidy"], "Missing: video"), (["look"], "Missing: pack"),
+    (["a.mp4", "b.mp4"], "Not understood: b.mp4"), (["breakdown"], "Say which video: pavfmt breakdown VIDEO"), (["gone.mp4"], "There is no file gone.mp4"),
+    (["at", "{pack}", "1", "--every"], "--every goes with look"), (["listen", "{pack}", "1", "--fps", "3"], "--fps goes with look"), (["note", "{pack}", "S01 x", "--diff"], "--diff goes with look"),
+])  # fmt: skip
+def test_a_wrong_command_says_first_what_is_wrong_and_then_only_how_that_one_is_written(pack, capsys, tmp_path, monkeypatch, asked, first):
+    monkeypatch.chdir(tmp_path)
+    with pytest.raises(SystemExit) as said:
+        main([a.format(pack=pack.folder) for a in asked])
+    told = str(said.value)
+    assert told.startswith(first) and len(told) < 900 and capsys.readouterr() == ("", "")
+    if asked[0] in ("tidy", "look", "captions"):
+        assert f"\npavfmt {asked[0]} " in told and "pavfmt find" not in told
+
+
+def test_help_says_when_there_is_no_such_page_and_how_the_command_itself_is_written(capsys):
+    main(["help", "nosuch"])
+    assert capsys.readouterr().out.startswith("There is no page nosuch.")
+    main(["at", "--help"])
+    told = capsys.readouterr().out
+    assert told.startswith("pavfmt at PACK 6.75") and "pavfmt find" in told
+    main(["look", "--help"])
+    told = capsys.readouterr().out
+    assert told.startswith("pavfmt look PACK 6.75") and "--diff" in told and "pavfmt find" not in told
+
+
+def test_a_pack_given_with_again_or_another_sound_track_is_measured_and_not_only_shown(pack, monkeypatch, tmp_path, video, capsys):
+    from pavfmt import cli
+
+    made = []
+    monkeypatch.setattr(cli, "fresh", lambda video, folder, again, track, *_: made.append((video.resolve(), folder.resolve(), again, track)) or "new")
+    main([str(pack.folder)])
+    assert not made
+    main([str(pack.folder), "--again"])
+    main([str(pack.folder), "--sound", "2"])
+    assert made == [(video.resolve(), pack.folder.resolve(), True, None), (video.resolve(), pack.folder.resolve(), False, 2)]
+    shutil.copytree(pack.folder, tmp_path / pack.folder.name)
+    with pytest.raises(SystemExit, match="The video is gone"):
+        main([str(tmp_path / pack.folder.name), "--again"])
+
+
+def test_a_part_that_is_not_there_is_refused_before_anything_else_is_said(pack, capsys):
+    with pytest.raises(SystemExit, match="only 0:03 long"):
+        main([str(pack.folder), "--part", "60-70"])
+    assert not capsys.readouterr().err
+
+
+def test_after_a_quick_look_a_measured_part_answers_what_lies_in_it(tmp_path, capsys):
+    (tmp_path / "a.mp4").write_bytes(b"film")
+    quick, part = timeline(SHOTS, 60_000), timeline([event("shot", 10_000, 20_000, id="S01", n=1), event("effect", 12_500, 12_600, "sound", shape="click")], 60_000)
+    quick["source"] |= {"quick": True}
+    part["source"] |= {"part": [10_000, 20_000]}
+    Pack(tmp_path / "a.mp4.pavfmt", quick).save()
+    Pack(tmp_path / "a.mp4.part-10-20.pavfmt", part).save()
+    main(["at", str(tmp_path / "a.mp4"), "12.5"])
+    told = capsys.readouterr().out
+    assert "click" in told and "quick look" not in told
+    for asked in (["1.5"], ["12.5", "30"], ["some words"]):
+        main(["at", str(tmp_path / "a.mp4"), *asked])
+        assert "This was a quick look" in capsys.readouterr().out
+
+
+def test_a_quick_look_takes_the_words_that_were_given(tmp_path, video, monkeypatch, capsys):
+    from types import SimpleNamespace
+
+    from pavfmt import cli
+    from pavfmt.core import Event
+
+    def heard(job):
+        for n, text in enumerate(("Meet", "Joan", "Kettelbee", "today.")):
+            job.events.append(Event("voice", "word", 300 * n, 300 * n + 250, data={"text": text}))
+        job.events.append(Event("voice", "speech", 0, 1150, data={"text": "Meet Joan Kettelbee today.", "language": "en"}))
+
+    monkeypatch.setattr(cli, "import_module", lambda name, _: SimpleNamespace(run=heard if name == ".heard" else lambda job: None, ahead=lambda job: None, captions=lambda job: None))
+    (tmp_path / "names.txt").write_text("Joan Kettleby")
+    main([str(video), "--quick", "--words", str(tmp_path / "names.txt"), "--out", str(tmp_path)])
+    told = capsys.readouterr().out
+    assert "Kettleby" in told and "Kettelbee today" not in told
+
+
+def test_pictures_that_cannot_be_read_are_one_warning_and_not_one_for_each_step_that_needs_them(tmp_path, video, monkeypatch):
+    from types import SimpleNamespace
+
+    from pavfmt import cli
+    from pavfmt.core import Job
+
+    class Broken(Job):
+        scan = property(lambda self: 1 / 0)
+
+    monkeypatch.setattr(cli, "import_module", lambda *_: SimpleNamespace(run=lambda job: None, ahead=lambda job: None))
+    made = cli.measure(Broken(video, tmp_path), video, tmp_path)
+    assert made["warnings"] == ["The pictures could not be read: ZeroDivisionError: division by zero"]
+
+
+def test_a_lock_that_nobody_holds_any_more_is_opened(tmp_path):
+    kept = Pack(tmp_path / "a.mp4.pavfmt", timeline(SHOTS))
+    kept.save()
+    (kept.folder / ".lock").touch()
+    os.utime(kept.folder / ".lock", (1, 1))
+    begun = time.time()
+    with kept.lock():
+        assert time.time() - begun < 5
+    assert not (kept.folder / ".lock").exists()
+
+
+def test_why_there_are_no_words_is_told_as_it_is():
+    from pavfmt.pack import wordless
+
+    assert wordless(timeline(SHOTS)) == "Nobody talks in a.mp4, as measured."
+    silent, failed = timeline(SHOTS), timeline(SHOTS, warnings=["A voice is heard at 0:01.0 to 0:02.0. What it says was not read.", "Measuring speech stopped: the model bells could not be fetched."])
+    silent["source"]["sound"] = False
+    failed["source"]["measured"] = ["shots"]
+    assert wordless(silent) == "a.mp4 has no sound."
+    assert wordless(failed) == "What is said in a.mp4 was not measured. A voice is heard at 0:01.0 to 0:02.0. What it says was not read. Measuring speech stopped: the model bells could not be fetched."
+
+
 def full(*_, **__):
     raise OSError(28, "No space left on device", "somewhere")
 

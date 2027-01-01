@@ -12,7 +12,8 @@ from pathlib import Path
 from .brief import FULL, LIMIT, Brief, called, doubt, listed, many
 from .pack import Pack, folder_for, typed
 
-VIDEO = "mp4|mov|webm|mkv|gif|avi|m4v|mpg|mpeg|wmv|flv|ts|mts|m2ts|3gp|ogv"
+VIDEO = "mp4|mov|webm|mkv|gif|avi|m4v|mpg|mpeg|mpe|m2v|vob|mxf|wmv|flv|ts|mts|m2ts|3gp|ogv"
+SOUND = "mp3|m4a|wav|flac|ogg|opus|aac|wma|aif|aiff"
 RELATIVE = True  # not for an app: nobody knows in which folder it stands
 SHEETS = 10  # pictures an agent takes in at once
 
@@ -32,16 +33,17 @@ def path(of: Path) -> str:
 
 
 def walk(place: Path) -> tuple[list[Path], list[Path]]:
-    """The packs and the videos in a folder and in those below it."""
-    packs, videos = [], []
+    """The packs and the videos in a folder and in those below it. Where there is no video, the sound files: beside one they are mostly its parts."""
+    packs, videos, sounds = [], [], []
     for here, below, files in os.walk(place):
         if "timeline.json" in files:
             packs.append(Path(here))
             below.clear()
             continue
         below[:] = sorted(d for d in below if not d.startswith(".") and (not d.endswith(".pavfmt") or Path(here, d, "timeline.json").is_file()))
-        videos += [Path(here, f) for f in sorted(files) if re.search(rf"\.({VIDEO})$", f, re.I)]
-    return packs, videos
+        for found, kinds in ((videos, VIDEO), (sounds, SOUND)):
+            found += [Path(here, f) for f in sorted(files) if re.search(rf"\.({kinds})$", f, re.I)]
+    return packs, videos or sounds
 
 
 def shelf(place: Path) -> tuple[list[Pack], list[Path]]:

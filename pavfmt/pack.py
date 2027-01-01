@@ -136,6 +136,17 @@ def describe_source(job: Job, folder: Path, stages: list[str]) -> dict:
     } | job.once(identity) | ({"track": media.track} if media.track else {}) | ({} if media.has_picture else {"picture": False}) | ({"part": list(job.media.part)} if job.media is not media else {})
 
 
+def wordless(timeline: dict) -> str:
+    """What to say where a command needs words and there are none: nobody talks, or nobody listened."""
+    source = timeline["source"]
+    if not source["sound"]:
+        return f"{source['file']} has no sound."
+    if {"speech", "heard"} & set(source.get("measured", ["speech"])):
+        return f"Nobody talks in {source['file']}, as measured."
+    why = [w for w in timeline["warnings"] if re.search("^A voice is heard|^The sound could not be read|^Measuring (speech|what is said)", w)]
+    return " ".join([f"What is said in {source['file']} was not measured.", *why])
+
+
 class Pack:
     def __init__(self, folder: Path, timeline: dict | None = None):
         self.folder = Path(folder)
@@ -231,7 +242,11 @@ class Pack:
                 return Media(path, source.get("track"))
         if self.places:
             raise SystemExit(f"{self.folder.name} was made from an earlier version of {source['file']}, which is gone. `pavfmt VIDEO` measures the new one.")
-        raise SystemExit(f"The video is gone. Put {source['file']} beside the folder {self.folder.name} and try again.")
+        raise SystemExit(self.gone)
+
+    @property
+    def gone(self) -> str:
+        return f"The video is gone. Put {self.timeline['source']['file']} beside the folder {self.folder.name} and try again."
 
     @property
     def findings(self) -> list[dict]:
@@ -255,6 +270,9 @@ class Pack:
                 os.close(os.open(path, os.O_CREAT | os.O_EXCL))
                 break
             except (FileExistsError, PermissionError):
+                with suppress(OSError):
+                    if time.time() - path.stat().st_mtime > 60:  # saving takes a second: who held it was stopped
+                        path.unlink()
                 time.sleep(0.05)
         else:
             raise SystemExit(f"Cannot save in {self.folder}: it is read-only, or another command is still saving. If none is, delete {path}.")

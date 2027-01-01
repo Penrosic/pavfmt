@@ -13,7 +13,7 @@ import time
 from contextlib import contextmanager, suppress
 from importlib import import_module
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, NoReturn
 
 from . import brief, notes
 from .pack import SCHEMA, Pack, describe_source, folder_for, identity, number, tool, write
@@ -88,6 +88,23 @@ pavfmt help NAME                          how to do a whole job well, for an AI:
 pavfmt describe VIDEO                     that page and then the brief; breakdown, log and rebuild the same way, quick with --quick
 
 PACK is the .pavfmt folder or the video: a new video is measured first. Times are seconds."""
+
+
+def written(command: str) -> str:
+    """How one command is written, as it stands in the help. Nothing when there is none of that name."""
+    return "\n".join(re.findall(rf"^pavfmt {re.escape(command)} .*(?:\n .*)*", HELP, re.M))
+
+
+class Asked(argparse.ArgumentParser):
+    """Says what is wrong with a command, and then how this one is written instead of all there is."""
+
+    def __init__(self, command: str = "VIDEO"):
+        super().__init__(prog="pavfmt", add_help=False)
+        self.command = command
+
+    def error(self, message: str) -> NoReturn:
+        plain = message.removeprefix("argument ").replace("the following arguments are required", "Missing").replace("unrecognized arguments", "Not understood")
+        raise SystemExit(f"{plain}\n{written(self.command)}")
 
 
 FIRST = 120_000  # ms: a longer video gets the brief of a quick look on the way, which costs the full run next to nothing
@@ -297,7 +314,8 @@ def measure(job: Job, video: Path, folder: Path, quick: bool = False) -> dict:
 
     if quick:
         import_module(".glimpse", __package__).captions(job)
-    for what, step in () if quick else (
+    unread = any(w.startswith("The pictures could not be read") for w in job.warnings)
+    for what, step in (("Taking the words that were given", script.run),) if quick else (
         ("Telling moving texts from other things", text.explain),
         ("Telling captions by what is being said", text.voiced),
         ("Taking misheard words from the captions", captions.run),
@@ -308,7 +326,7 @@ def measure(job: Job, video: Path, folder: Path, quick: bool = False) -> dict:
         ("Telling a blur from a fade", soften),
         ("Telling who is who", called.run),
         ("Taking the words that were given", script.run),
-    )[0 if job.media.has_picture else -2 :]:
+    )[0 if job.media.has_picture and not unread else -2 :]:
         try:
             step(job)
         except Exception as problem:  # the rest stands without it
@@ -410,10 +428,11 @@ def show(pack: Pack, part: tuple[float, float] | None = None, words: list[str] |
 
         script.words(pack, words)
     source = pack.timeline["source"]
+    only = within(*part, source["duration"]) if part and "part" not in source else None
     if part:
         say(f"Measured before. pack: {pack.folder}")
-    if part and "part" not in source:
-        return brief.render(pack.timeline, pack.findings, only=within(*part, source["duration"]))
+    if only:
+        return brief.render(pack.timeline, pack.findings, only=only)
     try:
         return pack.render()
     except PermissionError:  # a pack someone shared read-only
@@ -422,7 +441,13 @@ def show(pack: Pack, part: tuple[float, float] | None = None, words: list[str] |
 
 def make(video: Path, out: Path | None, again: bool, track: int | None = None, part: tuple[float, float] | None = None, words: list[str] | None = None, quick: bool = False) -> str:
     if (video / "timeline.json").is_file():
-        return show(Pack(video), part, words)
+        pack = Pack.open(str(video))
+        source = pack.timeline["source"]
+        if not again and track in (None, source.get("track", 1)):
+            return show(pack, part, words)
+        if not pack.places:
+            raise SystemExit(pack.gone)
+        video, out, part = pack.places[0], pack.folder.parent, part or (tuple(source["part"]) if "part" in source else None)
     if not video.is_file():
         link = " pavfmt reads files, not links: fetch the video first." if re.match(r"https?:", str(video)) else ""
         raise SystemExit(f"There is no file {video}.{link}")
@@ -522,7 +547,7 @@ def put_aside(folder: Path, job: Job) -> None:
 
 def closer(args: list[str]) -> str:
     """The commands that work on a finished pack. Each takes several times at once."""
-    p = argparse.ArgumentParser(prog="pavfmt", usage=HELP, add_help=False)
+    p = Asked(args[0])
     p.add_argument("command")
     p.add_argument("pack")
     p.add_argument("what", nargs="*")
@@ -532,6 +557,8 @@ def closer(args: list[str]) -> str:
     p.add_argument("--diff", action="store_true")
     p.add_argument("--save", type=Path)
     a = p.parse_intermixed_args(args)
+    if a.command != "look" and (idle := [name for name, given in (("--every", a.every), ("--fps", a.fps is not None), ("--box", a.box), ("--diff", a.diff)) if given]):
+        raise SystemExit(f"{idle[0]} goes with look:\n{written('look')}")
     if a.save and (a.command != "look" or a.diff):
         raise SystemExit("--save goes with look, and not with --diff: pavfmt look PACK 1.75 4.3 --save FOLDER")
     # a box may be written with spaces, or stand before the time
@@ -545,7 +572,7 @@ def closer(args: list[str]) -> str:
         raise SystemExit(f"Say what: pavfmt {a.command} PACK 6.4-7.1")
     if a.command == "note":
         return notes.note(Pack.open(a.pack), what)
-    pack = Pack.open(a.pack)
+    pack = closest(Pack.open(a.pack), what)
     if a.command == "at":
         more = ["This was a quick look: movement, people, beats, sound effects and many texts are not measured yet. `pavfmt VIDEO` measures them."] * pack.quick
         return "\n\n".join([*(notes.at(pack, w) for w in notes.asked(pack, what)), *more])
@@ -568,6 +595,23 @@ def closer(args: list[str]) -> str:
     spans = [w for w in what if "-" in w]
     asked = ([",".join(moments)] if moments else []) + ([" ".join(spans)] if spans else [])
     return "\n".join(look.look(pack, w, box or None, a.every, a.fps, a.diff) for w in asked)
+
+
+def closest(pack: Pack, what: list[str]) -> Pack:
+    """After a quick look: the part that was measured in full, where it holds all that is asked for."""
+    import glob
+
+    from .times import read
+
+    source = pack.timeline["source"]
+    times = [read(w, source["duration"]) for w in what]
+    if pack.quick and "part" not in source and all(times):
+        for folder in sorted(pack.folder.parent.glob(f"{glob.escape(source['file'])}.part-*.pavfmt")):
+            part = Pack(folder)
+            start, end = part.timeline["source"]["part"]
+            if not part.replaced and start <= min(a for a, _ in times) and max(b for _, b in times) < end:
+                return part
+    return pack
 
 
 def given(args: list[str]) -> str:
@@ -600,7 +644,7 @@ def complete(given: str) -> str:
 
 def whole(args: list[str]) -> str:
     """The commands that take packs as they are."""
-    p = argparse.ArgumentParser(prog="pavfmt", usage=HELP, add_help=False)
+    p = Asked(args[0])
     p.add_argument("command")
     p.add_argument("packs", nargs="+")
     p.add_argument("--check")
@@ -617,7 +661,7 @@ def whole(args: list[str]) -> str:
 
 def spoken(args: list[str]) -> str:
     """The commands for people who talk in a video."""
-    p = argparse.ArgumentParser(prog="pavfmt", usage=HELP, add_help=False)
+    p = Asked(args[0])
     p.add_argument("command")
     p.add_argument("video")
     if args[0] == "captions":
@@ -656,7 +700,7 @@ def spoken(args: list[str]) -> str:
 
 def once_each(args: list[str]) -> str:
     """Slides and screens as pictures with their words."""
-    p = argparse.ArgumentParser(prog="pavfmt", usage=HELP, add_help=False)
+    p = Asked(args[0])
     p.add_argument("command")
     p.add_argument("pack")
     p.add_argument("--save", type=Path)
@@ -678,7 +722,7 @@ def ready(given: str) -> Pack:
 def finished(args: list[str]) -> str:
     """The commands that judge or show finished videos."""
     command, *given = args
-    p = argparse.ArgumentParser(prog="pavfmt", usage=HELP, add_help=False)
+    p = Asked(args[0])
     p.add_argument("videos", nargs="*")
     if command == "compare":
         p.add_argument("--show", type=int, metavar="N")
@@ -703,7 +747,7 @@ def finished(args: list[str]) -> str:
 
 def reshaped(args: list[str]) -> str:
     """The command that gives a video another shape."""
-    p = argparse.ArgumentParser(prog="pavfmt", usage=HELP, add_help=False)
+    p = Asked(args[0])
     p.add_argument("command")
     p.add_argument("pack")
     p.add_argument("--to", default="9:16")
@@ -721,7 +765,7 @@ def reshaped(args: list[str]) -> str:
 
 def started(args: list[str]) -> str:
     """A project to start a copy from, and what it looks like."""
-    p = argparse.ArgumentParser(prog="pavfmt", usage=HELP, add_help=False)
+    p = Asked(args[0])
     p.add_argument("command")
     p.add_argument("given")
     p.add_argument("what", nargs="*")
@@ -741,8 +785,10 @@ def main(args: list[str] | None = None) -> None:
     args = sys.argv[1:] if args is None else args
     if not args or args[0] in ("-h", "--help", "help") or args[-1] in ("-h", "--help"):
         name = next((a for a in args if a not in ("-h", "--help", "help")), "")
-        page = GUIDE / f"{SAME.get(name, name)}.md"
-        return print(page.read_text("utf-8") if page.is_file() else HELP)
+        page, how = GUIDE / f"{SAME.get(name, name)}.md", written(name)
+        if page.is_file():
+            return print((f"{how}\n\n" if name in SAME else "") + page.read_text("utf-8"))
+        return print(how or (f"There is no page {name}. All there is:\n\n" if name else "") + HELP)
     if args[:1] == ["mcp"]:
         from .mcp import serve
 
@@ -754,7 +800,16 @@ def main(args: list[str] | None = None) -> None:
     does = {"find": lambda args: find(args[1:]), "words": given, "reframe": reshaped, "steps": once_each} | dict.fromkeys(("at", "listen", "look", "note"), closer) | dict.fromkeys(("export", "style"), whole) | dict.fromkeys(("compare", "check", "report"), finished)
     does |= dict.fromkeys(("tidy", "captions", "chapters", "talk"), spoken)
     does |= dict.fromkeys(("build", "render"), started)
-    if args[0] not in does and args[1:] and (job := GUIDE / f"{args[0]}.md").is_file():  # a job that begins with the brief
+    job = GUIDE / f"{args[0]}.md"
+    if args[0] not in does and re.fullmatch("[a-z]+", args[0]) and not Path(args[0]).exists():
+        if not job.is_file():
+            from difflib import get_close_matches
+
+            near = get_close_matches(args[0], [*does, "help", "mcp", *(page.stem for page in GUIDE.glob("*.md"))], 1)
+            raise SystemExit(f"There is no command {args[0]}, and no file of that name." + (f" Did you mean `pavfmt {near[0]}`?" if near else "") + " All there is: pavfmt help")
+        if not args[1:]:
+            raise SystemExit(f"Say which video: pavfmt {args[0]} VIDEO")
+    if args[0] not in does and args[1:] and job.is_file():  # a job that begins with the brief
         print(job.read_text("utf-8"))
         args = args[1:] + ["--quick"] * (args[0] == "quick")
     try:
@@ -771,7 +826,7 @@ def main(args: list[str] | None = None) -> None:
 
 
 def analyse(args: list[str]) -> str:
-    p = argparse.ArgumentParser(prog="pavfmt", usage=HELP, add_help=False)
+    p = Asked()
     p.add_argument("video", type=Path)
     p.add_argument("--out", type=Path)
     p.add_argument("--again", action="store_true")

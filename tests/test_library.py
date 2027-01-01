@@ -61,6 +61,15 @@ def test_a_line_tells_what_a_video_is(tmp_path, capsys):
     assert "b.mp4.pavfmt · 1:00 · A dog runs along a beach · nobody talks · 1 note" in told and "1 of 2 videos have no notes" in told
 
 
+def test_sound_files_count_where_there_is_no_video(tmp_path):
+    for name in ("talk.mp3", "deep/song.FLAC", "notes.txt"):
+        (tmp_path / name).parent.mkdir(exist_ok=True)
+        (tmp_path / name).touch()
+    assert [v.name for v in library.walk(tmp_path)[1]] == ["talk.mp3", "song.FLAC"]
+    (tmp_path / "old.VOB").touch()
+    assert [v.name for v in library.walk(tmp_path)[1]] == ["old.VOB"]
+
+
 def test_a_folder_without_videos_says_so(tmp_path):
     with pytest.raises(SystemExit, match="There is no video in"):
         main([str(tmp_path)])
