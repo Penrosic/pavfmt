@@ -75,6 +75,7 @@ pavfmt tidy VIDEO                         a talk to a camera without its pauses,
             [--also 12.3 14-17.5 "words"] take out these too: a place it asks about, a stretch or words of your own choice
             [--skip 40.2 stutter]         leave these in, by time or by kind; --only filler: nothing but that kind
             [--every "you know" "like"]   and this, wherever it stands by itself
+            [--keep 4-19.5 "words" 61-80] a short version: nothing but these stretches, less the slips in them
             [--pause 0.5]                 seconds of a long pause that stay
             [--save NEW.mp4 [--closer]]   make the video; --closer hides the jumps: every second piece of a face a little larger
 pavfmt captions VIDEO [--as srt|vtt|ass]  what is said as captions; ass lights up the word that is being said
@@ -713,7 +714,7 @@ def spoken(args: list[str]) -> str:
         from .talk import talk
 
         return talk(Pack.open(complete(p.parse_args(args).video)).timeline)
-    for name in ("--also", "--skip", "--only", "--every"):
+    for name in ("--also", "--skip", "--only", "--every", "--keep"):
         p.add_argument(name, nargs="+", action="extend", default=[])
     p.add_argument("--pause", type=float, default=0.5)
     p.add_argument("--closer", action="store_true")
@@ -725,7 +726,7 @@ def spoken(args: list[str]) -> str:
     with signs_of_life():
         pack = Pack.open(complete(a.video))
         refuse_parts(pack)
-        return tidy(pack, a.pause, *([part for g in given for part in re.split(",(?! )", g) if part] for given in (a.only, a.skip, a.also)), a.save, a.closer, a.every)
+        return tidy(pack, a.pause, *([part for g in given for part in re.split(",(?! )", g) if part] for given in (a.only, a.skip, a.also)), a.save, a.closer, a.every, a.keep)
 
 
 def once_each(args: list[str]) -> str:

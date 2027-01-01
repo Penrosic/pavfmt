@@ -76,8 +76,8 @@ class SoundEdit:
 
 
 class Tidy:
-    def __init__(self, pack: Pack, rest: float = REST, only: list[str] = [], skip: list[str] = [], also: list[str] = [], every: list[str] = []):
-        """`only` and `skip` are kinds of cuts. `skip` and `also` may be times too: what stays after all, and what goes too. `every` are habits of speech that go everywhere, such as "you know"."""
+    def __init__(self, pack: Pack, rest: float = REST, only: list[str] = [], skip: list[str] = [], also: list[str] = [], every: list[str] = [], keep: list[str] = []):
+        """`only` and `skip` are kinds of cuts. `skip` and `also` may be times too: what stays after all, and what goes too. `every` are habits of speech that go everywhere, such as "you know". `keep`: nothing but these stretches stays, less the slips in them."""
         only, skip = ([kind(given) for given in some] for some in (only, skip))
         if wrong := [given for given in only if given not in KINDS] or [given for given in skip if given not in KINDS and not read(given)]:
             raise SystemExit(f"There is nothing called {wrong[0]} to cut. Kinds are {', '.join(KINDS)}, and --skip takes times too.")
@@ -104,6 +104,11 @@ class Tidy:
         for given in skip:
             if given not in KINDS:
                 self.leave(*when(given), given)
+        until = 0.0
+        for start, end in sorted(read(given, self.length) or self.said(given) for given in keep) + [(self.length, self.length)] * bool(keep):
+            if start > until:
+                self.take(until, start, "")
+            until = max(until, end)
         for given in also:
             self.take(*(read(given, self.length) or self.said(given)), given)
         if self.wanted or len(skip) > sum(s in KINDS for s in skip):
@@ -503,8 +508,8 @@ def programs(plan: Tidy, folder: Path, name: str) -> dict[str, tuple[str, str]]:
     }
 
 
-def tidy(pack: Pack, rest: float, only: list[str], skip: list[str], also: list[str], save: Path | None, closer: bool = False, every: list[str] = []) -> str:
-    plan = Tidy(pack, rest, only, skip, also, every)
+def tidy(pack: Pack, rest: float, only: list[str], skip: list[str], also: list[str], save: Path | None, closer: bool = False, every: list[str] = [], keep: list[str] = []) -> str:
+    plan = Tidy(pack, rest, only, skip, also, every, keep)
     if save:
         if not any(c.sure for c in plan.cuts):
             raise SystemExit("There is nothing to cut.")

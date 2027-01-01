@@ -73,6 +73,14 @@ def test_habits_go_everywhere_when_asked_for(talk):
         Tidy(made(talk), every=["bake"])
 
 
+def test_a_short_version_keeps_what_is_named_and_no_more(talk):
+    plan = Tidy(made(talk), keep=["7.5-9.8"])
+    assert [w["data"]["text"] for i, w in enumerate(plan.words) if i not in plan.gone] == ["It", "is,", "easy."]
+    assert plan.then(plan.length) < 3500 and times(plan)[0][:2] == (0, 7.2)
+    both = Tidy(made(talk), keep=["7.5-9.8", "want to bake"])
+    assert [w["data"]["text"] for i, w in enumerate(both.words) if i not in both.gone] == ["want", "to", "bake.", "It", "is,", "easy."]
+
+
 def test_what_is_skipped_stays_and_what_is_asked_for_goes(talk):
     plan = Tidy(made(talk), skip=["8.7", "6-7"], also=["4-5.6"])
     assert times(plan) == [(0, 7.2, ("start", "part you asked for")), (10.4, 12, ("silence",))]
