@@ -86,7 +86,7 @@ SOFTWARE.
 These are downloaded from Hugging Face. Their files stay as they are. On your computer a second copy of the two largest recognisers is written in which slow steps are put in a faster form.
 The melody of the voice is measured with SwiftF0 (MIT, by Lars Nieradzik), which comes inside the package swift-f0.
 
-| Used for | Files | Licence | By |
+| Used for | Files | License | By |
 |---|---|---|---|
 | words and their times | istupakov/cohere-transcribe-2.0-nano-onnx | Apache-2.0 | Cohere, Cohere Labs |
 | spoken language | onnx-community/whisper-base | Apache-2.0 | OpenAI |
