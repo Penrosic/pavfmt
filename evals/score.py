@@ -281,8 +281,8 @@ def judged(truth, guess):
     unknown = truth.get("unknown", ())  # [kind, from, to]: what is told of this kind there is neither right nor wrong. Elsewhere the truth has all of it
     left_out, found = set(truth.get("unscored", ())) - {kind for kind, *_ in unknown}, {}
     for kind in ({e["kind"] for side in (truth, guess) for e in side["events"]} & set(REACH)) - left_out:
-        real = [e for e in truth["events"] if e["kind"] == kind]
-        said = [{"data": {}, **e} for e in guess["events"] if e["kind"] == kind]
+        real = [s for e in truth["events"] if e["kind"] == kind for s in strokes(e)]
+        said = [s for e in guess["events"] if e["kind"] == kind for s in strokes({"data": {}, **e})]
         if kind == "word":  # by what they say, in their order: times of published subtitles are too rough to tell words apart
             real, said = spoken(truth), spoken(guess, unknown)
             groups = hear(*([e["data"]["text"] for e in side] for side in (real, said)))[1]
@@ -396,6 +396,12 @@ def compare(kind, a, b, more, count):
                 more[name].append(b[part] - a[part])
     if kind == "duck" and "depth" in b:
         more["duck_depth_db"].append(abs(b["depth"]) - a["depth"])
+
+
+def strokes(e: dict) -> list[dict]:
+    """A row of strokes as so many events: a line that claims 45 is right or wrong 45 times."""
+    times = e.get("data", {}).get("times")
+    return [e] if not times else [{**e, "id": f"{e.get('id')}.{n}" if n else e.get("id"), "start": t, "end": t + e["end"] - times[-1]} for n, t in enumerate(times)]
 
 
 def overlap(a, b):

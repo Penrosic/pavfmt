@@ -590,6 +590,46 @@ def test_a_shape_is_named_only_when_the_sound_names_bear_it_out(monkeypatch, sha
     assert one["shape"] == told and [name for name, _ in one["names"]] == list(heard) and "labels" not in one  # to be asked for, not to be told
 
 
+def strokes(times, seconds=14, loud=0.3, seed=5):
+    """Somebody hammers in a room that hums."""
+    rng, n = np.random.default_rng(seed), RATE // 8
+    x, one = 0.002 * rng.standard_normal(seconds * RATE), rng.standard_normal(n) * np.exp(-40 * np.arange(n) / RATE)
+    for t in times:
+        x[int(t * RATE) : int(t * RATE) + n] += loud * rng.uniform(0.8, 1.2) * one
+    return x
+
+
+def test_strokes_in_a_row_are_one_sound_with_its_times():
+    when = [*np.arange(2, 5, 0.37), *np.arange(7, 11, 0.37)]
+    x = strokes(when)
+    x[int(5.9 * RATE) : int(5.9 * RATE) + len(pop())] += 0.5 * pop()  # something else in the break
+    found = [f for f in effects(x) if f["sure"] >= sound.SURE]
+    (row,) = (f for f in found if "times" in f)
+    assert len(row["times"]) == len(when) and np.abs(np.array(row["times"]) / 1000 - when).max() < 0.02
+    assert abs(row["start"] - 2000) < 20 and 0 < row["end"] - 1000 * when[-1] < 300
+    assert [round(f["start"], -2) for f in found if "times" not in f] == [5900]
+
+
+@pytest.mark.parametrize("x", (strokes(np.arange(2, 3.6, 0.37)), 0.05 * np.random.default_rng(8).standard_normal(14 * RATE)), ids=["five are no row yet", "rain"])
+def test_what_is_no_row(x):
+    assert [f for f in effects(x) if "times" in f] == []
+
+
+def test_a_stroke_that_is_half_covered_is_found_where_the_beat_of_the_row_expects_it():
+    power, when = np.full((2400, 64), 1e-7) * np.random.default_rng(6).uniform(0.5, 2, (2400, 64)), np.arange(100, 2100, 80)
+    for n, t in enumerate(when):
+        if n not in (11, 12, 13, 14):  # here the hammer rests
+            power[t : t + 20, : 64 if n not in (4, 8, 18) else 40] += 1e-3 * np.geomspace(1, 1e-3, 20)[:, None]
+    ((_, row),) = sound.rows_of(power, np.ones(2400, bool))
+    assert np.abs(row - np.delete(when, (11, 12, 13, 14))).max() <= 3
+
+
+def test_a_clock_ticks_in_a_row_and_knocks_now_and_then_do_not():
+    rows = lambda when: [len(f["times"]) for f in effects(strokes(when)) if "times" in f]
+    assert rows(np.arange(1, 13, 1.0)) == [12]
+    assert rows((1, 2.3, 3.1, 5, 6.1, 8, 9.9, 10.6, 12.5)) == []
+
+
 def test_what_sets_in_again_and_again_on_the_beat_is_a_drum_of_the_music():
     rng, power = np.random.default_rng(5), np.full((4800, 64), 1e-7)  # 24 s, a row every 5 ms
     power *= rng.uniform(0.5, 2, power.shape)

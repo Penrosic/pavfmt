@@ -3,7 +3,7 @@ from types import SimpleNamespace
 import numpy as np
 
 from pavfmt.core import Event
-from pavfmt.links import beat_sync, join
+from pavfmt.links import beat_sync, join, pair_effects
 
 
 STILL = SimpleNamespace(ms=np.arange(0, 18000, 40.0), luma=np.full((450, 36, 64), 90, np.uint8))
@@ -64,6 +64,12 @@ def test_a_sound_is_never_tied_to_what_may_not_have_happened():
 def spoken_and_shown(role, gaps):
     said = [Event("voice", "word", 1000 * i, 1000 * i + 300, data={"text": f"word{i}"}) for i in range(1, 7)]
     return said + [Event("text", "text", 1000 * i - gap, 1000 * i + 500, data={"text": f"word{i}", "role": role}) for i, gap in enumerate(gaps, 1)]
+
+
+def test_a_row_of_strokes_is_held_against_its_nearest_stroke():
+    row = Event("sound", "effect", 1000, 4000, 0.9, 5, "", {"shape": "impact", "onset": 1000.0, "times": [1000, 2000, 3000, 3900]}, "e1")
+    ((link,),) = [pair_effects([row, Event("picture", "cut", 2960, 2960, 1, 16, "", {}, "c1")], 5)]
+    assert (link["picture"], link["offset"]) == ("c1", 40)
 
 
 def test_only_captions_can_be_early_and_only_when_they_agree():

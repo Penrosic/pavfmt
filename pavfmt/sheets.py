@@ -151,7 +151,7 @@ class Track:
         events = timeline["events"]
         self.words = [(e["start"], e["end"], e["data"]["text"]) for e in events if e["kind"] == "word"]
         self.beats = [(e["start"], bool(e["data"].get("down"))) for e in events if e["kind"] == "beat"]
-        self.hits = [(e["start"], e["end"], e["data"].get("shape", "sound")) for e in events if e["kind"] == "effect"]
+        self.hits = [(t, t + 60 if "times" in e["data"] else e["end"], e["data"].get("shape", "sound")) for e in events if e["kind"] == "effect" for t in e["data"].get("times", [e["start"]])]
         self.cuts = [e["start"] for e in events if e["kind"] == "cut"]
 
 def arrange(sizes: list[int], cols: int) -> list[tuple[int, int]]:

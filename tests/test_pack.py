@@ -187,6 +187,17 @@ def test_the_overview_leaves_out_captions_and_joins_what_comes_at_once():
     assert "parts/01.md 0.00-300.00 · S01-S01 · 0 sound effects · pictures parts/01-01.webp from 0.00\n" in text
 
 
+def test_a_row_of_strokes_is_one_line_and_tells_where_it_breaks():
+    times = [*range(1000, 3000, 370), *range(4000, 6000, 370)]
+    row = event("effect", 1000, 5900, "sound", shape="other", band=[200, 5000], level=14, times=times, count=len(times), every=370)
+    assert brief.tell(row) == "the same short sound of 200 to 5000 Hz 12 times, every 0.37 s, not heard 2.85-4.00, 14 dB over the rest"
+    made = timeline([event("shot", 0, 8000, id="S01", n=1), row], 8000)
+    assert "12 times, every 0.37 s, not heard 2.85-4.00, 14 dB over the rest, here at 1.37 1.74 2.11" in brief.around(made, 1300, 2200)
+    bang = event("effect", 7000, 7100, "sound", id="bang", shape="impact", level=20)
+    assert "2 sound effects, one of them a row of 12 strokes" in brief.render(timeline([event("shot", 0, 8000, id="S01", n=1), row, bang], 8000), [])
+    assert "1.00-5.90 the same short sound" in brief.render(timeline([event("shot", 0, 8000, id="S01", n=1), row], 8000), [])
+
+
 def test_when_the_bass_goes_and_comes_back_stands_in_one_row():
     out = [event(kind, a, b, "music", id=f"{kind}{a}") for kind, a, b in (("bass_out", 0, 940), ("bass_out", 1500, 2600), ("stop", 2700, 3000))]
     text = brief.render(timeline([*SHOTS, event("music", 0, 3000, "music"), *out]), [])

@@ -20,6 +20,7 @@ STEP = 5  # ms between rows of the spectrum effects are found in
 LEFT = 0.03  # share of the voice's power that may stay behind when it is taken out
 CLEAR = 1.4  # dB a fade may be off its ramp and still leave no doubt
 SURE = 0.7  # effects are reported from here on: on mixes with known effects this kept 94 % of the real ones and 92 % of what it kept was real
+ROW = 6  # like strokes make a row: in 18 clips every group of so many was one, smaller ones were not always
 SYLLABLE = 400  # ms, hardly any lasts longer
 # dB: inside a word, what stands so far over its bed (and a quarter of what it is louder than the track) is a sound of its own, from the first on maybe, from the
 # second on surely. Learned from 215 sounds laid into the words of 20 real talking clips, against all their syllables: right 9 in 10, and 19 in 20.
@@ -533,7 +534,13 @@ def find_effects(job: Job, whole: np.ndarray, heard: Heard, down: np.ndarray | f
     for f, drum in zip(asked, comes_back((left + right) / 2, [f["start"] for f in asked], beats)):
         if drum and f["shape"] != "riser":  # that one creeps in
             f["sure"], f["towers"] = 0.0, False
-    return found
+    for usual, row in rows_of((left + right) / 2, ~talk & ~playing):
+        one = measure(mono, left, right, voice, power, bed, over, centres, usual, min(usual + 16, len(power)), talk)
+        times, length = row * float(STEP), max(one["end"] - one["start"], 30.0)
+        one |= {"times": times.tolist(), "start": times[0], "peak": times[0], "end": times[-1] + length, "sure": 0.97, "doubt": False, "hidden": False, "towers": False, "music": False}
+        inside = lambda f: (np.abs(times - f["start"]) < 120).any() or ((times > f["start"]) & (times < f["end"])).sum() > 1
+        found = [f for f in found if "times" in f or not inside(f)] + [one]
+    return sorted(found, key=lambda f: f["start"])
 
 
 def comes_back(power: np.ndarray, starts: list[float], beats: np.ndarray) -> list[bool]:
@@ -541,11 +548,7 @@ def comes_back(power: np.ndarray, starts: list[float], beats: np.ndarray) -> lis
     a drum, or a note of a loop. Blows of somebody at work come again as well, but not in time."""
     if not starts or len(beats) < 8:
         return [False] * len(starts)
-    sums, rows = np.cumsum(np.pad(power, ((1, 0), (0, 0))), 0, dtype=np.float64), np.arange(len(power))
-    after, before = (sums[np.minimum(rows + 12, len(power))] - sums[rows]) / 12, (sums[rows] - sums[np.maximum(rows - 8, 0)]) / 8
-    new = np.maximum(after - before, 0)
-    level, shape = db(new.sum(1) + 1e-12), new**0.3
-    shape /= np.linalg.norm(shape, axis=1, keepdims=True) + 1e-9
+    _, level, shape = fresh(power)
     found = []
     for start in starts:
         at = round(start / STEP)
@@ -559,6 +562,57 @@ def comes_back(power: np.ndarray, starts: list[float], beats: np.ndarray) -> lis
         in_time = max(abs(np.exp(2j * np.pi * part * phase).mean()) for part in (1, 2, 3, 4))
         found.append(bool(len(times) >= max(8, 0.4 * (high - low) * STEP / 1000) and in_time > 0.75))
     return found
+
+
+def fresh(power: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """What is new at each row, the next 60 ms against the 40 ms before: in how many bands the power rises at least fourfold, how much is new in dB, and its spectrum
+    with the soft bands lifted and the length 1, so that two can be compared."""
+    sums, rows = np.cumsum(np.pad(power, ((1, 0), (0, 0))), 0, dtype=np.float64), np.arange(len(power))
+    after, before = (sums[np.minimum(rows + 12, len(power))] - sums[rows]) / 12, (sums[rows] - sums[np.maximum(rows - 8, 0)]) / 8
+    new = np.maximum(after - before, 0)
+    shape = new**0.3
+    return (new > 3 * before + 1e-12).sum(1), db(new.sum(1) + 1e-12), shape / (np.linalg.norm(shape, axis=1, keepdims=True) + 1e-9)
+
+
+def rows_of(power: np.ndarray, free: np.ndarray) -> list[tuple[int, np.ndarray]]:
+    """Strokes that are alike, six or more: the most usual one and all of them, as rows of `power`. A row ends where six in turn are left out, and not before 2 s. Only
+    where it is `free` of words and music. A stroke rises in many bands at once, which the noise of a place does not. By chance some calls and knocks of a street are
+    alike too, but they keep no time and others sound between them."""
+    wide, level, shape = fresh(power)
+    at = np.flatnonzero((level >= highest_near(level, 51)) & (wide >= 16) & free & (level > np.percentile(level, 99.5) - 25))
+    at = at[(np.diff(at, prepend=-99) > 12) & (at > 10)]  # where the sound sets in nothing strikes
+    alike = (shape[at] @ shape[at].T > 0.9) & (np.abs(level[at][:, None] - level[at]) < 9)
+    every = np.flatnonzero((level >= highest_near(level, 13)) & (wide >= 16))
+    every = every[np.diff(every, prepend=-99) > 5]
+    left, found = np.ones(len(at), bool), []
+    while left.sum() >= ROW:
+        usual = int((alike & left).sum(1).argmax())
+        same = np.flatnonzero(alike[usual] & left)
+        if len(same) < ROW:
+            break
+        gaps = np.diff(at[same])
+        for run in np.split(same, np.flatnonzero(gaps > max(2000 / STEP, 6 * np.median(gaps))) + 1):
+            if len(run) < ROW:
+                continue
+            row, usually = at[run], np.median(np.diff(at[run]))
+            within = every[(every >= row[0]) & (every <= row[-1])]
+            in_time = (np.abs(np.diff(row) / usually - 1) < 0.15).mean() >= (0.4 if usually < 700 / STEP else 0.7)
+            if in_time and (level[within] > np.median(level[row]) - 6).sum() <= 1.5 * len(row):
+                found.append((at[usual], all_strokes(row, usually, at[usual], level, shape)))
+        left[same] = False
+    return found
+
+
+def all_strokes(row: np.ndarray, pace: float, usual: int, level: np.ndarray, shape: np.ndarray) -> np.ndarray:
+    """The row with the strokes between that something half covers: where its beat expects one, and something like one sets in."""
+    found = list(row)
+    for a, b in pairwise(row):
+        for n in range(1, steps := round((b - a) / pace)):
+            near = np.arange(round(a + n * (b - a) / steps) - 12, round(a + n * (b - a) / steps) + 13)
+            like = np.where(np.abs(level[near] - level[usual]) < 12, shape[near] @ shape[usual], 0)
+            if like.max() > 0.75:
+                found.append(int(near[like.argmax()]))
+    return np.array(sorted(found))
 
 
 def pitched(mono: np.ndarray, start: float, end: float) -> float:
@@ -1104,6 +1158,8 @@ def run(job: Job) -> None:
     used_again([f for f in kept if not f["doubt"]])
     for f in kept:
         data = {"shape": f["shape"], "onset": round(f["start"], 1), "peak": round(f["peak"], 1), "level": round(f["level"], 1), "pan": f["pan"]} | ({"band": f["band"]} if f["shape"] == "other" else {}) | ({"sudden": True} if f["hit"] and f["shape"] == "other" else {})
+        if row := f.get("times"):
+            data |= {"times": [round(t) for t in row], "count": len(row), "every": round(float(np.median(np.diff(row))))}
         add("effect", f["start"], f["end"], min(f["sure"], 0.5) if f["doubt"] else 0.5 if f["towers"] else f["sure"], 5 if f["hit"] else 25, "sound over its bed", **data, **{k: f[k] for k in ("steady", "earlier", "same", "names") if f.get(k)})
     hidden = [f for f in found if f["hidden"]]
     much = [name for name, kind in (("the words", "word"), ("the music", "music")) if sum(e.end - e.start for e in job.of(kind)) > job.media.duration_ms / 4]
