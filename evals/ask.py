@@ -74,6 +74,8 @@ TOOLS = {
 PROGRAMS = {"agent": ["ffmpeg", "ffprobe"], "pack": ["pavfmt"]}
 TERMINAL = Path(__file__).with_name("terminal.py")
 
+MADE = {"brief.md", "timeline.json", "frames.npz", "sheets", "stills", "sound", "parts"}  # what a fresh pack holds
+
 
 def pictures(video: Path, box: Path, rate: float) -> None:
     with av.open(str(video)) as f:
@@ -111,7 +113,10 @@ def prepare(how: str, clip: str, data: Path, packs: Path | None, box: Path) -> s
         return MATERIAL[how].format(box=box, how=text)
     else:
         name = f"{video.name}.pavfmt"
-        shutil.copytree(packs / name, box / name)
+        (box / name).mkdir()
+        for part in (packs / name).iterdir():  # only what pavfmt writes: a scorer may have left the answers beside it
+            if part.name in MADE:
+                (shutil.copytree if part.is_dir() else shutil.copy)(part, box / name / part.name)
         shutil.copy(video, box / video.name)
         shutil.copy(Path(__file__).parents[1] / "skills" / "watch-video" / "SKILL.md", box / "HOW-TO-READ.md")
         return MATERIAL[how].format(box=box / name, how=f"Open {box}/HOW-TO-READ.md and {box / name}/brief.md with Read, in one step, before anything else.")
