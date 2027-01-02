@@ -247,11 +247,13 @@ def in_code(content: str) -> tuple[str, bool] | None:
 def codes(pack: Pack) -> list[Private]:
     """QR codes that give something away, as far as the sheets and one frame of each shot show them: on a sheet a code must be about a sixth as wide as the video."""
     import cv2
+    import numpy as np
 
     from .sheets import stands_for
 
     reader, found = cv2.QRCodeDetector(), {}
-    sheets = [(p["times"], cv2.imread(str(pack.folder / p["file"]), cv2.IMREAD_GRAYSCALE)) for p in pack.timeline.get("pictures", ()) if p["kind"] == "sheets"]
+    files = [(p["times"], pack.folder / p["file"]) for p in pack.timeline.get("pictures", ()) if p["kind"] == "sheets"]
+    sheets = [(times, cv2.imdecode(np.fromfile(file, np.uint8), cv2.IMREAD_GRAYSCALE)) for times, file in files if file.is_file()]  # imread opens no path with an umlaut
     times = stands_for(pack.timeline) if pack.timeline["source"].get("picture", True) else []
     large = pack.media.frames(pick={int(abs(pack.media.times - ms).argmin()) for ms in times}, fmt="gray") if 0 < len(times) <= SHOTS else ()
     for when, image in chain(sheets, (([f.ms], f.image) for f in large)):

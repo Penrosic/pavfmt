@@ -24,7 +24,7 @@ from .brief import clock, listed, many, shots_of
 from .film import free, new
 from .media import Media, _turn
 from .pack import Pack, Planned, typed, write
-from .people import FIND, MAYBE, SIDE, SURE, _near
+from .people import SIDE, SURE, _near, find_faces
 from .sheets import CUT, Cell, frame_at, save, shape_for, sheet
 
 LOOK = 200  # ms from one look at a shot to the next
@@ -70,11 +70,11 @@ def watch(media: Media, shots: list[dict]) -> Seen:
     firsts = {i for begun in later.values() for i in begun}
     ratio = min(1, SIDE / max(media.width, media.height))
     cv2.utils.logging.setLogLevel(cv2.utils.logging.LOG_LEVEL_ERROR)  # it warns about a GPU nobody asked for
-    model, own, seek = str(models.fetch(*FIND)), local(), models.session(models.fetch(*THINGS), 1).run
+    own, seek = local(), models.session(models.fetch(*THINGS), 1).run
 
     def look(one: np.ndarray, two: np.ndarray, seeks: bool) -> tuple[list, np.ndarray, np.ndarray]:
         if not hasattr(own, "finder"):
-            own.finder = cv2.FaceDetectorYN.create(model, "", (320, 320), MAYBE, 0.3, 50)
+            own.finder = find_faces()
             own.flow = cv2.DISOpticalFlow.create(cv2.DISOPTICAL_FLOW_PRESET_FAST)
         own.finder.setInputSize(one.shape[1::-1])
         rows = own.finder.detect(one[..., ::-1].copy())[1]

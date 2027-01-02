@@ -31,6 +31,12 @@ def test_every_line_that_installs_takes_this_version():
         assert lines == [f"--python 3.14 https://github.com/Penrosic/pavfmt/releases/download/v{VERSION}/pavfmt-{VERSION}-py3-none-any.whl"], paper
 
 
+def test_opencv_is_given_no_path():
+    """On Windows it opens none with a letter outside ASCII, as in the name of many a user."""
+    for file in (ROOT / "pavfmt").rglob("*.py"):
+        assert not re.search(r"cv2\.(imread|imwrite|VideoCapture|VideoWriter)\b|cv2\.dnn\.read|cv2\.Face\w+\.create\((?!\"onnx\")", file.read_text("utf-8")), file.name
+
+
 def test_the_skill_fits_every_agent():
     for file in (ROOT / "skills").glob("*/SKILL.md"):
         text = file.read_text("utf-8")

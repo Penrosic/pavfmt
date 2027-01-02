@@ -1,8 +1,11 @@
+import shutil
 import time
+from pathlib import Path
 from types import SimpleNamespace
 
 import numpy as np
 
+from pavfmt import models, people
 from pavfmt.core import Event
 from pavfmt.people import Face, _describe, _joined, _moments, _name, _near, _passing, _size
 
@@ -10,6 +13,13 @@ from pavfmt.people import Face, _describe, _joined, _moments, _name, _near, _pas
 def face(x, y, size, mark=None) -> Face:
     row = np.array([x, y, size * 0.8, size, *[0.0] * 10, 0.9])
     return Face([row, row], [] if mark is None else [np.array(mark, float)])
+
+
+def test_the_models_open_in_the_folder_of_a_user_with_an_umlaut(tmp_path, monkeypatch):
+    home, real = tmp_path / "Jörg 小明", models.fetch
+    home.mkdir()
+    monkeypatch.setattr(models, "fetch", lambda *model: Path(shutil.copy(real(*model), home)))
+    assert people.find_faces() and people.tell_faces() and len(list(home.iterdir())) == 2
 
 
 def test_the_same_face_moves_a_little_between_frames():

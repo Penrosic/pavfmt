@@ -136,3 +136,8 @@ def test_a_code_that_gives_something_away(tmp_path):
     (found,) = codes(pack)
     assert (found.kind, found.sure, found.start) == ("a QR code with the password of a network", True, 1000) and "demo" not in found.masked
     assert np.abs(np.array(found.box) - [200, 200, 240, 240]).max() < 35
+    pack.folder, pack.timeline["pictures"] = tmp_path / "Jörg 小明", [{"kind": "sheets", "file": "01.png", "times": [200.0]}, {"kind": "sheets", "file": "gone.png", "times": [1500.0]}]
+    pack.folder.mkdir()
+    (pack.folder / "01.png").write_bytes(cv2.imencode(".png", page)[1].tobytes())
+    media.frames = lambda pick, fmt: [SimpleNamespace(ms=40.0 * i, image=page if i == 5 else np.full_like(page, 235)) for i in pick]  # no frame that stands for a shot shows it
+    assert [p.kind for p in codes(pack)] == ["a QR code with the password of a network"]

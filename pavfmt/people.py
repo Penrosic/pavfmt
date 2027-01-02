@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from pathlib import Path
 
 import cv2
 import numpy as np
@@ -13,6 +14,7 @@ from .text import inside_bars
 
 FIND = "opencv/face_detection_yunet", "face_detection_yunet_2023mar.onnx", "3cc26e7f1014a5ee5d74a42acee58bafc9d0a310"
 TELL = "opencv/face_recognition_sface", "face_recognition_sface_2021dec.onnx", "3d7082438a6e4551e840c9b2bb60b71e8da4b524"
+NOTHING = np.zeros(0, np.uint8)
 SIDE = 640  # longest side faces are looked for at
 SIZES = (  # face heights seen from the top of the face down
     (0, "extreme close-up"),
@@ -48,6 +50,19 @@ class Face:
         return len(self.rows) >= max(1 if sure else 2, 0.4 * tries)
 
 
+def read(model: Path) -> np.ndarray:
+    """Its bytes: on Windows OpenCV opens no path with a letter outside ASCII, such as the one in the name of a user."""
+    return np.fromfile(model, np.uint8)
+
+
+def find_faces() -> cv2.FaceDetectorYN:
+    return cv2.FaceDetectorYN.create("onnx", read(models.fetch(*FIND)), NOTHING, (320, 320), MAYBE, 0.3, 50)
+
+
+def tell_faces() -> cv2.FaceRecognizerSF:
+    return cv2.FaceRecognizerSF.create("onnx", read(models.fetch(*TELL)), NOTHING)
+
+
 def run(job: Job) -> None:
     media, shots = job.media, job.of("shot")
     if not shots:
@@ -56,8 +71,7 @@ def run(job: Job) -> None:
     picks = {i: n for n, shot in enumerate(shots) for i in _moments(job, shot, gap)}
     ratio = min(1, SIDE / max(media.width, media.height))
     cv2.utils.logging.setLogLevel(cv2.utils.logging.LOG_LEVEL_ERROR)  # it warns about a GPU nobody asked for
-    finder = cv2.FaceDetectorYN.create(str(models.fetch(*FIND)), "", (320, 320), MAYBE, 0.3, 50)
-    teller = cv2.FaceRecognizerSF.create(str(models.fetch(*TELL)), "")
+    finder, teller = find_faces(), tell_faces()
     seen: list[list[Face]] = [[] for _ in shots]
     looked: list[list[float]] = [[] for _ in shots]
     for frame in media.frames(width=round(media.width * ratio), pick=set(picks)):
