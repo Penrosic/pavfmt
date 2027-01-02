@@ -12,6 +12,7 @@ import numpy as np
 from PIL import Image, ImageDraw
 
 from .brief import clock, many, measured, shots_of
+from .film import free, new
 from .notes import at, inside
 from .pack import Pack
 from .sheets import INK, ROW, STRIP, TILE, WIDE, Cell, Track, capacity, fits, frame_at, full, grid, heat, save, shape_for, sheet, shrink, slot, sound_picture, strip_times, tokens, write
@@ -92,17 +93,21 @@ def look(pack: Pack, given: str, box: list[int] | None = None, every: bool = Fal
 def save_frames(pack: Pack, wanted: list[int], folder: Path, box: list[int] | None = None) -> list[tuple[Path, float, int]]:
     """Frames by their index as PNG files at the video's own size, numbered in the order given: path, ms and shot of each.
 
-    Only files of the same number and time are written over."""
+    None is written where one is not `free`: somebody may have drawn on it."""
     try:
         folder.mkdir(parents=True, exist_ok=True)
     except OSError as e:
         raise SystemExit(f"The folder {folder} cannot be made: {e.strerror}. Give another one after --save.")
+    paths = [folder / f"{n:0{max(2, len(str(len(wanted))))}d}_{clock(pack.media.times[i])}{'_' + '-'.join(map(str, box)) if box else ''}.png" for n, i in enumerate(wanted, 1)]
+    ours = folder == pack.folder / "steps"
+    for path in paths:
+        free(path, pack.folder, ours)
     rows = {}
     for f in pack.media.frames(pick=set(wanted)):
         for n in (n for n, i in enumerate(wanted) if i == f.index):
-            path = folder / f"{n + 1:0{max(2, len(str(len(wanted))))}d}_{clock(f.ms)}{'_' + '-'.join(map(str, box)) if box else ''}.png"
-            Image.fromarray(crop(f.image, box)).save(path)
-            rows[n] = path, f.ms, shot_of(pack, f.ms)[0]
+            with new(paths[n], (".png",), pack.folder, ours) as part:
+                Image.fromarray(crop(f.image, box)).save(part)
+            rows[n] = paths[n], f.ms, shot_of(pack, f.ms)[0]
     return [rows[n] for n in sorted(rows)]
 
 

@@ -570,6 +570,18 @@ def test_frames_are_saved_as_pictures_of_their_own_in_the_order_they_were_asked_
     assert Image.open(folder / "crops/01_1.40_40-20-60-60.png").size == (60, 60) and "tokens" not in capsys.readouterr().out
 
 
+def test_a_saved_picture_somebody_drew_on_is_kept(pack, tmp_path):
+    again = lambda: main(["look", str(pack.folder), "0.2", "1.52", "--save", str(tmp_path / "guide")])
+    again()
+    again()  # nobody touched them: they may be made anew
+    drawn = tmp_path / "guide/02_1.52.png"
+    Image.new("RGB", (9, 9), "red").save(drawn)
+    (tmp_path / "guide/01_0.20.png").unlink()
+    with pytest.raises(SystemExit, match="02_1.52.png is there already.*nothing is overwritten"):
+        again()
+    assert Image.open(drawn).size == (9, 9) and [p.name for p in (tmp_path / "guide").iterdir()] == ["02_1.52.png"]
+
+
 def test_saving_needs_a_folder_and_goes_with_look_alone(pack, tmp_path):
     (tmp_path / "a.txt").write_text("x", "utf-8")
     for folder in (tmp_path / "a.txt", tmp_path / "a.txt" / "deeper"):
