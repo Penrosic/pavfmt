@@ -179,6 +179,11 @@ def test_a_caption_too_wide_for_a_crop_goes_into_a_strip_below_it():
         decide(behind, TALL, "words")
 
 
+def test_where_nobody_is_seen_the_crop_goes_to_nobody():
+    said = [{"start": 0, "end": 900, "data": {"speaker": "V1"}}]
+    assert reframe.turns(None, shot([]), said, said) == []
+
+
 def test_the_crop_goes_from_one_who_talks_to_the_next(monkeypatch):
     two = shot([lambda k: (300, 300, 160), lambda k: (1500, 340, 160)])
     event = lambda kind, start, end, who: {"kind": kind, "start": start, "end": end, "data": {"speaker": who}}

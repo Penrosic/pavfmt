@@ -655,6 +655,8 @@ def captioned(shot: Shot, target: tuple[int, int]) -> Way | None:
 
 def turns(media: Media, shot: Shot, said: list[dict], words: list[dict]) -> list[tuple[float, float, float]]:
     """Who of the people in a shot talks when: from, to, and the middle of the face, in turns long enough to look at somebody. None when voices and mouths cannot be joined."""
+    if len(shot.main) < 2:
+        return []
     inside = lambda e: e["start"] < shot.end - 1 and e["end"] > shot.begin + 1
     voices = {v: talker(media, shot, [(e["start"], e["end"]) for e in words if inside(e) and e["data"].get("speaker") == v]) for v in {e["data"].get("speaker") for e in said if inside(e)}}
     found: list[list] = []
