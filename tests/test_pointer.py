@@ -69,6 +69,17 @@ def test_a_pointer_is_followed_to_where_it_rests(dark):
     assert rests[1].data["from"] == rests[0].data["place"]
 
 
+@pytest.mark.parametrize("at", [(700, 400), (3, 2), (1260, 690)])
+def test_a_lost_pointer_is_looked_for_only_where_the_picture_has_changed_and_found_all_the_same(at):
+    arrow, before = pointer.draw("arrow", 24, False)._replace(least=0.5), LIST
+    image = with_arrow(page(("Save", 900, 200), ("Cancel", 900, 300), ("New", 100, 650)), *at)
+    boxes = pointer.fresh(image, before, max(arrow.look.shape))
+    near, whole = (pointer.Hunt._best(image, [arrow], [], where, 0) for where in (boxes, [(0, 0, *image.shape[::-1])]))
+    assert whole.fit and near[1:] == whole[1:] and near.fit == pytest.approx(whole.fit, abs=1e-3)
+    area = lambda boxes: sum((x1 - x0) * (y1 - y0) for x0, y0, x1, y1 in boxes)
+    assert area(boxes) < image.size / 4 and not pointer.fresh(image, image, 40) and area(pointer.fresh(255 - image, image, 40)) == image.size
+
+
 def test_a_ball_and_a_button_that_grows_are_no_pointer():
     def ball(image, x, y, dark):
         return cv2.circle(image.copy(), (round(x), round(y)), 12, 40, -1, cv2.LINE_AA)

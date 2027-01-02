@@ -3,8 +3,9 @@
 from __future__ import annotations
 
 import re
+from concurrent.futures import ThreadPoolExecutor
 from functools import lru_cache
-from itertools import islice
+from itertools import islice, pairwise
 from typing import TYPE_CHECKING, NamedTuple
 
 import cv2
@@ -12,6 +13,7 @@ import numpy as np
 
 from .brief import UNSURE
 from .core import Event
+from .media import early
 
 if TYPE_CHECKING:
     from .core import Job
@@ -38,6 +40,8 @@ LIKE = {"arrow": 0.45, "hand": 0.38, "bar": 0.38}  # how well a drawn shape must
 TIP = {"arrow": (0.0, 0.0), "hand": (0.33, 0.0), "bar": (0.21, 0.5)}  # the point that clicks, in heights
 WRITING = 4  # small texts a screen has at least: recordings of one had 7 and more, a drawn film without a mouse up to one
 CLEAR = 0.8  # how well a look may fit the page where it is not, and still be no piece of a letter: arrows of recordings 0.60 to 0.72, what fits letters 0.84 and more
+NOISE = 6  # grey levels: what changes less, from one coding of a still page to the next, makes no pointer where none was
+TILE = 160  # px: a lost pointer is looked for in tiles of the picture
 TRIED = 4  # ways in which a group of looks is told from the rest
 
 
@@ -145,6 +149,13 @@ def changed(one: np.ndarray, two: np.ndarray, lively: np.ndarray) -> list[tuple[
     return boxes if count <= 9 and max(max(b[2:]) for b in boxes) <= TALL else []
 
 
+def fresh(image: np.ndarray, before: np.ndarray, reach: int) -> list[tuple[int, int, int, int]]:
+    """The tiles of the picture in which the tip of a pointer no larger than `reach` can be that was not in the picture `before`: near them something has changed."""
+    near = cv2.dilate((cv2.absdiff(image, before) > NOISE).astype(np.uint8), np.ones((2 * reach + 1, 2 * reach + 1), np.uint8))
+    down, across = (np.linspace(0, side, max(1, side // TILE) + 1).astype(int).tolist() for side in image.shape)
+    return [(x0, y0, x1, y1) for y0, y1 in pairwise(down) for x0, x1 in pairwise(across) if near[y0:y1, x0:x1].any()]
+
+
 def near(a: tuple, b: tuple) -> bool:
     return abs(a[0] - b[0]) < 2 and abs(a[1] - b[1]) < 2
 
@@ -203,7 +214,7 @@ class Hunt:
         return self._small(i - self.lag), self._small(i)
 
     def frames(self, picks: set[int]):
-        return self.media.frames(pick=picks, fmt="gray", width=self.width)
+        return early(self.media.frames(pick=picks, fmt="gray", width=self.width))
 
     def sprites(self) -> list[Sprite]:
         """What the pointer looks like, learned from where it was on its way: first as an arrow, then its other shapes. Nothing when what moves has no such shape."""
@@ -257,7 +268,7 @@ class Hunt:
         """Where the pointer is at every look at which something changed."""
         arrows, tall = [s for s in sprites if s.shape == "arrow"], next(s.mask.any(1).sum() for s in sprites if s.shape == "arrow")
         others = [s for s in sprites if s.shape != "arrow"] + [draw("hand", tall * size, False) for size in (1, 1.1, 1.2, 1.3)]
-        places, here, seen, lost = [], None, 0, -1e9
+        places, here, seen, lost, searched = [], None, 0, -1e9, None  # each part of the picture as it was when no pointer was found in it
         for f in self.frames({0} | self.seen.keys() | self.busy):
             boxes = self.seen.get(f.index, ())
             if here and here.shape and boxes and not any(covers(b, here, self.ratio) for b in boxes):
@@ -273,7 +284,10 @@ class Hunt:
                 fit = self._best(f.image, others, old, there, 25)
             if not fit.fit and f.ms - lost > 300:  # it went while much else changed
                 lost = f.ms
-                fit = self._best(f.image, [s._replace(least=s.least + 0.08) for s in arrows], [], [(0, 0, self.width, f.image.shape[0])], 0)
+                searched = np.zeros_like(f.image) if searched is None else searched
+                fit = self._best(f.image, [s._replace(least=s.least + 0.08) for s in arrows], [], where := fresh(f.image, searched, max(max(s.look.shape) for s in arrows)), 0)
+                for x0, y0, x1, y1 in where if not fit.fit else ():
+                    searched[y0:y1, x0:x1] = f.image[y0:y1, x0:x1]
             if fit.fit:
                 here = Place(f.ms, *fit[1:])
             elif old:
@@ -393,14 +407,17 @@ class Hunt:
 
 def chance(sprite: Sprite, pages: list[np.ndarray]) -> float:
     """How well the sprite fits where it is not, as at letters, which are like a small pointer: the second best place on a page."""
-    found, tall = [], int(sprite.mask.any(1).sum())
-    for page in pages:
+    tall = int(sprite.mask.any(1).sum())
+
+    def second(page: np.ndarray) -> float:
         page = page.copy()
         for _ in range(2):
             fit, x, y = match(page, sprite, (0, 0, page.shape[1], page.shape[0]))
             page[int(max(0, y - 3)) : int(y + tall + 3), int(max(0, x - tall / 2)) : int(x + tall)] = np.median(page)
-        found.append(fit)
-    return float(np.clip(np.median(found), 0.6, 0.85))
+        return fit
+
+    with ThreadPoolExecutor(3) as pool:
+        return float(np.clip(np.median(list(pool.map(second, pages))), 0.6, 0.85))
 
 
 def scrolled(before: np.ndarray, now: np.ndarray, box: list[int]) -> bool:
