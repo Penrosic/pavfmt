@@ -33,7 +33,8 @@ LITTLE = set(
     ich und oder ein eine wir zu mit auf von wie es ist el y que del con por para un una como se yo o porque si los es
     de des les le dans elle et qui c'est je du""".split()  # not "die die", "vous vous", "no no": these are said twice and meant
 )
-CLOSE = set("you it this that is are was were her in on to for from with of at".split())  # with a comma behind them they may end one thought and begin the next: if you want it, it is yours
+CLOSE = set("you it this that is are was were her".split())  # with a comma behind them they may end one thought and begin the next: if you want it, it is yours
+LEAD = JOIN | set("that if when while as then than what how where why now who which well yeah".split())  # behind these a thought begins: now that it, it is ours
 TWICE = set("blah die das sie muy vous nous très ça very really so no yes yeah that had much many more long far bye ha go come knock well now there okay never again on".split())  # often said twice and meant
 REMARK = re.compile(
     r"\b(let me (?:just )?(?:(?:do|try|say|start|take) (?:that|this|it|again|over)|redo)|start (?:(?:that|this|it) )?(?:again|over)|(?:do|try|say|take) (?:that|it|this|that one|this one) again|try again|one more time|once more|again from the top|from the top"
@@ -149,7 +150,8 @@ class Line:
             return "start" if size > 1 else "stutter", True
         if size == 1:
             if first[0] in LITTLE and not whole:
-                return "stutter", mark not in ",;:" or first[0] not in CLOSE
+                thrice = first[0] in (self.said[again + 1 : again + 2] + self.said[max(0, at - 1) : at])
+                return "stutter", mark not in ",;:" or first[0] not in CLOSE or thrice or self.begins(at) or self.said[at - 1] in LEAD
             return ("stutter", False) if mark.isalnum() and len(first[0]) > 2 and first[0].isascii() and first[0] not in TWICE else None
         if mark.isalnum() and first[-1] in JOIN and not halted:
             return None  # six over twelve and six over twelve is a half

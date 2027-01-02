@@ -52,6 +52,12 @@ def test_a_small_word_that_ends_one_thought_and_begins_the_next_is_a_question():
     assert told("If the cook wants to see you, you go. I, I say so.") == [("stutter", "you,", False), ("stutter", "I,", True)]
 
 
+@pytest.mark.parametrize("text", ["They live on, on the hill.", "And now that it, it seems to work.", "He said this, this, this is mine.", "So you, you go home."])
+def test_a_small_word_that_can_only_begin_something_is_a_slip_in_spite_of_its_comma(text):
+    found = told(text)
+    assert found and all(sure for *_, sure in found)
+
+
 def test_words_said_three_times_while_looking_for_the_next_one_are_slips():
     assert [s[2] for s in told("They grow when your when your when your garden is wet.")] == [True, True]
 
