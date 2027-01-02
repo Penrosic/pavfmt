@@ -1,3 +1,4 @@
+import json
 import xml.etree.ElementTree as ET
 from fractions import Fraction
 from urllib.parse import unquote, urlsplit
@@ -10,6 +11,7 @@ from test_pack import event, timeline
 
 from pavfmt import export
 from pavfmt.cli import main
+from pavfmt.film import new
 from pavfmt.media import Media
 from pavfmt.pack import Pack
 
@@ -213,6 +215,55 @@ def test_too_many_beats_leave_the_first_of_each_bar(tmp_path):
     pack.save()
     told = export.export(str(pack.folder))
     assert "68 markers for 68 texts." in told and "none for a sentence and a beat" in told
+
+
+def test_no_file_of_the_user_is_overwritten(tmp_path):
+    media = film(tmp_path / "talk.mp4", 25, sound="stereo")
+    pack = str(pack_of(media, [*shots(media), *said("Hello there.", 200)]).folder)
+    mine, out = tmp_path / "talk.srt", tmp_path / "edit"
+    mine.write_text("put right by hand", "utf-8")
+    with pytest.raises(SystemExit, match="talk.srt is there already.*nothing is overwritten"):
+        export.export(pack, tmp_path)
+    assert mine.read_text("utf-8") == "put right by hand" and not list(tmp_path.glob("*.xml"))  # all or none
+    for _ in range(2):  # its own files give way to the next try
+        export.export(pack, out)
+    (out / "talk.srt").write_text("put right by hand", "utf-8")  # until somebody has worked on one
+    with pytest.raises(SystemExit, match="nothing is overwritten"):
+        export.export(pack, out)
+    assert (out / "talk.srt").read_text("utf-8") == "put right by hand"
+
+
+def test_the_commands_that_write_into_the_pack_do_not_stand_in_each_others_way(tmp_path, capsys):
+    media = film(tmp_path / "talk.mp4", 25, sound="stereo")
+    talk = said("Hello there.", 200)
+    for e in talk:
+        e["data"]["language"] = "en"
+    pack = pack_of(media, [*shots(media), *talk], "talk.mp4.pavfmt").folder
+    (pack / "export").mkdir()
+    (pack / "export/talk.xml").write_text("of an earlier version", "utf-8")
+    for line in (["export"], ["captions"], ["export"], ["captions", "--fix", "Hello=Hallo"], ["export"], ["export", "--out", str(pack / "export")]):
+        main([line[0], str(pack), *line[1:]])
+    assert "Hallo there" in (pack / "export/talk.srt").read_text("utf-8") and "<xmeml" in (pack / "export/talk.xml").read_text("utf-8")
+
+
+@pytest.mark.parametrize("list_of_files", ["[]", "3", "{", ""])
+def test_a_list_of_made_files_that_is_none_counts_as_empty(tmp_path, list_of_files):
+    """It lies in the pack, and packs come from strangers too."""
+    media = film(tmp_path / "talk.mp4", 25)
+    pack = pack_of(media, shots(media))
+    (pack.folder / "made.json").write_text(list_of_files, "utf-8")
+    with new(tmp_path / "talk-tidy.mp4", (".mp4",), pack.folder) as part:
+        part.write_bytes(b"film")
+    export.export(str(pack.folder), tmp_path / "edit")
+    assert (tmp_path / "talk-tidy.mp4").read_bytes() == b"film" and (tmp_path / "edit/talk.xml").is_file()
+    assert len(json.loads((pack.folder / "made.json").read_text("utf-8"))) == 3
+
+
+def test_it_is_said_where_the_beats_end_before_the_music_does(tmp_path):
+    media = film(tmp_path / "a.mp4", 25)
+    beats = lambda until: [event("beat", ms, track="music", down=False) for ms in range(100, until, 500)]
+    told = lambda *more: export.export(str(pack_of(media, [*shots(media), event("music", 0, 12_000, "music", tempo=120), *more]).folder))
+    assert "The beats go from 0.10 to 7.60, 0.50 s apart" in told(*beats(8000)) and "The beats go" not in told(*beats(11_900))
 
 
 def test_awkward_names_lead_to_the_file(tmp_path):

@@ -20,6 +20,7 @@ from av.filter import Graph
 
 from . import models
 from .brief import clock, listed, many, shots_of
+from .film import free, new
 from .media import Media, _turn
 from .pack import Pack, typed, write
 from .people import FIND, MAYBE, SIDE, SURE, _near
@@ -1120,7 +1121,7 @@ def reframe(pack: Pack, to: str = "9:16", given: list[str] = (), out: Path | Non
     if abs(media.width / media.height * target[1] / target[0] - 1) < 0.02:
         return f"{pack.timeline['source']['file']} ({media.width}x{media.height}) is {to} already."
     plan, mark = pack.folder / "reframe" / f"{called(to)}.json", pack.timeline["source"].get("id", "")
-    before = json.loads(plan.read_text("utf-8")) if plan.is_file() else {"asked": {}, "made": []}
+    before = json.loads(plan.read_text("utf-8")) if plan.is_file() else {"asked": {}}
     if before.get("id", mark) != mark:  # the video was changed: what was asked for were shots of the old one
         before["asked"] = {}
     ground = ground or before.get("ground", "blur")
@@ -1129,8 +1130,7 @@ def reframe(pack: Pack, to: str = "9:16", given: list[str] = (), out: Path | Non
     asked = wishes(given, shots, before["asked"], media.width if wide else media.height)
     if out:
         out = out if out.suffix.lower() == ".mp4" else out.with_name(out.name + ".mp4")
-        if out.exists() and str(out.resolve()) not in before["made"]:
-            raise SystemExit(f"{out} is there already, and was not made by this command. Give another name.")
+        free(out, pack.folder)
     seen = seen_before(pack)
     events = pack.timeline["events"]
     texts = [e for e in events if e["kind"] == "text"]
@@ -1153,14 +1153,13 @@ def reframe(pack: Pack, to: str = "9:16", given: list[str] = (), out: Path | Non
     write(plan.with_suffix(".txt"), "\n".join([*lines, *rows]) + "\n")
     if len(rows) > LINES:
         rows = [row for row, w in zip(rows, ways) if w.way != "crop" or unsure(w) or lost(w)][:LINES] + [f"The other shots are not told here. All {len(rows)}: {plan.with_suffix('.txt')}"]
-    made = before["made"]
     if out:
-        how = film(ways, media, target, out, paint)
-        made = sorted({*made, str(out.resolve())})
+        with new(out, (".mp4",), pack.folder) as part:
+            how = film(ways, media, target, part, paint)
         after = [f"Made {out}: {target[0]}x{target[1]}, every frame at its old time, {how}.", "Moments of the new video. Open them before you hand it over:", *sheets(ways, Media(out), plan.with_name(f"{plan.stem}-made"), True)]
     else:
         after = ["What is kept of each shot, the rest is dark. Open it before you say that it works:", *sheets(ways, media, plan.with_suffix("")), *commands(pack, ways, to, target, plan, paint)]
-    write(plan, json.dumps({"id": mark, "to": to, "size": target, "ground": ground, "asked": asked, "made": made, "shots": [saved(w) for w in ways]}, ensure_ascii=False, indent=1))
+    write(plan, json.dumps({"id": mark, "to": to, "size": target, "ground": ground, "asked": asked, "shots": [saved(w) for w in ways]}, ensure_ascii=False, indent=1))
     change = "Another way for a shot: --set S01=crop, fit (smaller), whole, halves, words (a strip with them below), talks (from one who talks to the next), auto, or a number, the middle of the crop in px. Several at once: --set S01-S03=fit S05=640. Under a smaller picture: --ground black, or any colour. They are remembered."
     return "\n".join([*lines, *rows, "", *after, change])
 

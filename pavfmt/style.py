@@ -304,6 +304,13 @@ class Trait(NamedTuple):
         return f"{n.label} {self.middle:.{n.digits}f}{n.unit}" + (f" ({low} to {high})" if low != high else "")
 
     @property
+    def free(self) -> str:
+        """The same where it is no target. Without its middle: that would be read as what they share."""
+        n = NUMBERS[self.name]
+        low, high = (f"{v:.{n.digits}f}" for v in (min(self.values.values()), max(self.values.values())))
+        return f"{n.label} {low} to {high}{n.unit}" if low != high else self.told
+
+    @property
     def absent(self) -> bool:
         return not any(self.values.values())
 
@@ -549,7 +556,7 @@ def sheet(videos: list[Video]) -> str:
         lines += ["", "## Seen in two or more, too few to call a habit", *map(line, maybe[:5])]
     lines += ["", "## What sets them apart: the middle video (lowest to highest), and unrelated videos", *(by_group(special) or ["- nothing that is steady and unusual"])]
     lines += ["", "## Steady too, but so in many videos", *by_group(usual)] if usual else []
-    differ = [(NUMBERS[t.name].group, t.told + (f", only in {len(t.values)} of {t.of}" if len(t.values) < t.of else "")) for t in rows if not t.steady]
+    differ = [(NUMBERS[t.name].group, t.free + (f", only in {len(t.values)} of {t.of}" if len(t.values) < t.of else "")) for t in rows if not t.steady]
     lines += ["", "## Changes from video to video: no target", *by_group(differ)] if differ else []
     once = [f"{thing} ({v.name})" for v in videos for thing, count in v.things.items() if count and not any(o.things[thing] for o in videos if o is not v)]
     lines += ["", f"In one video only: {', '.join(once[:8])}."] if once and n > 2 else []

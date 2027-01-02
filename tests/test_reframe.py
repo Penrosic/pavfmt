@@ -373,3 +373,10 @@ def test_the_command_says_what_it_keeps_and_remembers_what_was_asked(clip, tmp_p
     assert "is 16:9 already" in capsys.readouterr().out
     with pytest.raises(SystemExit, match="is there already"):
         main(["reframe", "clip.mp4", "--out", str(clip.path)])
+    new = tmp_path / "new.mp4"
+    for _ in range(2):  # the next try takes the place of the last
+        main(["reframe", "clip.mp4", "--out", str(new)])
+    new.write_bytes(b"cut further by somebody")
+    with pytest.raises(SystemExit, match="nothing is overwritten"):
+        main(["reframe", "clip.mp4", "--out", str(new)])
+    assert new.read_bytes() == b"cut further by somebody"

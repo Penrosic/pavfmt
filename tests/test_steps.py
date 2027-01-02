@@ -227,6 +227,23 @@ def test_the_slides_come_as_one_file_too(tmp_path, monkeypatch):
         steps.steps(pack, tmp_path, paper)
 
 
+def test_a_guide_somebody_wrote_is_not_overwritten(tmp_path, monkeypatch):
+    looked = []
+    monkeypatch.setattr(steps, "states", lambda *_: looked.append(1) or [steps.State(np.zeros((90, 160), np.uint8), np.zeros((7, 13), bool), 0, [[0, 1900]])])
+    monkeypatch.setattr(steps, "is_page", lambda *_: True)
+    monkeypatch.setattr(steps, "overview", lambda *_: [])
+    monkeypatch.setattr("pavfmt.look.save_frames", lambda *_: [(tmp_path / "guide/01_0.00.png", 0.0, 1)])
+    pack, guide = SimpleNamespace(timeline={"source": {"file": "a.mp4", "duration": 6000}, "events": []}, media=SimpleNamespace(width=160, height=90), folder=tmp_path), tmp_path / "guide"
+    guide.mkdir()
+    for _ in range(2):
+        steps.steps(pack, guide)
+    (guide / "steps.md").write_text("my own words", "utf-8")
+    looked.clear()
+    with pytest.raises(SystemExit, match="steps.md is there already.*nothing is overwritten"):
+        steps.steps(pack, guide)
+    assert (guide / "steps.md").read_text("utf-8") == "my own words" and not looked  # said before the work, not after it
+
+
 def test_a_video_without_slides_says_what_to_do_instead(tmp_path):
     film = Film((PLAN, 6), over=lambda image, k: np.random.default_rng(k).integers(0, 255, SIZE, np.uint8))
     with pytest.raises(SystemExit, match="pavfmt look"):

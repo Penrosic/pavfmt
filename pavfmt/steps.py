@@ -11,10 +11,12 @@ import numpy as np
 from PIL import Image, ImageDraw
 
 from .brief import LIMIT, UNSURE, clock, many, tell
-from .film import new
+from .film import free, new
+from .pack import write
 from .times import on_clock
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
     from pathlib import Path
 
     from .media import Media
@@ -235,6 +237,10 @@ def steps(pack: Pack, folder: Path, paper: Path | None = None) -> str:
     """Write the pictures and `steps.md` beside them, and `paper`, all pictures as one PDF. What is printed is the same text."""
     from .look import save_frames
 
+    ours = folder == pack.folder / "steps"
+    for file in (folder / "steps.md", *folder.glob("steps.webp"), *folder.glob("steps-[0-9]*.webp"), *folder.glob("*_click.png")):
+        free(file, pack.folder, ours)
+    place = lambda file: new(file, (file.suffix,), pack.folder, ours)
     of = lambda *kinds: [e for e in pack.timeline["events"] if e["kind"] in kinds]
     clicks, media = of("click"), pack.media
     found = [s for s in states(media, [e["start"] for e in clicks if e["conf"] >= UNSURE or e["data"]["heard"]], of("pointer"), [e["start"] for e in of("shot")]) if is_page(s, of("shot"), of("text"))]
@@ -268,7 +274,7 @@ def steps(pack: Pack, folder: Path, paper: Path | None = None) -> str:
             out.append(f"- said: “{' '.join(said)}”")
         pressed = [e for a, b in times for e in clicks if (a + 50 if a > 50 else 0) <= e["start"] < b + 50]  # one that begins the next state was made on this one
         if pressed:
-            out.append(f"- the same with a ring where it was clicked: {ringed(path, pressed).name}")
+            out.append(f"- the same with a ring where it was clicked: {ringed(path, pressed, place).name}")
         done = [(e["start"], tell(e)) for e in pressed]
         done += [(t["start"], f"types “{t['data']['text']}”") for a, b in times for t in of("text") if t["data"].get("enter") == "type" and a <= t["start"] < b]
         if done:
@@ -282,7 +288,8 @@ def steps(pack: Pack, folder: Path, paper: Path | None = None) -> str:
     if not of("pointer"):
         out.append("No mouse pointer was found in it, so clicks are not known.")
     text = "\n".join(out).rstrip() + "\n"
-    (folder / "steps.md").write_text(text, "utf-8", newline="\n")
+    with place(folder / "steps.md") as part:
+        write(part, text)
     if len(text) > LIMIT:
         heads = [line.removeprefix("\n## ") for line in out if line.startswith("\n## ")]
         text = "\n".join([*out[:2], f"The words are in {(folder / 'steps.md').as_posix()}.", *heads, *out[out.index("") + 1 :]]) + "\n"
@@ -292,7 +299,7 @@ def steps(pack: Pack, folder: Path, paper: Path | None = None) -> str:
                 with Image.open(path) as image:
                     image.convert("RGB").save(part, "PDF", append=n > 0, quality=92, resolution=image.width / 10)  # ten inches wide
         text = f"{text.rstrip()}\n\nAll of them in one file, a page each: {paper}\n"
-    return "\n".join([text.rstrip(), "", "All of them, small. Open it before you answer:", *overview([path for path, *_ in files], folder)])
+    return "\n".join([text.rstrip(), "", "All of them, small. Open it before you answer:", *overview([path for path, *_ in files], folder, place)])
 
 
 def shortest(text: dict) -> str:
@@ -315,7 +322,7 @@ def heading(on: list[dict], before: set[str], skip: np.ndarray, ratio: float) ->
     return min((t for t in fit if t["data"].get("height", 0) >= 0.85 * tall), key=lambda t: t["data"]["box"][1], default=None)
 
 
-def ringed(path: Path, clicks: list[dict]) -> Path:
+def ringed(path: Path, clicks: list[dict], place: Callable) -> Path:
     """A copy of a picture with a ring around each place that was clicked, with numbers where there are several."""
     from .sheets import write
 
@@ -329,11 +336,12 @@ def ringed(path: Path, clicks: list[dict]) -> Path:
             draw.ellipse((x - reach, y - reach, x + reach, y + reach), outline=colour, width=wide)
         if len(clicks) > 1:
             write(draw, (x + 1.6 * size, y - 1.6 * size), str(n), round(1.3 * size), (230, 30, 40))
-    image.save(path := path.with_name(f"{path.stem}_click.png"))
+    with place(path := path.with_name(f"{path.stem}_click.png")) as part:
+        image.save(part)
     return path
 
 
-def overview(files: list[Path], folder: Path) -> list[str]:
+def overview(files: list[Path], folder: Path, place: Callable) -> list[str]:
     """All pictures on a few sheets, to take in at once."""
     from .sheets import Cell, save, shape_for, sheet, shrink
 
@@ -345,7 +353,8 @@ def overview(files: list[Path], folder: Path) -> list[str]:
                 w, h, cols = shape_for(max(4, min(len(files), SHEET)), picture.width / picture.height)
                 cells.append(Cell(float(path.stem.split("_")[1]) * 1000, shrink(np.asarray(picture.convert("RGB")), w - 2, h), 0, note=f"step {n}"))
         name = folder / f"steps{f'-{k // SHEET + 1}' if len(files) > SHEET else ''}.webp"
-        lines.append(f"{name} · {save(sheet(cells, w, h, cols), name):,} tokens")
+        with place(name) as part:
+            lines.append(f"{name} · {save(sheet(cells, w, h, cols), part):,} tokens")
     return lines
 
 

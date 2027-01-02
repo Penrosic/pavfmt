@@ -77,6 +77,14 @@ def rare(takes: Takes) -> Takes:
     return takes._replace(rare=True)
 
 
+def at_home() -> Path:
+    """The home folder, or / where a program runs for somebody who has none, as in a container."""
+    try:
+        return Path.home()
+    except RuntimeError:
+        return Path(Path.cwd().anchor)
+
+
 def located(given: list[str]) -> list[str]:
     return [locate(one) for one in given]
 
@@ -91,7 +99,7 @@ def locate(given: str) -> str:
         from urllib.request import url2pathname
 
         given = url2pathname(urlsplit(given).path)
-    path, home = Path(given).expanduser(), Path.home()
+    path, home = Path(given).expanduser(), at_home()
     usual = [home / name for name in ("Desktop", "Downloads", "Videos", "Movies", "Documents")]
     if cloud := os.environ.get("OneDrive"):  # Windows likes to move them there
         usual += [Path(cloud, folder.name) for folder in usual]
@@ -129,7 +137,7 @@ def moments(given: list[str]) -> list[str]:
 
 
 def folder(given: list[str]) -> list[str]:
-    return [str(Path.home() / Path(one).expanduser()) for one in given]  # the app stands in a folder that no user knows
+    return [str(at_home() / Path(one).expanduser()) for one in given]  # the app stands in a folder that no user knows
 
 
 @cache
@@ -523,7 +531,8 @@ def home_of(home: Path) -> re.Pattern:
 
 def homely(text: str) -> str:
     """A text without the name of the user's home folder, which is often his own: what an app is told goes to the maker of its AI. `locate` takes ~ back."""
-    return home_of(Path.home()).sub("~", text)
+    home = at_home()
+    return home_of(home).sub("~", text) if len(home.parts) > 1 else text  # / is nobody's name, and stands in every path
 
 
 def shown(told: str, folder: Path, files: list[Path]) -> list[dict]:

@@ -21,21 +21,33 @@ HERTZ = 48000
 CLOSER = 1.12  # times as large: enough to look like a second camera, too little to cost sharpness
 
 
-@contextmanager
-def new(path: Path, known: Iterable[str], pack: Path) -> Iterator[Path]:
-    """A place to write to that gets its right name when all is done: whoever stops it finds no half video.
+def made(pack: Path) -> dict:
+    """What was written from this pack, each file with its size and time. The list may come from a stranger: one that is none is empty."""
+    try:
+        found = json.loads((pack / "made.json").read_text("utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return found if isinstance(found, dict) else {}
 
-    What pavfmt made itself from this `pack`, and nobody has changed since, gives way to the next try. Nothing else does."""
-    file, name = pack / "made.json", str(path.resolve())
-    made = json.loads(file.read_text("utf-8")) if file.is_file() else {}
-    if path.exists() and made.get(name) != stamp(path):
-        raise SystemExit(f"{path} is there already, and pavfmt did not make it, or somebody has changed it since. Give a name that is free: nothing is overwritten.")
+
+def free(path: Path, pack: Path, ours: bool = False) -> None:
+    """Stop where writing would cost somebody his work.
+
+    What pavfmt made itself from this `pack`, and nobody has changed since, gives way to the next try. Nothing else does. `ours`: a folder in the pack where only pavfmt writes, so what is not listed comes from an earlier version."""
+    if path.exists() and (known := made(pack).get(str(path.resolve()))) != stamp(path) and not (ours and known is None):
+        raise SystemExit(f"{path} is there already, and pavfmt did not make it, or somebody has changed it since. Give another name or folder: nothing is overwritten.")
+
+
+@contextmanager
+def new(path: Path, known: Iterable[str], pack: Path, ours: bool = False) -> Iterator[Path]:
+    """A place to write to that gets its right name when all is done: whoever stops it finds no half file. Only where that is `free`."""
+    free(path, pack, ours)
     if path.suffix.lower() not in known or not path.parent.is_dir():
         raise SystemExit(f"Cannot save as {path}. Give a name that ends in {' or '.join(known)}, in a folder that is there.")
     part = path.with_name(f"{path.stem}.part{path.suffix}")
     yield part
     part.replace(path)
-    write(file, json.dumps(made | {name: stamp(path)}))
+    write(pack / "made.json", json.dumps(made(pack) | {str(path.resolve()): stamp(path)}))
 
 
 def film(media: Media, rate: Fraction, parts: Iterable[tuple[int, int]], sound: Iterator[np.ndarray], path: Path, captions: Path | None = None, closer: Callable[[float], tuple[float, float] | None] = lambda ms: None) -> None:

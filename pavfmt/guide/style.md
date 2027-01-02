@@ -9,7 +9,7 @@ Best with five or more by one maker. With three it can hardly prove a habit and 
 It holds them against unrelated videos of many kinds. What everybody does is no style, so read it in this order:
 
 1. The line in bold: do they have a style in common at all? If not, say so first.
-2. "Habits" and "What sets them apart": that is the style. "Steady too" is true of them and of most others. "Changes from video to video" is free.
+2. "Habits" and "What sets them apart": that is the style. "Steady too" is true of them and of most others. "Changes from video to video" is free: there it tells only the lowest and the highest, and neither is a goal.
 3. The lines at the top, one for each video: length, shape, pace, what comes first, how it ends. Say where they differ.
 
 The number before the brackets is that of the middle video, not an average. In the brackets: the lowest and the highest.

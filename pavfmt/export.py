@@ -10,6 +10,7 @@ import re
 import textwrap
 from bisect import bisect_right
 from collections import Counter, defaultdict
+from contextlib import nullcontext
 from fractions import Fraction
 from math import ceil, floor
 from pathlib import Path
@@ -18,7 +19,8 @@ from xml.etree.ElementTree import Element, SubElement, indent, tostring
 import av
 import numpy as np
 
-from .brief import listed, many, shots_of, span, tell
+from .brief import clock, listed, many, shots_of, span, tell
+from .film import free, new
 from .pack import Pack, write
 from .subtitles import captions, line_of, one_by_one, spoken, srt
 
@@ -273,7 +275,8 @@ def final_cut(edit: Edit) -> str:
 
 def export(given: str, out: Path | None = None) -> str:
     pack = Pack.open(given)
-    out = out or pack.folder / "export"
+    own = pack.folder / "export"  # only pavfmt writes there, and more than one of its commands
+    out = out if out and out.resolve() != own.resolve() else None
     if not pack.timeline["source"].get("picture", True):
         raise SystemExit(f"{pack.timeline['source']['file']} has no picture, so it has no cuts to hand on. What is said as subtitles: pavfmt captions.")
     edit, events = Edit(pack), pack.timeline["events"]
@@ -285,18 +288,25 @@ def export(given: str, out: Path | None = None) -> str:
         ".words.srt": ("one word at a time", srt(one_by_one(talk))),
     }
     made = {edit.name + ending: file for ending, file in made.items() if file[1]}
+    for name in made if out else ():  # all of them or none
+        free(out / name, pack.folder)
+    (out or own).mkdir(parents=True, exist_ok=True)
     for name, (_, text) in made.items():
-        write(out / name, text)
+        with new(out / name, (Path(name).suffix,), pack.folder) if out else nullcontext(own / name) as file:
+            write(file, text)
     names = {"speed": "speed change", "transition": "join", "text": "text", "speech": "sentence", "effect": "sound effect", "beat": "beat"}
     told = ", ".join(many(edit.counts[kind], name) for kind, name in names.items() if edit.counts[kind])
     lines = [
-        f"In {out}: {', '.join(f'{name} ({what})' for name, (what, _) in made.items())}.",
+        f"In {out or own}: {', '.join(f'{name} ({what})' for name, (what, _) in made.items())}.",
         f"{many(len(edit.clips), 'clip')} at {float(edit.rate):.5g} frames a second. {many(len(edit.markers), 'marker')} for {told or 'nothing'}.",
     ]
     left = [name for kind, name in names.items() if edit.counts[kind] < sum(e["kind"] == kind and e["data"].get("role") != "scene" for e in events)]
     if left:
         only = ": of the beats only the first of each bar" if left == ["beat"] and edit.counts["beat"] else f", so there is none for {listed([f'a {name}' for name in left])}"
         lines.append(f"More than {CROWDED} markers would hide the edit{only}.")
+    beats, music = ([e for e in events if e["kind"] == kind] for kind in ("beat", "music"))
+    if len(beats) > 2 and max(e["end"] for e in music or beats) - beats[-1]["start"] > 3000:
+        lines.append(f"The beats go from {clock(beats[0]['start'])} to {clock(beats[-1]['start'])}, {np.median(np.diff([e['start'] for e in beats])) / 1000:.2f} s apart. In the music after that none is clear enough to be marked.")
     if edit.fill < 1:
         lines.append(f"The file has {float(edit.own):.5g} frames a second, which not all three programs take as a timeline: this one shows every {1 / edit.fill}. of them, each cut on the first that belongs to the new shot.")
     if edit.before + edit.behind:

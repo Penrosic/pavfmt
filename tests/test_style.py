@@ -117,12 +117,12 @@ def test_numbers_come_with_their_range_and_where_they_hold():
 def test_a_number_that_wanders_is_no_target():
     text = sheet([video(i, PLAIN | {"tempo": t}) for i, t in enumerate((80, 100, 125, 150))])
     assert "tempo" in text.split("no target")[1] and "tempo" not in text.split("no target")[0]
+    assert re.search(r"tempo 8\d to 15\d BPM$", text, re.M)  # a middle would be taken for what they share
 
 
 def test_a_long_video_counts_no_more_than_a_short_one():
-    short, long = (sheet([*many(4), video(9, OTHER, length)]) for length in (30_000, 300_000))
-    middle = lambda text: float(text.split("middle shot ")[1].split(" s")[0])
-    assert middle(long) == pytest.approx(middle(short), rel=0.1)
+    short, long = (next(t.middle for t in style.traits([*many(4), video(9, OTHER, length)]) if t.name == "shot") for length in (30_000, 300_000))
+    assert long == pytest.approx(short, rel=0.1)
 
 
 def test_a_video_without_sound_leaves_the_others_to_speak():

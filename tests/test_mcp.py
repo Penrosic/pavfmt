@@ -292,6 +292,32 @@ def test_an_app_hears_nothing_of_the_user_but_what_it_asked_for(app, here, pack,
     assert mcp.homely(f"{home}son{slash}x and {home.as_posix()}/y") == f"{home}son{slash}x and ~/y"  # another folder keeps its name
 
 
+@pytest.mark.parametrize("home", [Path(Path.cwd().anchor), None])
+def test_where_home_has_no_name_nothing_is_left_out(home, monkeypatch, tmp_path):
+    """As in a container that runs with a number for a user: home is / there, or unknown."""
+
+    def at() -> Path:
+        if home is None:
+            raise RuntimeError("Could not determine home directory.")
+        return home
+
+    monkeypatch.setattr(Path, "home", at)
+    monkeypatch.delenv("OneDrive", raising=False)
+    line = f"S01 0.00-3.00 /srv/a.mp4 and {tmp_path / 'b.mp4'}"
+    assert mcp.homely(line) == line
+    (tmp_path / "b.mp4").touch()
+    assert mcp.locate(str(tmp_path / "b.mp4")) == str(tmp_path / "b.mp4")
+    with pytest.raises(SystemExit, match="There is no file nowhere.mp4"):
+        mcp.locate("nowhere.mp4")
+    assert mcp.folder([str(tmp_path)]) == [str(tmp_path)]
+
+
+def test_an_export_through_an_app_leaves_the_files_of_the_user_alone(app, here, pack, tmp_path):  # noqa: F811
+    (tmp_path / "two shots.xml").write_text("mine", "utf-8")
+    told = app.call("export", video=str(pack.folder), out=str(tmp_path))
+    assert told["isError"] and "nothing is overwritten" in said(told) and (tmp_path / "two shots.xml").read_text("utf-8") == "mine"
+
+
 def test_only_the_pack_is_opened(app, pack, tmp_path):  # noqa: F811
     shown = app.call("open", video=str(pack.folder), files=["brief.md", "stills/S01.webp"])
     assert [c["type"] for c in shown["content"]] == ["text", "text", "text", "image"] and "# two shots.mp4" in said(shown)
