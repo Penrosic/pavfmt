@@ -380,6 +380,16 @@ def test_what_the_user_put_right_is_doubted_no_more(tmp_path, capsys):
     assert "Perl" in line and "Joanne" not in line
 
 
+def test_a_word_that_the_caption_in_the_picture_says_too_is_not_doubted(tmp_path):
+    events = said("More boats than in Sousse.", 0)
+    for e in events:
+        if e["data"]["text"] in ("More", "Sousse."):
+            e["data"]["doubt"] = True
+    events.append(event("text", 0, 2000, "text", text="more boats than in souse", role="caption", conf=1.0))
+    (line,) = [x for x in subtitles.save(pack_of(film(tmp_path / "a.mp4", 25, seconds=2), events), "srt").splitlines() if x.startswith("These words may be misheard")]
+    assert "Sousse" in line and "More" not in line
+
+
 def test_what_was_hardly_heard_stays_and_is_named(tmp_path):
     events = said("We went to Sousse.", 0)
     events[-1]["data"]["doubt"] = True

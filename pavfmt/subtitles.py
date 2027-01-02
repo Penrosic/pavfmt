@@ -428,9 +428,12 @@ def save(pack: Pack, kind: str | None, fixes: list[str] = [], out: Path | None =
     words = [e for e in events if e["kind"] == "word"]
     words.sort(key=lambda e: e["start"])
     heard = lambda n: "".join(w["data"]["text"] for w in words[max(n - 1, 0) : n + 2]) if NO_SPACES.search(words[n]["data"]["text"]) else words[n]["data"]["text"]  # one Chinese sign alone says nothing
-    poor = [n for n, e in enumerate(words) if e["data"].get("doubt") or e.get("conf", 1) < DOUBT]
+    plain = lambda text: re.sub(r"[^\w\s]", "", text).casefold().strip()
+    shown = [(e["start"], e["end"], plain(e["data"]["text"])) for e in events if e["kind"] == "text" and e["data"].get("role") == "caption" and e.get("conf", 1) >= DOUBT]
+    proven = lambda word, text: word in text if NO_SPACES.search(word) else word in text.split()  # the captions in the picture say it too
+    poor = [n for n, e in enumerate(words) if (e["data"].get("doubt") or e.get("conf", 1) < DOUBT) and not any(a - 300 < e["start"] < b and proven(plain(heard(n)), text) for a, b, text in shown)]
     if unsure := [f"{on_clock(words[n]['start'] // 1000 * 1000)} {heard(n).strip(' .,;:!?…，。、')}" for n in sorted(poor, key=lambda n: not words[n]["data"].get("doubt"))]:
-        told.append(f"These words may be misheard: {', '.join(unsure[:30])}{f' and {len(unsure) - 30} more' if len(unsure) > 30 else ''}. Nobody has checked them by ear: tell the user so, unless the picture shows them written. --fix \"as heard=as it should be\" mends them everywhere.")
+        told.append(f"These words may be misheard: {', '.join(unsure[:30])}{f' and {len(unsure) - 30} more' if len(unsure) > 30 else ''}. Nobody has checked them by ear, and `at` only shows the same reading again: tell the user so, unless the picture shows them written. --fix \"as heard=as it should be\" mends them everywhere.")
     told += stays(asked, path)
     spoken_in = Counter(e["data"].get("language") for e in events if e["kind"] == "speech" for _ in e["data"]["text"].split())
     if len(spoken_in) > 1:
@@ -441,7 +444,7 @@ def save(pack: Pack, kind: str | None, fixes: list[str] = [], out: Path | None =
     if twice := [f"{on_clock(words[s.first]['start'] // 1000 * 1000)} {words[s.first]['data']['text'].strip(',')}" for s in slips(words) if s.kind == "stutter" and not words[s.first]["data"].get("sung")]:
         told.append(f"Word for word, repeats too. Said twice: {', '.join(twice[:12])}{f' and {len(twice) - 12} more' if len(twice) > 12 else ''}.")
     if kind != "txt" and sum(e["kind"] == "text" and e["data"].get("role") == "caption" for e in events) > 2:
-        told.append("The picture shows captions already, so these would be there twice if they are burnt in.")
+        told.append("The picture shows captions already, which cannot be taken out: burnt in, these would be there twice.")
     elif kind == "ass" and (under := covered(events, cues, size, look, place)):
         at = list(dict.fromkeys(on_clock(e["start"] // 1000 * 1000) for e in under))
         told.append(f"They lie over text of the picture at {', '.join(at[:8])}{' and later' if len(at) > 8 else ''}: look there, and take another --place, or tell the user.")
