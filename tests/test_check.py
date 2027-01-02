@@ -5,6 +5,7 @@ from types import SimpleNamespace
 
 import av
 import numpy as np
+import pytest
 
 from pavfmt.brief import STAGES
 from pavfmt.check import Check
@@ -246,3 +247,59 @@ def test_a_dim_label_is_hard_to_read_too(tmp_path, monkeypatch):
     other = event("text", "text", 1500, 5000, text="On a busy ground", role="caption", box=[40, 60, 60, 10], colour="#fff", height=9)
     (row,) = told(tmp_path, Film(), [dim, other])
     assert "“Price on request”" in row and "contrast is 2.2 to 1" in row
+
+
+@pytest.fixture
+def kept(tmp_path, monkeypatch):
+    """A check of a pack with these events, and what `--save` would blur and silence."""
+    from pavfmt.cover import Place
+
+    done = {}
+    monkeypatch.setattr("pavfmt.cover.save", lambda media, covers, mute, path, *more: done.update(covers=covers, mute=mute, path=path))
+    monkeypatch.setattr("pavfmt.cover.follow", lambda media, things: [[Place(a, *box), Place(b, *box)] for a, b, box, _ in things])
+
+    def make(*events, without=(), warnings=(), **source) -> Check:
+        done.clear()
+        about = {"file": "a.mp4", "path": "a.mp4", "width": 160, "height": 90, "fps": 25, "duration": 6000, "sound": True, "measured": [s for s in STAGES if s not in without]} | source
+        shot = event("picture", "shot", 0, 6000, n=1, setup=1, brightness=50) | {"id": "S01"}
+        pack = Pack(tmp_path, {"source": about, "events": [shot, *events], "links": [], "sync": {}, "pictures": [], "hangs": [], "flicker": [], "warnings": list(warnings)})
+        pack.media = Film()
+        return Check(pack)
+
+    make.done = done
+    return make
+
+
+SECRET = [event("voice", "word", 1000 + 300 * k, 1250 + 300 * k, text=word) for k, word in enumerate("the password is harbour7lane okay".split())]
+MAIL = event("text", "text", 500, 3500, text="Mail mira@castell.example", role="title", box=[20, 20, 90, 10])
+
+
+def test_a_covered_video_is_never_called_free_of_what_was_found(kept, tmp_path):
+    told = kept(*SECRET, MAIL).run(tmp_path / "new.mp4")
+    assert kept.done["mute"] == [(1900, 2150)] and not kept.done["covers"], told  # what is said aloud is silenced, sure or not
+    assert "1 stretch silent" in told and "LEFT IN" in told and "an e-mail address, mi…le 0.50-3.50" in told and "--all" in told and "castell" not in told
+    told = kept(*SECRET, MAIL).run(tmp_path / "new.mp4", everything=True)
+    assert len(kept.done["covers"]) == 1 and "LEFT IN" not in told
+    told = kept().run(tmp_path / "new.mp4")
+    assert "Nothing private was found" in told and "not looked for" in told and "had to be covered" not in told
+
+
+@pytest.mark.parametrize("more, why", [({"without": ["text"], "warnings": ["Measuring words on screen failed: RuntimeError: x"]}, "on screen.*RuntimeError"), ({"without": ["speech"]}, "said"), ({"part": [0, 2000]}, "only 0")])
+def test_no_covered_video_of_what_was_not_measured(kept, tmp_path, more, why):
+    with pytest.raises(SystemExit, match=f"(?s)Nothing was written.*{why}"):
+        kept(MAIL, **more).run(tmp_path / "new.mp4")
+    assert not kept.done
+
+
+def test_where_a_private_thing_could_not_be_followed_is_told(kept, tmp_path, monkeypatch):
+    from pavfmt.cover import Place
+
+    seen = [Place(40.0 * k, 20, 20, 90, 10, k < 25 or k > 60) for k in range(80)]
+    monkeypatch.setattr("pavfmt.cover.follow", lambda media, things: [seen])
+    told = kept(MAIL | {"data": MAIL["data"] | {"role": "ui"}}).run(tmp_path / "new.mp4")
+    assert "could not be followed from 1.00 to 2.40" in told and "1 place blurred" in told
+
+
+def test_what_was_too_small_to_read_is_named_beside_the_covered_video(kept, tmp_path):
+    small = event("text", "gap", 2000, 3000, what="12 lines too small to read")
+    assert "2.00-3.00 12 lines too small to read" in kept(small).run(tmp_path / "new.mp4")

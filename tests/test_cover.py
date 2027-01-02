@@ -3,6 +3,7 @@ from types import SimpleNamespace
 import av
 import cv2
 import numpy as np
+import pytest
 
 from pavfmt import cover
 from pavfmt.media import Media
@@ -42,6 +43,23 @@ def followed(top, row: int = 200, read=(100, 300)) -> list[tuple[float, float]]:
 def test_a_cover_stays_on_a_page_that_scrolls_jumps_and_stops_half_way_out():
     for top in (lambda s: 0, lambda s: 100 * max(0, s - 1), lambda s: 90 * int(2 * s), lambda s: min(208, 250 * max(0, s - 1)), lambda s: max(0, 120 * (1 - s))):
         assert max(off for _, off in followed(top)) < 4
+
+
+@pytest.mark.parametrize("after", ["negative", "other"])
+def test_a_text_that_changes_its_colours_stays_covered_as_long_as_it_was_read(after):
+    class Turned(Film):
+        def frames(self, *args, **more):
+            for f in super().frames(*args, **more):
+                flip = lambda image: image if f.ms < 1500 else 255 - image if after == "negative" else np.full_like(image, 90)
+                yield SimpleNamespace(index=f.index, ms=f.ms, image={w: flip(image) for w, image in f.image.items()} if isinstance(f.image, dict) else flip(f.image))
+
+    scrolls = lambda s: 60 * max(0, s - 2) * (after == "negative")
+    (places,) = cover.follow(Turned(scrolls), [(0, 2900, [60, 200, 120, 16], "")])
+    there = {round(p.ms): p for p in places}
+    wanted = [ms for ms in Film.times if ms <= 2900]
+    assert all(round(ms) in there for ms in wanted)
+    assert max(abs(there[round(ms)].y + there[round(ms)].h / 2 - 8.5 - (200 - round(scrolls(ms / 1000)))) for ms in wanted) < 4
+    assert all(p.seen for p in places if p.ms < 1400) and any(not p.seen for p in places) == (after == "other")
 
 
 def test_a_cover_grows_with_a_page_that_is_zoomed():

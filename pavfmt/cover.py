@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+from itertools import groupby
 from typing import TYPE_CHECKING, NamedTuple
 
 import av
@@ -31,6 +32,7 @@ class Place(NamedTuple):
     y: float
     w: float
     h: float
+    seen: bool = True  # else it was not found in this frame, and this is where it was last or must have come by
 
 
 def follow(media: Media, things: list[tuple[float, float, list[float], str]]) -> list[list[Place]]:
@@ -165,8 +167,12 @@ class _Track:
 
     def places(self, media: Media) -> list[Place]:
         """Every frame from the first to the last time it is seen, in px of the video, and on to where it has left the picture if it was on its way."""
-        rows = [Place(p.ms, *(self.scale * v for v in p[1:])) for p in self.found]
-        return [*self._on(rows, media, -1)[::-1], *rows, *self._on(rows, media, 1)]
+        rows = [Place(p.ms, *(self.scale * v for v in p[1:5])) for p in self.found]
+        known, at = {round(p.ms) for p in rows}, [p.ms for p in rows]
+        missed = [ms for ms in media.times if self.read[0] <= ms <= self.read[1] and round(ms) not in known]  # it was read there, so it is there
+        held = [Place(float(ms), *(float(np.interp(ms, at, side)) for side in zip(*(p[1:5] for p in rows))), False) for ms in missed]
+        before, after = (any(p.ms < at[0] for p in held), any(p.ms > at[-1] for p in held))
+        return [*([] if before else self._on(rows, media, -1)[::-1]), *sorted([*rows, *held]), *([] if after else self._on(rows, media, 1))]
 
     @staticmethod
     def _on(rows: list[Place], media: Media, way: int) -> list[Place]:
@@ -184,11 +190,17 @@ class _Track:
 
 
 def _fit(picture: np.ndarray, look: np.ndarray) -> tuple[float, int, int]:
-    """Where a piece fits best, and how well, 0 to 1."""
+    """Where a piece fits best, and how well, 0 to 1. A text whose colours have turned round, as in a page that goes dark or a row that is chosen, is the same text."""
     if min(look.shape) < 4 or look.shape[0] > picture.shape[0] or look.shape[1] > picture.shape[1] or look.std() < 2:
         return 0, 0, 0
-    _, like, _, (x, y) = cv2.minMaxLoc(cv2.matchTemplate(picture, look, cv2.TM_CCOEFF_NORMED))
-    return like, x, y
+    least, like, turned, (x, y) = cv2.minMaxLoc(cv2.matchTemplate(picture, look, cv2.TM_CCOEFF_NORMED))
+    return (-least, *turned) if -least > like else (like, x, y)
+
+
+def unseen(places: list[Place]) -> list[tuple[float, float]]:
+    """From when to when a thing could not be followed, where that is long enough to be looked at."""
+    runs = [list(run) for seen, run in groupby(places, key=lambda p: p.seen) if not seen]
+    return [(run[0].ms, run[-1].ms) for run in runs if run[-1].ms - run[0].ms >= AGAIN]
 
 
 def same(one: list[Place], two: list[Place]) -> bool:

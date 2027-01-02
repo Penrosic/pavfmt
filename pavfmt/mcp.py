@@ -244,7 +244,7 @@ TOOLS = {
     "check": Tool(
         "Find faults",
         "Faults to mend before a video is published: private things that are seen or heard, hangs, faint or covered captions, flashing, stray frames, holes and clicks in the sound.",
-        {"video": VIDEO, "--save": text("A new .mp4 in which what is private is blurred and silent.", folder)},
+        {"video": VIDEO, "--save": text("A new .mp4 in which what is private is blurred and silent.", folder), "--all": yes("With --save: also an address in a title.")},
     ),
     "tidy": Tool(
         "Tidy a talk",

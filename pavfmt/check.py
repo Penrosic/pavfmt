@@ -22,6 +22,7 @@ from .words import tokens
 MOST = 12  # lines
 GRAVE, PLAIN, SMALL = 3, 2, 1  # a stranger could use it, everybody notices it, some do
 HOP = 10  # ms, one step of the sound's level
+CONTACT = "an e-mail address", "a phone number", "a street address"  # what people put into a video so that others use it
 READ = 5  # words a second that most people can read
 LEAST = 3  # contrast of large letters, as in WCAG 1.4.3
 
@@ -42,7 +43,8 @@ class Check:
         self.tick, (self.begin, self.over) = 1000 / self.source["fps"], measured(self.source)
         self.has = set(self.source.get("measured", STAGES))
         self.found: list[tuple[int, float, str]] = []
-        self.hide: list[private.Private] = []  # what can be covered
+        self.hide: list[private.Private] = []  # what is covered
+        self.left: list[private.Private] = []  # what is private and stays, because it seems meant to be known
         self.after: list[str] = []  # what stands below the list
         self.contrast = "contrast of titles and captions"
         self.luggage = False  # whether the file itself was looked through
@@ -156,7 +158,7 @@ class Check:
 
     # Private things
 
-    def private(self, save: bool) -> None:
+    def private(self, save: bool = False, everything: bool = False) -> None:
         """What a stranger could use, never written out in full, and the command that covers it."""
         found = [*private.shown(self.of("text")), *private.heard(self.of("word"))]
         try:
@@ -173,10 +175,12 @@ class Check:
                 what = "Cover it" if len(rows) == 1 else "Cover them"
                 what += ", and make a new one if anybody has seen it already." if kind in private.USABLE else "."
                 self.tell(rows[0].start, f"Private: {kind}, {told}. {what if sure else 'Is it meant to be known?'}", GRAVE if sure else SMALL)
-        if hide := [p for p in found if p.sure or p.line and p.line["data"].get("role") == "ui"]:
-            self.hide = hide
-            if not save:
-                self.after += ["", f"To cover what is private, in every frame, also while the page moves: pavfmt check {path(self.pack.folder)} --save NEW{'.mp4' if self.source.get('picture', True) else '.m4a'}"]
+        meant = lambda p: not p.sure and p.kind in CONTACT and p.line and p.line["data"].get("role") in ("title", "caption", "scene", "mark")  # an address at the end of an advertisement
+        for one in found:
+            (self.left if meant(one) and not everything else self.hide).append(one)
+        if not save and found:
+            more = " --all, which covers what may be meant to be known as well" if self.left and not self.hide else ". With --all also what may be meant to be known" if self.left else ""
+            self.after += ["", f"To cover what is private, in every frame, also while the page moves: pavfmt check {path(self.pack.folder)} --save NEW{'.mp4' if self.source.get('picture', True) else '.m4a'}{more}"]
         people = {p["person"] for s in self.shots for p in s["data"].get("people", ()) if p["person"]}
         faces = max([len(people), *(s["data"].get("faces") or 0 for s in self.shots)])
         if faces > 1:
@@ -191,18 +195,44 @@ class Check:
         if clean:
             self.after += ["", "This makes a copy without what else is in the file, picture and sound untouched (needs ffmpeg):", clean]
 
-    def cover(self, found: list[private.Private], out: Path) -> str:
-        """Make the video in which nothing of it can be seen or heard."""
+    def coverable(self) -> None:
+        """Stops where nobody can say what is private in the video: a covered one would be taken for safe."""
+        again = f"`pavfmt {path((self.pack.folder / self.source['path']).resolve())}"
+        if "part" in self.source:
+            raise SystemExit(f"Nothing was written: only {told(self.begin)}-{told(self.over)} of the video was measured, and the rest may hold more that is private. {again}` measures all of it.")
+        needed = {"text": "what stands on screen"} if self.source.get("picture", True) else {}
+        needed |= {"speech": "what is said"} if self.source["sound"] else {}
+        if missing := [what for stage, what in needed.items() if stage not in self.has]:
+            raise SystemExit(f"Nothing was written: {listed(missing)} could not be measured, so nobody knows what is private there.{self.why()} {again} --again` tries once more.")
+
+    def why(self) -> str:
+        """What went wrong while measuring."""
+        found = [w for w in self.timeline.get("warnings", []) if re.match("Measuring|A voice is heard|The .* could not be (read|fetched)", w)]
+        return f" Why: {' '.join(found[:3])}" if found else ""
+
+    def cover(self, out: Path) -> str:
+        """Make the video in which nothing of it can be seen or heard, and say what it does not promise."""
         from . import cover
 
-        film, places = self.pack.media, []
-        for track in cover.follow(film, [(p.start, p.end, p.box or p.line["data"]["box"], "" if p.box else p.text) for p in found if p.box or p.line]):
+        film, places, lost = self.pack.media, [], []
+        seen = [p for p in self.hide if p.box or p.line]
+        for one, track in zip(seen, cover.follow(film, [(p.start, p.end, p.box or p.line["data"]["box"], "" if p.box else p.text) for p in seen])):
             if not any(cover.same(track, other) for other in places):
                 places.append(track)
-        mute = [(p.start, p.end) for p in found if not (p.box or p.line)]
+                lost += [f"{one.masked} could not be followed from {clock(a)} to {clock(b)}: it stays blurred where it was last, look at these seconds." for a, b in cover.unseen(track)]
+        mute = [(p.start, p.end) for p in self.hide if not (p.box or p.line)]
         cover.save(film, places, mute, out, self.pack.folder)
         done = [f"{many(len(places), 'place')} blurred in every frame"] * bool(places) + [f"{many(len(mute), 'stretch', 'stretches')} silent"] * bool(mute)
-        return f"{out} has {listed(done or ['nothing private that had to be covered'])}, and nothing else of what was in the file. Look at it before you share it: pavfmt check {path(out)}"
+        lines = [f"{out} has {listed(done)}." if done else f"Nothing private was found in what can be read or is said, so nothing is covered in {out}."]
+        if self.left:
+            named = listed([f"{p.kind}, {p.masked} {clock(p.start)}-{clock(p.end)}" for p in self.left[:6]] + [f"{len(self.left) - 6} more"] * (len(self.left) > 6))
+            lines.append(f"LEFT IN, because it seems meant to be known: {named}. To cover that too, the same with --all and another name.")
+        lines += lost
+        gaps = [e for e in self.of("gap") if e["track"] in ("text", "voice")]
+        if gaps or self.why():
+            lines.append(f"May hold more: {' · '.join(f'{span(e)} {e['data']['what']}' for e in gaps[:6])}{f' and {len(gaps) - 6} more' * (len(gaps) > 6)}.{self.why()}".replace(": .", ":"))
+        lines.append(f"Names, number plates, faces, open tabs and tiny print were not looked for. The new file carries nothing else of what was in the old one. Look at it before you share it: pavfmt check {path(out)}")
+        return "\n".join(lines)
 
     # Sound
 
@@ -268,10 +298,13 @@ class Check:
             if jump > max(12, usual) and step > 10 and steady < 10 and not self.near(e["start"], 60, "word"):
                 self.tell(e["start"], f"The background sound jumps by {jump:.0f} dB at the cut at {clock(e['start'])}. Blend the two over 2 or 3 frames.")
 
-    def run(self, save: Path | None = None) -> str:
-        self.private(bool(save))
+    def run(self, save: Path | None = None, everything: bool = False) -> str:
+        """The list of faults, or with `save` the covered video: of all that is private, or without what seems meant to be known."""
         if save:
-            return self.cover(self.hide, save)
+            self.coverable()
+        self.private(bool(save), everything)
+        if save:
+            return self.cover(save)
         seen, heard, done, blind = self.source.get("picture", True), self.source["sound"], [], []
         rate = lambda well, *names: (done if well else blind).extend(names)
         if seen:
@@ -300,8 +333,7 @@ class Check:
         name += f", only {told(self.begin)}-{told(self.over)}" if "part" in self.source else ""
         quiet = "nothing wrong in what was measured, but not all was" if blind else "nothing looks wrong"
         lines = [f"{name}: {many(len(rows), 'thing')} to look at, the worst first. Any of them may be meant." if len(rows) > 1 else f"{name}: 1 thing to look at. It may be meant." if rows else f"{name}: {quiet}."]
-        why = [w for w in self.timeline.get("warnings", []) if re.match("Measuring|The .* could not be (read|fetched)", w)]
-        lines += [f"NOT CHECKED: {', '.join(blind)}.{' Why: ' * bool(why)}{' '.join(why[:3])}"] if blind else []
+        lines += [f"NOT CHECKED: {', '.join(blind)}.{self.why()}"] if blind else []
         lines += [f"{n}. {clock(at)} {text}" for n, (_, at, text) in enumerate(rows[:MOST], 1)]
         lines += [f"And {len(rows) - MOST} more."] if len(rows) > MOST else []
         return "\n".join([*lines, *self.after, *[""] * bool(self.after), f"Checked: {', '.join(done)}."])

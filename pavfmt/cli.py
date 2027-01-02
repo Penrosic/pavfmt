@@ -67,7 +67,8 @@ pavfmt steps VIDEO [--save FOLDER]        every slide, or state of a screen, onc
 pavfmt compare ORIGINAL COPY              what to change in a copy, causes first, or how two edits differ
             [--show N]                    fault N as a picture: the original above, the copy below
 pavfmt check VIDEO                        before you publish: private things and how to blur them, hangs, stray frames, holes in the sound
-            [--save NEW.mp4]              a copy in which what is private is blurred and silent, and nothing else travels along
+            [--save NEW.mp4]              a copy in which what is private is blurred and silent, and nothing else travels along;
+                                          --all: also an address in a title, which may be meant to be known
 pavfmt export PACK [--out FOLDER]         the cuts as files for Premiere Pro, DaVinci Resolve and Final Cut Pro, with subtitles
 pavfmt build PACK [2-7]                   a web page that plays the edit as measured, to start a copy from
             [--instead "SALE=SOLD OUT"]   other words in the place of those on screen
@@ -823,6 +824,7 @@ def finished(args: list[str]) -> str:
         p.add_argument("--show", type=int, metavar="N")
     if command == "check":
         p.add_argument("--save", type=Path)
+        p.add_argument("--all", action="store_true")
     a = p.parse_args(given)
     if len(a.videos) != (2 if command == "compare" else 1):
         raise SystemExit("Give two videos or packs: pavfmt compare ORIGINAL COPY" if command == "compare" else f"Give one video or pack: pavfmt {command} VIDEO")
@@ -843,7 +845,7 @@ def finished(args: list[str]) -> str:
         return Check(*packs).run()
     at_work.add(f"writing {a.save}")
     with signs_of_life():
-        return Check(*packs).run(a.save)
+        return Check(*packs).run(a.save, a.all)
 
 
 def reshaped(args: list[str]) -> str:
