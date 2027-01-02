@@ -112,7 +112,17 @@ def words(pack: Pack, files: list[str], sure: bool = False) -> str:
     timeline |= {"events": [e.to_json() for e in numbered(events)], "words": list(told.values())}
     respell(pack.folder, before, timeline)
     pack.save()
-    return "\n".join(line for name in texts for line in told[name]["lines"])
+    return "\n".join([*(line for name in texts for line in told[name]["lines"]), *renewed(pack)])
+
+
+def renewed(pack: Pack) -> list[str]:
+    """Writes the captions that were made before again, with the words they have now."""
+    from .subtitles import save as write_captions  # which uses this module too
+
+    old = [file for kind in ("srt", "vtt", "txt") if (file := pack.folder / "export" / f"{Path(pack.timeline['source']['file']).stem}.{kind}").is_file()]
+    for file in old:
+        write_captions(pack, file.suffix[1:])
+    return [f"Written anew with these words: {listed([file.name for file in old])}. Files with other names, and videos with captions in them, have the old ones."] if old else []
 
 
 def run(job: Job) -> None:
@@ -458,6 +468,8 @@ def by_terms(heard: list[Unit], terms: list[str]) -> Found:
                 own = OWNS.search(part[-1].text)
                 own = own[0] if own and not OWNS.search(wrong or now) else ""
                 two = joined(part)[: -len(letters(own)) or None]
+                if wrong and two != want and bare(" ".join(u.text for u in part)) == now + own:  # it was put right before
+                    already[now] += 1
                 if two == want:
                     if bare(" ".join(u.text for u in part)) == now + own:
                         already[now] += 1

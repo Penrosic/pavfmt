@@ -296,17 +296,15 @@ def _short(ms: float) -> str:
     return f"{hundredths // 360000}:{hundredths // 6000 % 60:02}:{hundredths // 100 % 60:02}.{hundredths % 100:02}"
 
 
-def mend(pack: Pack, fixes: list[str]) -> Pack:
-    """The pack with words written otherwise, for good: each fix is `as heard=as it should be`."""
+def mend(pack: Pack, fixes: list[str]) -> str:
+    """Writes words of a pack otherwise, for good: each fix is `as heard=as it should be`. What came of it."""
     from .script import words
 
     for fix in fixes:
         heard, _, right = fix.partition("=")
         if not (tokens(heard) and right.strip()):
             raise SystemExit(f'--fix takes what was heard, a sign and what it should be: --fix "Joan Doe=Joanne Dow", not {fix!r}.')
-    if fixes:
-        words(pack, [" -> ".join(part.strip() for part in fix.split("=", 1)) for fix in fixes], sure=True)
-    return pack
+    return words(pack, [" -> ".join(part.strip() for part in fix.split("=", 1)) for fix in fixes], sure=True) if fixes else ""
 
 
 def save(pack: Pack, kind: str, fixes: list[str] = [], out: Path | None = None, look: str = "lit", place: str = "bottom", named: bool = False, part: tuple[float, float] | None = None) -> str:
@@ -324,7 +322,8 @@ def save(pack: Pack, kind: str, fixes: list[str] = [], out: Path | None = None, 
     path = pack.folder / "export" / f"{name}.{kind}"
     if out and out.suffix.lower()[1:] in KINDS:
         path, kind, film = out, out.suffix.lower()[1:], None
-    events = mend(pack, fixes).timeline["events"]
+    mended = mend(pack, fixes)
+    events = pack.timeline["events"]
     events = stretch(events, *part) if part else events
     talk = spoken(events, named)
     cues = few(talk, length) if kind == "ass" and look == "words" else captions(talk, line_of(size), length)
@@ -354,6 +353,7 @@ def save(pack: Pack, kind: str, fixes: list[str] = [], out: Path | None = None, 
     spoken_in = Counter(e["data"].get("language") for e in events if e["kind"] == "speech" for _ in e["data"]["text"].split())
     if len(spoken_in) > 1:
         told.append(f"Several languages are spoken: {', '.join(f'{code} {n / spoken_in.total():.0%}' for code, n in spoken_in.most_common())}. Each caption is in its own, none is translated.")
+    told += [line for line in mended.splitlines() if line.startswith("Written anew")]
     if left := sum(map(hesitates, words)):
         told.append(f"Left out, as in published subtitles: {left} “um” and the like.")
     if kind != "txt" and sum(e["kind"] == "text" and e["data"].get("role") == "caption" for e in events) > 2:

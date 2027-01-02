@@ -114,6 +114,19 @@ def test_a_fix_is_kept_for_every_later_file(tmp_path, capsys):
             main(["captions", video, *given])
 
 
+def test_a_fix_given_twice_is_no_fault_and_files_made_before_it_are_written_anew(tmp_path, capsys):
+    events = said("Ask Joan now.", 0)
+    for e in events:
+        e["data"]["language"] = "en"
+    pack_of(film(tmp_path / "a.mp4", 25, seconds=2), events, "a.mp4.pavfmt")
+    video, srt = str(tmp_path / "a.mp4"), tmp_path / "a.mp4.pavfmt/export/a.srt"
+    main(["captions", video])
+    main(["captions", video, "--as", "vtt", "--fix", "Joan=Joanne"])
+    assert "Ask Joanne now." in srt.read_text("utf-8") and "Written anew with these words: a.srt." in capsys.readouterr().out
+    main(["captions", video, "--fix", "Joan=Joanne"])
+    assert "Ask Joanne now." in srt.read_text("utf-8")
+
+
 def test_what_was_hardly_heard_stays_and_is_named(tmp_path):
     events = said("We went to Sousse.", 0)
     events[-1]["data"]["doubt"] = True
