@@ -11,6 +11,7 @@ import numpy as np
 from PIL import Image, ImageDraw
 
 from .brief import LIMIT, UNSURE, clock, many, tell
+from .film import new
 from .times import on_clock
 
 if TYPE_CHECKING:
@@ -23,7 +24,7 @@ RATE = 10  # looks a second
 REST = 400  # ms without a change make a state
 SIDE = 540  # short side at which two states are compared
 CELL = 12  # px there
-LIVELY = 0.5  # share of the half seconds in which a cell changes that shows a person or a film and not a page
+LIVELY = 0.45  # share of the half seconds in which a cell changes that shows a person or a film and not a page
 STIRS = 0.2  # and of those around it, such as his arms
 PASSES = 800  # ms. A whole page that stands still for less only runs past while somebody scrolls
 CROWD = 0.25  # share of the picture that changes at once when a page is scrolled or goes: that shows nobody who lives in it
@@ -106,9 +107,8 @@ def differences(one: State, two: State) -> np.ndarray:
     soft = (cv2.GaussianBlur(s.image, (0, 0), 2) for s in (one, two))  # film is drawn more sharply at times, and that moves no light
     differs = (cells(cv2.absdiff(*soft)) > 2) & ~one.skip & ~two.skip
     if (pointed := one.pointer | two.pointer | one.skip | two.skip).any() and differs.any():
-        near = cv2.dilate(pointed.astype(np.uint8), np.ones((3, 3), np.uint8)) > 0
-        _, parts, stats, _ = cv2.connectedComponentsWithStats(cv2.dilate((differs | near).astype(np.uint8), np.ones((1, 3), np.uint8)))
-        for part in np.unique(parts[near]):
+        _, parts = cv2.connectedComponents((differs | pointed).astype(np.uint8))
+        for part in np.unique(parts[pointed]):
             if (here := differs & (parts == part)).mean() < BUTTON:
                 differs &= ~here
     return differs
@@ -231,8 +231,8 @@ def hidden(pointers: list[dict], ms: float, shape: tuple[int, int], ratio: float
     return found
 
 
-def steps(pack: Pack, folder: Path) -> str:
-    """Write the pictures and `steps.md` beside them. What is printed is the same text."""
+def steps(pack: Pack, folder: Path, paper: Path | None = None) -> str:
+    """Write the pictures and `steps.md` beside them, and `paper`, all pictures as one PDF. What is printed is the same text."""
     from .look import save_frames
 
     of = lambda *kinds: [e for e in pack.timeline["events"] if e["kind"] in kinds]
@@ -259,9 +259,9 @@ def steps(pack: Pack, folder: Path) -> str:
         out.append(f"\n## {n + 1} · {' and again '.join(f'{clock(a)}-{clock(b)}{on_clock(a)}' for a, b in times)}" + (f" · “{title['data']['text']}”" if title else ""))
         out.append(f"![]({path.name})")
         words = [t["data"]["text"] for t in on if t is not title]
-        new = [w for w in words if w not in before]
-        if new:
-            out.append(f"- {'also on it' if before & set(words) else 'on it'}: {shortened(new)}")
+        added = [w for w in words if w not in before]
+        if added:
+            out.append(f"- {'also on it' if before & set(words) else 'on it'}: {shortened(added)}")
         before = set(words) | ({title["data"]["text"]} if title else set())
         said = [e["data"]["text"] for a, b in times for e in of("speech") if a <= (e["start"] + min(e["end"], e["start"] + 1500)) / 2 < b]
         if said:
@@ -286,6 +286,12 @@ def steps(pack: Pack, folder: Path) -> str:
     if len(text) > LIMIT:
         heads = [line.removeprefix("\n## ") for line in out if line.startswith("\n## ")]
         text = "\n".join([*out[:2], f"The words are in {(folder / 'steps.md').as_posix()}.", *heads, *out[out.index("") + 1 :]]) + "\n"
+    if paper:
+        with new(paper, (".pdf",), pack.folder) as part:
+            for n, (path, *_) in enumerate(files):
+                with Image.open(path) as image:
+                    image.convert("RGB").save(part, "PDF", append=n > 0, quality=92, resolution=image.width / 10)  # ten inches wide
+        text = f"{text.rstrip()}\n\nAll of them in one file, a page each: {paper}\n"
     return "\n".join([text.rstrip(), "", "All of them, small. Open it before you answer:", *overview([path for path, *_ in files], folder)])
 
 

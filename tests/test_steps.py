@@ -1,3 +1,4 @@
+import re
 from types import SimpleNamespace
 
 import cv2
@@ -206,6 +207,24 @@ def test_what_no_picture_shows_is_told(tmp_path, monkeypatch):
     told = steps.steps(SimpleNamespace(timeline=timeline, media=SimpleNamespace(width=960, height=540), folder=tmp_path), tmp_path)
     assert "nothing stood still: 0.00-4.00, 8.00-12.00." in told
     assert "first one first: 9.00 for 0.5 s “Saving failed (17)”\n" in told  # and not the other one
+
+
+def test_the_slides_come_as_one_file_too(tmp_path, monkeypatch):
+    def save_frames(pack, wanted, folder, box=None):
+        files = [folder / f"{n + 1:02d}_{n}.00.png" for n in range(len(wanted))]
+        for n, file in enumerate(files):
+            cv2.imwrite(str(file), np.full((90, 160, 3), 80 * n, np.uint8))
+        return [(file, 1000.0 * n, None) for n, file in enumerate(files)]
+
+    monkeypatch.setattr("pavfmt.look.save_frames", save_frames)
+    monkeypatch.setattr(steps, "states", lambda *_: [steps.State(np.zeros((90, 160), np.uint8), np.zeros((7, 13), bool), n, [[2000 * n, 2000 * n + 1900]]) for n in range(3)])
+    monkeypatch.setattr(steps, "is_page", lambda *_: True)
+    pack, paper = SimpleNamespace(timeline={"source": {"file": "a.mp4", "duration": 6000}, "events": []}, media=SimpleNamespace(width=160, height=90), folder=tmp_path), tmp_path / "slides.pdf"
+    for _ in range(2):  # a second try takes the place of the first
+        assert str(paper) in steps.steps(pack, tmp_path, paper) and re.findall(rb"/Count (\d+)", paper.read_bytes())[-1] == b"3"
+    paper.write_bytes(b"notes of somebody")
+    with pytest.raises(SystemExit, match="nothing is overwritten"):
+        steps.steps(pack, tmp_path, paper)
 
 
 def test_a_video_without_slides_says_what_to_do_instead(tmp_path):

@@ -2,6 +2,8 @@
 
     pavfmt steps VIDEO --save guide     every slide, or state of the screen, once: a full-size PNG of each, and guide/steps.md
 
+    pavfmt steps VIDEO --save slides.pdf     all of them in one PDF, a page each
+
 It prints `steps.md` and, last, one sheet with all the pictures small. For each picture: when it was up, the words on it, what was said meanwhile, and what was done, typed or clicked, with what came of it. A slide that fills line by line is there once, full. One that comes back is there once, with both times. A message that lay over a page for a moment is there on its own.
 
 `2.10 click at 1290,104 on “New invoice”, “Customer” appears 0.1 s later`: measured from the picture and the sound of the click. “Nothing changes”: for 1.5 s after it the screen stood still. `?`: the picture only suggests a click. One that is neither heard nor answered by the screen is not told, and one without a sound is told when the screen answers.
