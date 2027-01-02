@@ -37,13 +37,14 @@ def run(job: Job) -> None:
     cuts = witnessed(job.scan, cuts, {t for t in cuts if t not in film.within and any(a - 2 <= t <= b + 1 for a, b in film.turns)})
     joins += film.emptied(flashes + joins, cuts)
     joins += film.blends(sorted(flashes + joins + film.arrivals + [(t, t) for t in cuts], key=lambda j: j[:2]))
-    joins = sorted((j for j in joins if "fade" in j[3]["type"] or not film.moved_inside(max(0, j[0] - 1), min(j[1], film.n - 1))), key=lambda j: j[0])
+    joins = sorted((j for j in joins if "fade" in j[3]["type"] or not film.only_moved(max(0, j[0] - 1), min(j[1], film.n - 1))), key=lambda j: j[0])
     joins = [(a, b, min(conf, 0.55) if data["type"] in GUESSED else conf, data) for a, b, conf, data in joins]
     film.dress(cuts, joins + flashes)
     found = [film.event("flash", a, b, conf, **data) for a, b, conf, data in flashes]
     found += [film.event("transition", a, b, conf, **data) for a, b, conf, data in joins]
     found += [film.event("cut", t, t, conf, frame=int(t), **data) for t, (conf, data) in sorted(cuts.items())]
-    found += [film.event("gap", t - 2, t + 2, 1.0, what="may be a cut") for t in film.doubts]
+    doubts = np.unique(film.doubts).astype(int)
+    found += [film.event("gap", int(near[0]) - 2, int(near[-1]) + 2, 1.0, what="may be a cut") for near in np.split(doubts, np.flatnonzero(np.diff(doubts) > 4) + 1) if len(near)]
     begins = {a for a, _, _, data in joins if data["type"] != "fade_out" and not (data["type"] == "fade_in" and a <= INSERT)}  # the first shot may rise out of black
     for a, b, _, data in joins:
         after = min((t for t in {*cuts, *begins, film.n} if t > a), default=film.n)
@@ -214,15 +215,23 @@ class Film:
         there = max(found_again(one, two), found_again(two, one))
         return there > 0.6 and there > 0.2 + found_again(one, two[::-1])  # upside down shows how much is found by luck
 
-    def moved_inside(self, a: int, b: int) -> bool:
-        """From frame a to b what a window shows is only moved, or drawn larger or smaller: points all over it agree on one shift and one size, and bars, menus or panels around it stay. Only on screens and drawn pages, which stand quite still before such a step: film never does."""
+    def moved_inside(self, a: int, b: int) -> float:
+        """From frame a to b what a window shows is only moved, or drawn larger or smaller: points all over it agree on one shift and one size, and bars, menus or panels around it stay. Only on screens and drawn pages, which stand quite still before such a step: film never does. How much larger it is then, 1 if it is only moved, or 0 if nothing of this is so."""
         luma = self.scan.luma
         stays = (np.abs(luma[b].astype(np.int16) - luma[a]) <= 2).mean()
         rest = max((stop - start for start, stop in runs(self.scan.diff[max(1, a - 11) : a + 1] <= STILL)), default=0)
         if not 0.25 < stays < 0.87 or rest < 4:
-            return False
+            return 0
         pictures = self.scan.window(self.scan.ms[a], self.scan.ms[b] + 1)[2]
-        return carried_over(pictures[0], pictures[b - a]) > 0.5
+        share, size = carried_over(pictures[0], pictures[b - a])
+        return size if share > 0.5 else 0
+
+    def only_moved(self, a: int, b: int) -> bool:
+        """Whether a cut or join from frame a to b is none because a window shows the same, moved. If it is larger or smaller too, an edit that goes closer looks just so: that stays as a doubt."""
+        size = self.moved_inside(a, b)
+        if size and abs(size - 1) > 0.05:
+            self.doubts.append(b)
+        return size > 0
 
     def leaps(self, found: dict[int, tuple[float, dict]]) -> set[int]:
         """Cuts that are none: things that leap on a page, and the steps of stop motion or a time lapse, taken from one spot and shown quickly.
@@ -230,7 +239,7 @@ class Film:
         What may be either, as pictures swapped on a page or a table full of things, keeps its place in `found` as a doubt.
         """
         times = sorted(t for t in found if "jump_cut" not in found[t][1])
-        out = {t for t in found if not self.slide[t] and ("punch_in" not in found[t][1] and self.goes_on(t - 1, t) or self.moved_inside(t - 1, t))}
+        out = {t for t in found if not self.slide[t] and ("punch_in" not in found[t][1] and self.goes_on(t - 1, t) or self.only_moved(t - 1, t))}
         quick = {t: times[a : b + 1] for a, b in runs(np.diff(times) * self.frame_ms < 350) for t in times[a : b + 1]}
         seen: set[int] = set()
         for t in times:
@@ -623,7 +632,7 @@ class Film:
         leaps = self.leaps(found)
         found = self.settled({t: how for t, how in found.items() if t not in leaps}) | {t: (0.9, {}) for t in self.within}
         for t in np.flatnonzero(free & (self.scan.diff > 0.7)):
-            if not any(k in found or k in leaps for k in range(t - 2, t + 3)) and (sure := self.jumped(int(t))) and not self.moved_inside(int(t) - 1, int(t)):
+            if not any(k in found or k in leaps for k in range(t - 2, t + 3)) and (sure := self.jumped(int(t))) and not self.only_moved(int(t) - 1, int(t)):
                 if sure > 0.5:
                     found[int(t)] = sure, {} if self.in_a_frame(int(t)) else {"jump_cut": True}
                 else:
@@ -860,28 +869,28 @@ def hue(y: float, u: float, v: float) -> str:
     return next(name for end, name in ends if turn < end)
 
 
-def carried_over(one: np.ndarray, two: np.ndarray, side: int = 16) -> float:
-    """Of all that changed between two pictures and was in view before, the share that is the first one shifted and scaled, as most of its points agree. 0 if nothing with detail stays where it was."""
+def carried_over(one: np.ndarray, two: np.ndarray, side: int = 16) -> tuple[float, float]:
+    """Of all that changed between two pictures and was in view before, the share that is the first one shifted and scaled, as most of its points agree. 0 if nothing with detail stays where it was. And how much larger it is."""
     finder = cv2.SIFT_create(800)
     (at, old), (to, new) = (finder.detectAndCompute(picture, None) for picture in (one, two))
     if old is None or new is None or len(old) < 12:
-        return 0.0
+        return 0, 1
     pairs = [best for best, next_best in cv2.BFMatcher(cv2.NORM_L2).knnMatch(new, old, k=2) if best.distance < 0.8 * next_best.distance]
     now, then = (np.float32([points[i].pt for i in which]).reshape(-1, 2) for points, which in ((to, [p.queryIdx for p in pairs]), (at, [p.trainIdx for p in pairs])))
     went = np.hypot(*(now - then).T) > 2
     way, agree = cv2.estimateAffinePartial2D(then[went], now[went], ransacReprojThreshold=2, maxIters=500) if went.sum() > 7 else (None, None)
-    if way is None or agree.sum() < 8 or not 0.2 < np.hypot(*way[:, 0]) < 5:
-        return 0.0
+    if way is None or agree.sum() < 8 or not 0.2 < (size := float(np.hypot(*way[:, 0]))) < 5:
+        return 0, 1
     shape = two.shape[::-1]
     rows, cols = two.shape[0] // side, two.shape[1] // side
     cells = lambda image: image[: rows * side, : cols * side].reshape(rows, side, cols, side).swapaxes(1, 2).reshape(rows * cols, -1).astype(np.float32)
     before, after, laid, seen = (cells(image) for image in (one, two, cv2.warpAffine(one, way, shape), cv2.warpAffine(np.ones_like(one), way, shape, flags=cv2.INTER_NEAREST)))
     change = np.abs(after - before).mean(1)
     if ((np.minimum(before.std(1), after.std(1)) > 6) & (change < 1.5)).sum() < 12:
-        return 0.0
+        return 0, 1
     use = (after.std(1) > 6) & (change > 2) & (seen.min(1) > 0)
     a, b = (part[use] - part[use].mean(1, keepdims=True) for part in (laid, after))
-    return float(((2 * (a * b).mean(1) + 20) / ((a**2).mean(1) + (b**2).mean(1) + 20) > 0.7).mean()) if use.sum() > 7 else 0.0
+    return float(((2 * (a * b).mean(1) + 20) / ((a**2).mean(1) + (b**2).mean(1) + 20) > 0.7).mean()) if use.sum() > 7 else 0, size
 
 
 def found_again(one: np.ndarray, two: np.ndarray) -> float:

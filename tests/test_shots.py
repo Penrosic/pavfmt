@@ -200,6 +200,7 @@ def test_a_page_that_is_scrolled_in_steps_is_one_shot_and_another_page_is_a_new_
     assert long.moved_inside(7, 8) and not long.moved_inside(15, 16)
     long.scan.ms[9] = long.scan.ms[8] + 0.5  # some files hold two frames at nearly the same time
     assert long.moved_inside(7, 8)
+    assert "may be a cut" not in found(tmp_path / "c.mp4", [shown(_website(1), top) for top in (0, 90, 210) for _ in range(12)])[1]
     tops = (0, 90, 210, 235, 400, 330, 170, 10)
     frames = [shown(_website(1), top) for top in tops for _ in range(8)] + [shown(_website(2), 100) for _ in range(20)]
     assert [e[:2] for e in found(tmp_path / "a.mp4", frames)[0] if e[0] != "shot"] == [("cut", 64)]
@@ -218,7 +219,9 @@ def test_a_drawing_that_is_moved_and_enlarged_in_its_window_is_one_shot(tmp_path
         for row, word in enumerate(("layers", "walls", "doors", "text", "wires", "pipes", "view", "help")):
             cv2.putText(frame, word, (10, 70 + 44 * row), cv2.FONT_HERSHEY_SIMPLEX, 0.7, 30, 2, cv2.LINE_AA)
         frames += [frame] * 12
-    assert [e[0] for e in found(tmp_path / "a.mp4", frames)[0]] == ["shot"]
+    events, gaps = found(tmp_path / "a.mp4", frames)
+    assert [e[0] for e in events] == ["shot"]
+    assert gaps.count("may be a cut") == 2  # where it is enlarged and made smaller: a slide that shows the picture of the one before closer looks the same
 
 
 def test_a_filmed_talk_shown_closer_before_a_still_wall_is_a_cut(tmp_path):
