@@ -888,6 +888,30 @@ def add_sections(job: Job, power: np.ndarray, voice: np.ndarray, centres: np.nda
         job.absent.append("changes of section in the music")
 
 
+def only_what_is_heard(job: Job) -> None:
+    """Takes back what was told of music under a voice after its bass has gone for good. Between quick words nobody can tell whether it plays on, and a room
+    takes the place of music for the sound names."""
+    share = lambda kind, a, b: sum(max(min(e.end, b) - max(e.start, a), 0) for e in job.of(kind)) / max(b - a, 1)
+    songs: list[list[float]] = []
+    for e in job.of("music"):
+        if songs and e.start - songs[-1][1] < 1000:
+            songs[-1][1] = e.end
+        else:
+            songs.append([e.start, e.end])
+    for low, high in songs:
+        end = next((e.start for e in job.of("bass_out") if low + 1000 < e.start < high - 4000 and share("bass_out", e.start, high) > 0.8 and share("word", e.start, high) > 0.5), high)
+        if end == high:
+            continue
+        kept = []
+        for e in job.events:
+            if e.kind in ("music", "beat", "section", "stop", "bass_out", "duck") and low <= e.start and e.end <= high:
+                if e.start >= end:
+                    continue
+                e.end = min(e.end, end)
+            kept.append(e)
+        job.events = [*kept, Event("music", "gap", end, high, by="music", data={"what": "music may play on softly under the voice"})]
+
+
 def add_swaps(job: Job) -> None:
     """Where each piece of music can be cut or looped. Not where a word or an effect runs across the cut."""
     over, downs = job.of("word", "effect"), np.array([e.start for e in job.of("beat") if e.data.get("down")])

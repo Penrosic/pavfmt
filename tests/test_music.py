@@ -379,6 +379,26 @@ def test_music_that_breaks_off_under_a_voice_ends_there(monkeypatch, under, back
     assert max(e.start for e in job.events if e.kind == "beat") <= found.end
 
 
+def extent(*known, talk=(0, 30)):
+    """What is left of music from 0 to 30 s when these other things are known and somebody talks all through `talk`."""
+    events = [Event("music", "music", 0, 30000, data={}), *(Event("music", "beat", t, t) for t in range(0, 30000, 500)), Event("music", "section", 0, 12000), Event("music", "section", 12000, 30000)]
+    events += [Event("voice", "word", t, t + 400) for t in range(1000 * talk[0], 1000 * talk[1], 500)] + [Event("sound" if kind == "duck" else "music", kind, 1000 * a, 1000 * b) for kind, a, b in known]
+    job = SimpleNamespace(events=events, of=lambda *kinds: sorted((e for e in job.events if e.kind in kinds), key=lambda e: e.start))
+    music.only_what_is_heard(job)
+    (found,) = job.of("music")
+    beats, gaps = [e.start for e in job.of("beat")], [(e.start / 1000, e.end / 1000) for e in job.of("gap")]
+    assert min(beats) >= found.start and max(beats) <= found.end and job.of("section")[-1].end <= found.end
+    return found.start / 1000, found.end / 1000, gaps
+
+
+def test_music_ends_where_it_is_heard_last_and_not_where_only_somebody_talks():
+    gone = [("bass_out", 14, 21), ("bass_out", 21.2, 25), ("bass_out", 25.3, 29)]
+    assert extent(*gone) == (0, 14, [(14, 30)])
+    assert extent(*gone, talk=(0, 14)) == (0, 30, [])  # nobody talks over it: it is heard to go on without its bass
+    assert extent(gone[0], ("bass_out", 27, 29)) == (0, 30, [])  # the bass is back in between
+    assert extent(("duck", 0.1, 4.2)) == (0, 30, [])
+
+
 def test_notes_on_one_grid_are_a_pulse_without_drums():
     talk = [(a, a + 2.5) for a in np.arange(1, 38, 4)]  # only heard in the pauses
     grid = 0.2 + 0.4 * np.arange(99)

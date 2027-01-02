@@ -1115,6 +1115,7 @@ def run(job: Job) -> None:
     elif not kept:
         job.absent.append("sound effects")
     music.add_sections(job, lifted, voice, heard.centres)
+    music.only_what_is_heard(job)
     music.add_swaps(job)
     for m in job.of("music"):
         if faint := sum(f["sure"] < SURE and m.start <= f["peak"] < m.end for f in found):
