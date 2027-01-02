@@ -764,7 +764,7 @@ def spoken(args: list[str]) -> str:
         with signs_of_life():
             return save(Pack.open(a.video), "ass" if a.save else a.kind or "srt", a.fix, a.save, a.look, a.place, a.names, when(a.part) if a.part else None)
     if args[0] == "chapters":
-        from .chapters import chapters, titled
+        from .chapters import already, chapters, titled
 
         p.add_argument("titles", nargs="*")
         p.add_argument("--save", type=Path)
@@ -773,7 +773,7 @@ def spoken(args: list[str]) -> str:
         refuse_parts(pack)
         if a.titles:
             return titled(pack, a.titles, a.save)
-        return chapters(pack.timeline) or f"{pack.timeline['source']['file']} is too short: video platforms take three chapters or more, each 10 s or longer."
+        return already(pack) + chapters(pack.timeline) or f"{pack.timeline['source']['file']} is too short: video platforms take three chapters or more, each 10 s or longer."
     if args[0] == "talk":
         from .talk import talk
 

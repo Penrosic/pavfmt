@@ -12,6 +12,8 @@ from statistics import median
 from textwrap import shorten
 from typing import NamedTuple
 
+import av
+
 from .brief import NO_SPACES, UNSURE, shots_of
 from .find import cells
 from .pack import Pack, write
@@ -132,6 +134,19 @@ def chapters(timeline: dict) -> str:
         f"Choose about {count}, no more than {round(1.3 * count)}, where a new subject begins that somebody would jump to, with or without a `*`, and write a title for each. "
         f"Keep the times as they stand. The first is at 0:00, and each lasts {LEAST // 1000} s or longer: video platforms take no others.{few}\n\n" + "\n".join(rows)
     )
+
+
+def already(pack: Pack) -> str:
+    """The chapters that whoever made the file put into it."""
+    if not pack.places:
+        return ""
+    with av.open(str(pack.places[0])) as box:
+        began = (box.start_time or 0) / av.time_base
+        rows = [(max(float(c["start"] * c["time_base"]) - began, 0) * 1000, " ".join(c["metadata"].get("title", "").split())) for c in box.chapters()]
+    if len(rows) < 2:
+        return ""
+    length = pack.timeline["source"]["duration"]
+    return "In the file already, set by whoever made it. Give the user these, unless they want others:\n" + "\n".join(f"{on_clock(ms, length)} {shorten(title, 100, placeholder=' …')}" for ms, title in rows[:200]) + "\n\n"
 
 
 def titled(pack: Pack, given: list[str], save: Path | None) -> str:

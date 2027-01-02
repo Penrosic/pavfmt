@@ -4,6 +4,8 @@
     pavfmt chapters VIDEO "0:00 Why roots matter" "2:30 ..."   your chapters, or a file with them: checked and written down
     ... --save NEW.mp4                                         a copy of the video with them in it, for players. Also .m4a and .mp3, as the original is
 
+Chapters that are in the file already are printed first: the user wants those, unless they ask for others.
+
 The first command prints where something new may begin, each with the words said from there. Pauses, titles, music and words say where; you say what is a chapter:
 
 1. Read from top to bottom. A chapter begins where the subject changes, at the piece in which the new one is opened ("so how do we ..."), not where it is well under way. `*` is a hint and no more.

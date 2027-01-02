@@ -5,6 +5,7 @@ from test_pack import event, timeline
 
 from pavfmt.chapters import chapters, items
 from pavfmt.cli import main
+from pavfmt.media import Media
 
 BREAD = "flour water salt yeast dough oven crust loaf knead rise".split()
 BIKES = "wheel chain pedal brake tyre spoke saddle gear frame pump".split()
@@ -87,3 +88,17 @@ def test_finished_chapters_are_checked_and_written_into_a_copy(tmp_path, capsys)
     for given, says in ((["0:05 A", "0:20 B", "0:40 C"], "has to begin at 0:00"), (["0:00 A", "0:20 B", "0:25 C"], "“B” at 0:20 lasts 0:05"), (["0:00 A", "0:30 B"], "no fewer than 3"), (["Roots"], "not “Roots”"), (["0:00 A", "0:20 B", "0:58 C"], "“C” at 0:58")):
         with pytest.raises(SystemExit, match=says):
             main(["chapters", video, *given])
+
+
+def test_chapters_that_are_in_the_file_already_are_told_first(tmp_path, capsys):
+    video = film(tmp_path / "talk.mp4", 1)
+    lines = talk(BREAD, 0, 10)
+    main(["chapters", str(pack_of(video, lines).folder), "0:00 Why bread", "0:12 The\tdough", "0:24 Out of the oven", "--save", str(tmp_path / "new.mp4")])
+    copy = pack_of(Media(tmp_path / "new.mp4"), lines, "new.mp4.pavfmt")
+    capsys.readouterr()
+    main(["chapters", str(copy.folder)])
+    told = capsys.readouterr().out
+    assert told.index("In the file already") < told.index("0:12 The dough\n0:24 Out of the oven") < told.index("pieces, each with its first words")
+    (tmp_path / "new.mp4").unlink()
+    main(["chapters", str(copy.folder)])
+    assert "already" not in capsys.readouterr().out
