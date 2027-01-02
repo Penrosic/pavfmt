@@ -410,8 +410,7 @@ def scrolled(before: np.ndarray, now: np.ndarray, box: list[int]) -> bool:
         return False
     third = (y1 - y0) // 3
     fit = cv2.matchTemplate(before[y0:y1, x0:x1], now[y0 + third : y1 - third, x0:x1], cv2.TM_CCOEFF_NORMED)
-    _, best, _, (_, y) = cv2.minMaxLoc(fit)
-    return y != third and best > 0.9
+    return fit.max() > 0.9 and fit[third, 0] < fit.max() - 0.05  # what stands between two places that change fits where it was
 
 
 def name(sprite: Sprite) -> tuple[Sprite, float, float] | None:
@@ -518,7 +517,9 @@ def blinking(stirs: list[dict]) -> set[int]:
     for s in stirs:
         times = [other["at"] for other in stirs if same_box(other["box"], s["box"])]
         gaps = np.diff(times)
-        if len(gaps) >= 3 and np.mean(np.abs(gaps - np.median(gaps)) < 2 * STEP) >= 0.75:
+        beat = np.median(gaps) if len(gaps) else 0
+        off = np.abs(gaps - beat * np.maximum(1, np.round(gaps / max(beat, 1))))  # one is missed when something else changes with it
+        if len(gaps) >= 3 and np.mean(off < min(2 * STEP, beat / 5)) >= 0.75:
             found.update(times)
     return found
 

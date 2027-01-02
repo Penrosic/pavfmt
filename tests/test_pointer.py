@@ -183,6 +183,12 @@ def test_the_same_answer_twice_may_be_two_clicks():
     assert [round(at / MS) for at, _ in both] == [50, 80] and all(e.conf < 0.6 for e in job.of("click"))
 
 
+def test_two_places_that_change_at_once_are_no_scrolling():
+    one, two = (page(("+", 900, 200), (number, 850, 200), (total, 1000, 400)) for number, total in (("1", "49"), ("2", "98")))
+    _, both = told(Film((15, one, None), (20, one, (906, 190)), (15, one, None), (70, two, None)), text("+", 0, 4000, [895, 180, 22, 22]))
+    assert [round(at / MS) for at, _ in both] == [50]
+
+
 def test_a_click_that_changes_nothing_is_told_so():
     film = Film((15, LIST, None), (20, LIST, (920, 190)), (60, LIST, None))
     _, [(_, data)] = told(film, SAVE, sound(1500))
@@ -212,6 +218,8 @@ def test_what_blinks_beside_a_resting_pointer_is_no_row_of_clicks():
     mark = cv2.rectangle(LIST.copy(), (640, 300), (644, 322), 20, -1)
     every = lambda *spans: [(n, mark if k % 2 else LIST, None) for k, n in enumerate(spans)]
     assert not told(Film((15, LIST, None), (20, LIST, (920, 190)), (10, LIST, None), *every(*[15] * 12)), SAVE)[1]
+    missed = every(*[15] * 5, 30, *[15] * 3, 30, *[15] * 4)  # twice something else changed with it, and hid that
+    assert not told(Film((15, LIST, None), (20, LIST, (920, 190)), (10, LIST, None), *missed), SAVE)[1]
     by_hand = every(20, 20, 20, 32, 20, 14, 20, 45)  # somebody who presses a switch again and again is not so even
     assert len(told(Film((15, LIST, None), (20, LIST, (920, 190)), (10, LIST, None), *by_hand), SAVE)[1]) >= 2
 
