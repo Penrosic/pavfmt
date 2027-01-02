@@ -4,14 +4,15 @@ pavfmt turns a video and its sound into a pack that an AI can read and look at: 
 
 Some AIs take a video themselves by now, but they usually see about one frame a second of it, or only parts. pavfmt goes through every frame and all of the sound, on your own computer, and gives your AI numbers: cuts to the frame, words to about 0.05 s, and how picture and sound line up. Measure the video again and the numbers are the same. They serve just as well an AI that cannot take in video or hear.
 
-A few lines of a brief:
+A few lines of a brief. `?` marks a guess:
 
 ```
-S04 7.50-10.00 · joined by push left 7.50-7.96
-  picture: camera still · 8.10-8.40 something orange moves left → right, slowing down
-  text: 8.42-9.90 “ONE step finer”
-  said: “8.45 Grind 8.71 *one* 8.96 step 9.22 finer” to 9.80
-  sound: 7.54-7.85 whoosh, 14 dB over the rest, loudest exactly in the middle of the push left to S04
+S01 0.00-3.90
+  picture: medium shot · person 1 on the left · 0.00-1.87 zoom in x1.15, slowing down, made in the edit
+  text: 0.30 “Your videos are”? · 1.13-2.07 “too quiet”?
+  said: V1 (low voice) “0.29 Your 0.48 videos 0.95 are 1.11 too 1.33 quiet.” to 1.73, pause 2.83 s
+  sound: 3.81-4.08 whoosh, 22 dB over the rest, loudest 58 ms before the middle of the whip left to S02
+S02 3.90-11.60 · joined by whip left? 3.90-4.17
 ```
 
 ## Install
