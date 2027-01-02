@@ -7,7 +7,7 @@ import shutil
 import subprocess
 import sys
 import time
-from contextlib import redirect_stdout
+from contextlib import nullcontext, redirect_stdout
 from pathlib import Path
 from threading import Event, Lock
 from types import SimpleNamespace
@@ -92,6 +92,18 @@ def here(monkeypatch):
         job.text = out.buffer.getvalue().decode().strip()
 
     monkeypatch.setattr(mcp.Job, "work", work)
+
+
+@pytest.mark.skipif(os.name != "nt", reason="only Windows ends a program so")
+@pytest.mark.parametrize(("times", "good", "told"), [(1, True, "the answer"), (9, False, "too busy to start")])
+def test_a_program_that_windows_had_no_room_to_start_is_started_again(tmp_path, monkeypatch, times, good, told):
+    (tmp_path / "run.py").write_text(f"import os, pathlib\nwith open('tries', 'a') as f: f.write('x')\nif pathlib.Path('tries').stat().st_size <= {times}: os._exit(0xC0000142 - 2**32)\nprint('the answer')", "utf-8")
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(mcp, "COMMAND", [sys.executable, "run.py"])
+    monkeypatch.setattr(mcp, "AGAIN", (0.01, 0.01))
+    job = mcp.Job([], nullcontext(), False)
+    assert job.over.wait(40) and job.good == good and told in job.text
+    assert (tmp_path / "tries").stat().st_size == (2 if good else 3)
 
 
 # The protocol

@@ -32,6 +32,7 @@ SHOOK_HANDS = ("2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05")  # the ve
 META = "io.modelcontextprotocol/"
 COMMAND = [sys.executable, "-P", "-m", "pavfmt.mcp"]  # -P: no module of the folder the app happens to stand in
 WAIT = 45.0  # s. Many apps give a tool one minute
+NO_ROOM, AGAIN = 0xC0000142, (1, 4)  # how Windows ends a program for which it has no room, before anything of it has run; s until it is tried again
 TICK = 3.0  # s between two signs of life
 LETTERS = 40_000  # of text in one answer. Some apps cut longer ones
 BYTES = 995_000  # of one answer, pictures as they travel. Some apps refuse more than 1 MB
@@ -472,11 +473,18 @@ class Job:
         here = os.environ | {"PYTHONPATH": str(Path(__file__).parents[1]), "PYTHONWARNINGS": "ignore"}  # what Python warns of is not for the reader
         pipes = dict.fromkeys(("stdin", "stdout", "stderr"), subprocess.PIPE)
         hidden = getattr(subprocess, "CREATE_NO_WINDOW", 0)
-        with subprocess.Popen([*COMMAND, *self.args], **pipes, env=here, encoding="utf-8", errors="replace", creationflags=hidden) as process:
-            (ear := Thread(target=self.hear, args=(process.stderr,), daemon=True)).start()
-            self.text = process.stdout.read().strip()
-            ear.join()
+        for pause in (*AGAIN, None):
+            with subprocess.Popen([*COMMAND, *self.args], **pipes, env=here, encoding="utf-8", errors="replace", creationflags=hidden) as process:
+                (ear := Thread(target=self.hear, args=(process.stderr,), daemon=True)).start()
+                self.text = process.stdout.read().strip()
+                ear.join()
+            if process.returncode != NO_ROOM or pause is None:
+                break
+            time.sleep(pause)
         self.good = process.returncode == 0
+        if process.returncode == NO_ROOM:
+            self.text = "This computer is too busy to start another program. Nothing was done yet. Call it again in a minute, or ask the user to close something."
+            return
         if not self.text:
             last = self.said[-1].strip() if self.said else "none"
             if process.returncode == 2:  # the command did not understand its options
