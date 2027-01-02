@@ -998,7 +998,10 @@ class Check:
             return
         if one.shape[1] < 2 or two.shape[1] < 2:
             return
-        apart, like, left = [side[:, 0] - side[:, 1] for side in (one, two)], [], []
+        loud = [float(np.square(side).mean()) for side in (one, two)]
+        if min(loud) < 1e-10:
+            return
+        apart, like, left = [(side[:, 0] - side[:, 1]) * (loud[0] / power) ** 0.5 for side, power in zip((one, two), loud)], [], []  # the copy as loud as the original
         for start in range(0, len(one) - rate, rate):
             x = apart[0][start : start + rate]
             if np.square(x).mean() < max(1e-8, 0.003 * np.square(one[start : start + rate]).mean()):  # hardly two sides

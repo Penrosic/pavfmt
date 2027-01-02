@@ -56,6 +56,15 @@ def test_what_may_be_missing_is_named_where_it_is_asked_about(shop):
     assert "too small" not in ask(shop, "What is written at 33 s?") and "too small" not in ask(shop, "Who says kettles?")
 
 
+def test_a_line_keeps_the_doubt_it_has_in_the_brief(shop):
+    for e in shop.timeline["events"]:
+        if e["kind"] in ("cut", "speech") or e["id"] == "t31000":
+            e["conf"] = 0.5
+    assert "30.00 S02?" in ask(shop, "When are the cuts?")
+    assert "blue kettles above the shop.”?" in ask(shop, "When does he say kettles?")
+    assert "“Blue kettles, 17 euros”?" in ask(shop, "What is written at 33 s?")
+
+
 def test_the_command_takes_several_questions_and_one_without_quotes(shop, capsys):
     main(["ask", str(shop.folder), "how many cuts are there?", "what does the sign say?"])
     told = capsys.readouterr().out

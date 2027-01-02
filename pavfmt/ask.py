@@ -11,7 +11,7 @@ from bisect import bisect_right
 from collections import Counter
 from dataclasses import dataclass, field
 
-from .brief import FULL, NO_SPACES, TRAITS, Brief, clock, listed, many, measured, span
+from .brief import FULL, NO_SPACES, TRAITS, Brief, clock, doubt, listed, many, measured, span
 from .find import FILLING, FOUND, Asked, cells, root, said_by, valued
 from .library import path
 from .pack import Pack
@@ -177,7 +177,7 @@ def lines(b: Brief) -> list[Line]:
         words = b.words(e["start"] - 1, e["end"])
         plain = not any(w["data"].get("said") or w["data"].get("doubt") for w in words) or any(w["data"].get("sung") for w in words) or NO_SPACES.search(e["data"]["text"])
         text = e["data"]["text"] if plain else " ".join(b.marked(w, False).replace("*", "") for w in words)  # with what is unsure, and numbers as they were said
-        add("said", e, f"{span(e)}{on_clock(e['start'])} {speaker}{' ' * bool(speaker)}“{text}”", "said", "people")
+        add("said", e, f"{span(e)}{on_clock(e['start'])} {speaker}{' ' * bool(speaker)}“{text}”{doubt(e)}", "said", "people")
     for kind, events in list(b.kinds.items()):
         about = {name for name, kinds in KINDS.items() if kind in kinds}
         if not about or kind == "speech":
@@ -186,7 +186,7 @@ def lines(b: Brief) -> list[Line]:
         for e in events:
             shot = b.shots[max(0, bisect_right(b.starts, e["start"] + 1) - 1)]["id"] if b.shots else ""
             if kind == "cut":
-                line = f"{shot}{', a jump in the same framing' * bool(e['data'].get('jump_cut'))}{b.beat_at(e['start'])}"
+                line = f"{shot}{doubt(e)}{', a jump in the same framing' * bool(e['data'].get('jump_cut'))}{b.beat_at(e['start'])}"
             else:
                 line = b.told(b.apt(e)) if kind == "effect" else b.plain(e) + (b.look(e) if kind == "text" else f" to {shot}" if kind == "transition" else "")
             add(lane, e, f"{span(e)}{on_clock(e['start'])} {line}", *about, *["colour"] * (kind in ("text", "flash")))

@@ -514,6 +514,12 @@ def test_sides_that_are_swapped_or_gone(pack):
     a.media, b.media = Wide(), Wide()
     b.media.both = np.roll(b.media.both, 9600, 0)  # all of it comes 0.2 s late: two sides it still has
     assert "both sides" not in compare(a, b)
+    b.media = Wide()
+    b.media.both = b.media.both * 0.2  # much quieter has two sides too
+    assert "both sides" not in compare(a, b)
+    b.media = Wide(swapped=True)
+    b.media.both = b.media.both * 0.35
+    assert "Left and right are the wrong way round" in compare(a, b)
 
 
 def test_sound_right_after_a_missing_shot_is_compared_on_its_own_side_of_the_edit(pack):
