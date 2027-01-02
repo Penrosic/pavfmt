@@ -658,6 +658,13 @@ def test_faults_to_show_are_named_in_any_way(pack, capsys, monkeypatch):
         assert capsys.readouterr().out.strip() == f"ab {meant}", words
 
 
+def test_a_sound_file_is_refused_in_words(pack):
+    a, b = pack("a"), pack("b")
+    b.timeline["source"] |= {"picture": False, "width": 0, "height": 0}
+    with pytest.raises(SystemExit, match="b.mp4 has no picture, only sound"):
+        compare(a, b)
+
+
 def test_packs_of_two_versions_are_not_compared_and_the_old_one_is_named(pack, tmp_path):
     """What only one version can measure would be told as a fault of the copy."""
     a, b = pack("it's a"), pack("b", tool=tool())

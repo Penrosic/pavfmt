@@ -148,7 +148,8 @@ def shared(place: Path, what: list[str]) -> str:
     packs, _ = shelf(place)
     if not what:
         return "\n".join(unseen(packs, place)) or "All videos here have notes."
-    names = {pack.timeline["source"]["file"].lower(): pack for pack in packs} | {pack.folder.relative_to(place).as_posix().lower().removesuffix(".pavfmt"): pack for pack in packs}
+    files = [pack.timeline["source"]["file"].lower() for pack in packs]
+    names = {file: pack for file, pack in zip(files, packs) if files.count(file) == 1} | {pack.folder.relative_to(place).as_posix().lower().removesuffix(".pavfmt"): pack for pack in packs}  # of two with one name only the path tells which
     mine: dict[str, list[str]] = defaultdict(list)
     lost = []
     for line in given(what):

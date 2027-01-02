@@ -33,7 +33,7 @@ def test_all_videos_of_a_folder_get_a_pack_and_those_that_have_one_are_kept(film
     main([str(folder)])
     said = capsys.readouterr()
     assert asked == ["b.mp4", "broken.mkv", "a b.MOV"] and "[3 of 3] deep/a b.MOV" in said.err
-    assert said.out.startswith("2 videos, 2:10 in all, and 1 not measured yet") and "broken.mkv has no pack: broken.mkv cannot be read" in said.out
+    assert said.out.startswith("2 videos, 2:10 in all, and 1 that cannot be read: ") and "broken.mkv has no pack: broken.mkv cannot be read" in said.out
     asked.clear()
     main([str(folder)])
     assert asked == ["broken.mkv"] and "2 done before" in capsys.readouterr().err

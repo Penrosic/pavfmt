@@ -297,6 +297,21 @@ def test_what_was_not_measured_is_no_hit(tmp_path):
     assert "zoom" in find.find([str(pack), "zoom in"])
 
 
+def test_two_videos_of_one_name_are_told_apart(tmp_path, monkeypatch):
+    for place, line in (("monday", "The kettle sings"), ("tuesday", "The kettle is cold")):
+        packed(tmp_path / place, "IMG_1.mp4", talk(line, 1000))
+    monkeypatch.chdir(tmp_path)
+    told = find.find([".", "cold kettle"])
+    assert "1. tuesday/IMG_1.mp4 " in told and "1. IMG_1.mp4" not in told, told
+    assert "not saved" in notes.shared(tmp_path, ["IMG_1.mp4 a cold kettle"]) and "tuesday/img_1.mp4: 1 saved" in notes.shared(tmp_path, ["tuesday/IMG_1.mp4 a cold kettle"])
+
+
+def test_a_file_that_cannot_be_read_is_not_offered_to_be_measured(shelf):
+    (shelf / "torn.mp4").write_bytes(b"no film")
+    told = find.find([str(shelf), "kettles"])
+    assert "Not searched, because it cannot be read: " in told and "torn.mp4" in told and "makes all packs" not in told, told
+
+
 def test_no_line_leads_behind_the_end_of_a_video(tmp_path):
     bell = event("effect", 3600, 3900, "sound", id="e1", shape="tone", level=9.0, labels=[["Church bell", 0.91]])
     pack = packed(tmp_path, "a.mp4", [*talk("The kettle sings", 1500), bell], length=4000).folder

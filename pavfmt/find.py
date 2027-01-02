@@ -20,7 +20,7 @@ from itertools import accumulate
 from pathlib import Path
 
 from .brief import FULL, GUESS, NO_SPACES, TRAITS, UNSURE, Brief, called, clock, colour, doubt, listed, many, span, tell
-from .library import VIDEO, lasts, overview, path, shelf, unseen
+from .library import VIDEO, lasts, named, overview, path, shelf, sorted_out, unseen
 from .pack import Pack
 from .times import on_clock, when
 from .words import tokens
@@ -656,7 +656,9 @@ def tell_hit(hit: Hit, books: list[Searched], alone: bool) -> str:
     extra += [hit.also] if hit.also else []
     extra += [f"again at {', '.join(map(clock, hit.more[:6]))}{' and later' if len(hit.more) > 6 else ''}"] if hit.more else []
     line = book.told(hit) + (f" ({'; '.join(extra)})" if extra else "")
-    return line if alone else f"{hit.pack.timeline['source']['file']} {line}\n   {closer(hit)}"
+    file = hit.pack.timeline["source"]["file"]
+    twins = sum(b.pack.timeline["source"]["file"] == file for b in books) > 1  # IMG_0001.mp4 in two folders
+    return line if alone else f"{path(hit.pack.folder.with_suffix('')) if twins else file} {line}\n   {closer(hit)}"
 
 
 def ends(hit: Hit) -> float:
@@ -687,5 +689,7 @@ def after(books: list[Searched], shown: list[Hit], sure: bool, alone: bool, bare
         out.append("Try one word of it, or several wordings at once: pavfmt find PLACE \"price\" \"cost\" \"how much\".")
         out += unseen([b.pack for b in books], at)
     if bare:
-        out.append(f"{many(len(bare), 'video')} here without a pack {'was' if len(bare) == 1 else 'were'} not searched, such as {path(bare[0])}. `pavfmt FOLDER` makes all packs.")
+        new, dead = sorted_out(bare)
+        out += [f"{many(len(new), 'video')} here without a pack {'was' if len(new) == 1 else 'were'} not searched, such as {path(new[0])}. `pavfmt FOLDER` makes all packs."] if new else []
+        out += [f"Not searched, because {'it' if len(dead) == 1 else 'they'} cannot be read: {named(dead)}."] if dead else []
     return out

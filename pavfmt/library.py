@@ -106,7 +106,8 @@ def line(pack: Pack, words: int) -> str:
 
 def overview(packs: list[Pack], bare: list[Path], place: Path) -> str:
     whole = sum(p.timeline["source"]["duration"] for p in packs)
-    head = f"{many(len(packs), 'video')}, {lasts(whole)} in all" + (f", and {len(bare)} not measured yet" if bare else "")
+    new, dead = sorted_out(bare)
+    head = f"{many(len(packs), 'video')}, {lasts(whole)} in all" + (f", and {len(new)} not measured yet" if new else "") + (f", and {len(dead)} that cannot be read: {named(dead)}" if dead else "")
     for words in (14, 8, 4):
         rows = [line(p, words) for p in packs]
         if sum(map(len, rows)) < LIMIT:
@@ -134,15 +135,25 @@ def unseen(packs: list[Pack], place: Path) -> list[str]:
     ]
 
 
-def length(video: Path) -> float:
-    """ms, or 0 when it cannot be read: that is told when its turn comes."""
+def sorted_out(bare: list[Path]) -> tuple[list[Path], list[Path]]:
+    """Of the videos without a pack those that can be measured, and those that cannot be read. Of very many only the first are opened."""
+    dead = {v for v in bare[:50] if length(v) is None}
+    return [v for v in bare if v not in dead], [v for v in bare if v in dead]
+
+
+def named(videos: list[Path]) -> str:
+    return listed([path(v) for v in videos[:3]] + [f"{len(videos) - 3} more"] * (len(videos) > 3))
+
+
+def length(video: Path) -> float | None:
+    """ms, 0 when the file does not say, None when it cannot be read: that is told when its turn comes."""
     import av
 
     try:
         with av.open(str(video)) as box:
             return (box.duration or 0) / 1000
     except (av.FFmpegError, OSError, ValueError):
-        return 0
+        return None
 
 
 def measure(video: Path, out: Path | None, again: bool, quick: bool = False) -> str:
@@ -157,10 +168,10 @@ def measure(video: Path, out: Path | None, again: bool, quick: bool = False) -> 
     return last or "it stopped without a word" if run.returncode else ""
 
 
-def priced(todo: dict[Path, float], folder: Path, quick: bool) -> str:
+def priced(todo: dict[Path, float | None], folder: Path, quick: bool) -> str:
     """What there is to measure and how long that takes, before anything is done: somebody may have named a folder with all he ever downloaded."""
-    rows = [f"{v.relative_to(folder).as_posix()}, {lasts(ms) if ms else 'cannot be read'}" for v, ms in todo.items()]
-    whole = sum(todo.values())
+    rows = [f"{v.relative_to(folder).as_posix()}, {'cannot be read' if ms is None else lasts(ms) if ms else 'of unknown length'}" for v, ms in todo.items()]
+    whole = sum(filter(None, todo.values()))
     return "\n".join([
         f"{many(len(todo), 'video')} here {'is' if len(todo) == 1 else 'are'} not measured yet, {lasts(whole)} in all. Measuring {'them' if len(todo) > 1 else 'it'} takes about {lasts((whole * (0.3 if quick else 1.5)) + 30_000 * len(todo))}. Nothing was measured now.",
         *rows[:LISTED],
@@ -177,21 +188,22 @@ def make(folder: Path, out: Path | None = None, again: bool = False, quick: bool
     place = {v: out and out / v.parent.relative_to(folder) for v in videos}
     todo = [v for v in videos if again or not Pack.kept(folder_for(v, place[v]), v, quick=quick)]
     lengths = {v: length(v) for v in todo}
-    if not everything and (len(todo) > FEW or sum(lengths.values()) > SOON):
+    ms = {v: known or 0 for v, known in lengths.items()}
+    if not everything and (len(todo) > FEW or sum(ms.values()) > SOON):
         old = {folder_for(v, place[v]) for v in todo}  # packs of videos that are measured again: nothing to show of them
         there = overview(*shelf(out or folder), out or folder) + "\n\n" if len(todo) < len(videos) or any(p not in old for p in packs) else ""
         return there + priced(lengths, folder, quick)
     if todo:
-        say(f"{many(len(videos), 'video')}, {len(videos) - len(todo)} done before. {lasts(sum(lengths.values()))} of video to measure, which takes {'a part of that' if quick else 'one to two times as long'}. Stop and start again at will.")
+        say(f"{many(len(videos), 'video')}, {len(videos) - len(todo)} done before. {lasts(sum(ms.values()))} of video to measure, which takes {'a part of that' if quick else 'about twice as long'}. Stop and start again at will.")
     wrong, spent, over = [], 0.0, 0.0
     for n, video in enumerate(todo, 1):
         name = video.relative_to(folder).as_posix()
-        left = f", about {lasts(spent * sum(lengths[v] for v in todo[n - 1 :]) / over)} left" if over else ""
-        say(f"[{n} of {len(todo)}] {name}, {lasts(lengths[video])}{left}")
+        left = f", about {lasts(spent * sum(ms[v] for v in todo[n - 1 :]) / over)} left" if over else ""
+        say(f"[{n} of {len(todo)}] {name}, {lasts(ms[video])}{left}")
         begun = time.time()
         if problem := measure(video, place[video], again, quick):
             wrong.append(f"{name} has no pack: {problem}")
             say(f"  {wrong[-1]}")
         else:
-            spent, over = spent + 1000 * (time.time() - begun), over + lengths[video]
+            spent, over = spent + 1000 * (time.time() - begun), over + ms[video]
     return "\n".join([overview(*shelf(out or folder), out or folder), *wrong])
