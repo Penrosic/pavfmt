@@ -89,7 +89,7 @@ def layout(source: dict, n: int) -> tuple[int, int, int, int]:
     from .sheets import SIDE, TILE, slot, tokens
 
     for area in CELLS:
-        w, h = slot(source["width"] / source["height"], area)
+        w, h = slot(source["width"] / source["height"] if source["height"] else 16 / 9, area)  # a recording has sounds to show
         cols = next(c for c in range(1 if n < 4 else 2, n + 2) if -(-n // c) * h <= SIDE or (c + 1) * (4 * w + TILE) > SIDE)
         if cols * (4 * w + TILE) <= SIDE and tokens(cols * (4 * w + TILE), -(-n // cols) * h) <= ROOM:
             break
@@ -174,13 +174,13 @@ def strips(pack: Pack, rows: dict[int, dict], side: int) -> dict[int, list[np.nd
     from .sheets import Track
 
     media = pack.media
-    wanted, small = {n: frames(media, e) for n, e in rows.items()}, min(2 * side, media.width)
+    wanted, small = {n: frames(media, e) if media.has_picture else [] for n, e in rows.items()}, min(2 * side, media.width)
     widths: dict[int, set[int | None]] = {}
     for n, row in wanted.items():
         for f in row:
             widths.setdefault(f, set()).add(None if rows[n]["kind"] == "text" else small)
     seen: dict[tuple[int, int], np.ndarray] = {}
-    for frame in media.frames(pick=widths):
+    for frame in media.frames(pick=widths) if widths else ():
         for n, k in ((n, k) for n, row in wanted.items() for k, f in enumerate(row) if f == frame.index):
             seen[n, k] = around(frame.image[None], rows[n]["data"]["box"]) if rows[n]["kind"] == "text" else frame.image[small]
     found = {n: [seen[n, k] for k in range(len(row)) if (n, k) in seen] for n, row in wanted.items()}

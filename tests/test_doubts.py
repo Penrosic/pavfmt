@@ -1,4 +1,5 @@
 import json
+import wave
 
 import numpy as np
 import pytest
@@ -7,6 +8,7 @@ from test_pack import event, pack, timeline, video  # noqa: F401  (fixtures)
 
 from pavfmt import brief, doubts
 from pavfmt.cli import GUIDE, main
+from pavfmt.media import Media
 from pavfmt.pack import Pack
 
 
@@ -34,6 +36,21 @@ def test_the_brief_offers_all_doubts_on_one_picture_with_its_price(open_):
     assert cost == int(line.split("about ")[1].split()[0].replace(",", ""))
     with Image.open(told.split(" · ")[0]) as page:
         assert page.width % 28 == page.height % 28 == 0
+
+
+def test_the_doubts_of_a_recording_without_a_picture_are_shown_as_sound(tmp_path):
+    with wave.open(str(tmp_path / "talk.wav"), "wb") as file:
+        file.setparams((1, 2, 48000, 0, "NONE", ""))
+        file.writeframes(np.random.default_rng(1).integers(-900, 900, 3 * 48000, np.int16).tobytes())
+    made = timeline([event("effect", 1000, 1200, "sound", shape="click") | {"conf": 0.5}])
+    made["source"] |= {"picture": False, "width": 0, "height": 0, "measured": ["speech", "music", "sound"]}
+    assert "- 1 doubt to settle with yes or no on one picture (1 sound)" in brief.render(made, [])
+    talk = Pack(tmp_path, made)
+    talk.media = Media(tmp_path / "talk.wav")
+    told = doubts.ask(talk)
+    assert "1 click, 1.00" in told
+    with Image.open(told.split(" · ")[0]) as page:
+        assert np.asarray(page).std() > 10
 
 
 def test_each_doubt_has_a_number_that_stays_and_a_question(open_):

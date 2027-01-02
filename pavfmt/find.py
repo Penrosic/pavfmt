@@ -668,7 +668,7 @@ def closer(hit: Hit) -> str:
     """The command that shows or plays it."""
     if "video" in hit.thing.sorts:
         return f"pavfmt {path(hit.pack.folder)}"
-    if hit.thing.lane in ("sound", "music"):
+    if hit.thing.lane in ("sound", "music") or not hit.pack.timeline["source"]["width"]:
         return f"pavfmt listen {path(hit.pack.folder)} {clock(max(0, hit.start - 500))}-{clock(min(hit.end + 500, hit.start + 10_000, ends(hit)))}"
     return f"pavfmt look {path(hit.pack.folder)} {clock((hit.start + hit.end) / 2)}"
 
