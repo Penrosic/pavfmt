@@ -40,6 +40,7 @@ PAGE = 0.35  # share of the picture that has to stand still to be a page
 
 
 # what programs write when something went wrong, in the languages most of them speak
+MESSAGE = 120  # letters a message of a fault has at most
 FAULT = re.compile(
     r"\b(?:errors?|failed|failure|cannot|can'?t|could ?n[o']t|unable|invalid|denied|forbidden|not found|crash(?:ed)?|exception|timed? ?out|went wrong|unexpected|no (?:network|connection)|offline"
     r"|fehler|fehlgeschlagen|ungültig|nicht (?:gefunden|möglich|verfügbar)|verweigert|erreur|échec|échoué|impossible|introuvable|refusé|erro|falló|falha|fallo|no se (?:puede|pudo)|inválid[oa]|denegado|errore|impossibile|fout|mislukt|błąd|hata"
@@ -283,9 +284,9 @@ def steps(pack: Pack, folder: Path, paper: Path | None = None) -> str:
         if done:
             out.append("- done: " + " · ".join(f"{clock(ms)} {what}" for ms, what in sorted(done)))
     out.append("")
-    if wrong := [t for t in of("text") if t["data"].get("role") != "scene" and FAULT.search(t["data"]["text"])]:
+    if wrong := [t for t in of("text") if t["data"].get("role") not in ("scene", "caption") and message(t)]:
         shown_for = lambda t: f"{clock(t['start'])} for {(t['end'] - t['start']) / 1000:.1f} s"
-        out.append(f"Looks like a message of a fault, first one first: {'; '.join(f'{shown_for(t)} “{shortest(t)}”' for t in wrong[:8])}" + f"; {len(wrong) - 8} more" * (len(wrong) > 8))
+        out.append(f"Looks like a message of a fault, first one first: {'; '.join(f'{shown_for(t)} “{message(t)}”' for t in wrong[:8])}" + f"; {len(wrong) - 8} more" * (len(wrong) > 8))
     if gaps:
         out.append(f"Not in these pictures, because nothing stood still: {', '.join(f'{clock(a)}-{clock(b)}' for a, b in gaps)}. To see it: pavfmt look VIDEO {clock(gaps[0][0])}-{clock(gaps[0][1])}")
     if not of("pointer"):
@@ -305,10 +306,9 @@ def steps(pack: Pack, folder: Path, paper: Path | None = None) -> str:
     return "\n".join([text.rstrip(), "", "All of them, small. Open it before you answer:", *overview([path for path, *_ in files], folder, place)])
 
 
-def shortest(text: dict) -> str:
-    """Of a text of several lines the one that tells of the fault."""
-    lines = [line for line in text["data"]["text"].split(" / ") if FAULT.search(line)]
-    return (lines or [text["data"]["text"]])[0][:120]
+def message(text: dict) -> str | None:
+    """Of a text of several lines the one that tells of a fault. A message is short: in an article such a word says nothing."""
+    return next((line for line in text["data"]["text"].split(" / ") if len(line) <= MESSAGE and FAULT.search(line)), None)
 
 
 def heading(on: list[dict], before: set[str], skip: np.ndarray, ratio: float) -> dict | None:

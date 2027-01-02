@@ -203,10 +203,10 @@ def test_what_no_picture_shows_is_told(tmp_path, monkeypatch):
     monkeypatch.setattr(steps, "is_page", lambda *_: True)
     monkeypatch.setattr(steps, "overview", lambda *_: [])
     flash = {"id": "t", "kind": "text", "start": 9000, "end": 9500, "conf": 1, "data": {"text": "New order / Saving failed (17)", "box": [0, 0, 9, 9], "role": "ui"}}
-    timeline = {"source": {"file": "a.mp4", "duration": 12000}, "events": [flash, flash | {"data": flash["data"] | {"text": "Terror of the seas, offliners"}}]}
+    timeline = {"source": {"file": "a.mp4", "duration": 12000}, "events": [flash, *(flash | {"data": flash["data"] | other} for other in ({"text": "Terror of the seas, offliners"}, {"text": "I cannot say how it ends", "role": "caption"}, {"text": "The first reader had an error of one letter in a hundred. " * 3}))]}
     told = steps.steps(SimpleNamespace(timeline=timeline, media=SimpleNamespace(width=960, height=540), folder=tmp_path), tmp_path)
     assert "nothing stood still: 0.00-4.00, 8.00-12.00." in told
-    assert "first one first: 9.00 for 0.5 s “Saving failed (17)”\n" in told  # and not the other one
+    assert "first one first: 9.00 for 0.5 s “Saving failed (17)”\n" in told  # and neither a name, nor what somebody says, nor an article
 
 
 def test_the_slides_come_as_one_file_too(tmp_path, monkeypatch):
