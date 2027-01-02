@@ -479,6 +479,18 @@ def test_what_an_ai_reads_first_is_short_enough():
     assert len(mcp.GUIDE.encode()) < 2000 and all(len(t["description"].encode()) < 500 for t in sent) and len(json.dumps(sent)) < 13_000
 
 
+def test_captions_take_a_stretch_names_and_a_file_of_the_user(tmp_path, monkeypatch):
+    for name in ("talk.mp4", "talk.de.srt"):
+        (tmp_path / name).touch()
+    monkeypatch.chdir(tmp_path)
+    options, rest = mcp.command("captions", {"video": "talk.mp4", "part": "0:45-1:20", "names": True})
+    assert options == ["--part=0:45-1:20", "--names"] and Path(rest[0]).name == "talk.mp4"
+    (own, new), _ = mcp.command("captions", {"video": "talk.mp4", "from": "talk.de.srt", "save": str(tmp_path / "de.mp4")})
+    assert own.startswith("--from=") and Path(own[7:]).is_absolute() and Path(own[7:]).samefile(tmp_path / "talk.de.srt") and new.startswith("--save=")
+    with pytest.raises(SystemExit, match="There is no file nowhere.srt"):
+        mcp.command("captions", {"video": "talk.mp4", "from": "nowhere.srt"})
+
+
 def test_a_rare_option_is_taken_though_the_list_does_not_name_it(tmp_path):
     (tmp_path / "talk.mp4").touch()
     video = str(tmp_path / "talk.mp4")
