@@ -1,0 +1,48 @@
+Penrosic Credit License 1.0
+SPDX-License-Identifier: LicenseRef-Penrosic-Credit-1.0
+
+In short. This summary helps you to read the license and does not replace it.
+
+- You may use, change, share and sell pavfmt for free, in commercial work too.
+- When others get pavfmt from you, or use something of yours that contains it or runs on it, credit Penrosic where they can read it.
+- What you make with pavfmt is yours and needs no credit. Use at home, inside your own organization and on a job for a client needs none either.
+- A version that you changed must say so, and must not pass for one by Penrosic.
+- There is no warranty.
+
+---
+
+Copyright (c) 2026-2027 Penrosic
+
+Redistribution and use in source and binary forms, with or without modification, are permitted provided that the following conditions are met:
+
+1. Redistributions of source code must retain the above copyright notice, this list of conditions and the following disclaimer.
+
+2. Redistributions in binary form must reproduce the above copyright notice, this list of conditions and the following disclaimer in the documentation and/or other materials provided with the distribution.
+
+3. Whoever gives this software to others, changed or not, or offers to others a product, an automated service or another work that contains this software or runs it to do its work, must give this credit:
+
+       Uses pavfmt by Penrosic, https://github.com/Penrosic/pavfmt
+
+   a. People must be able to read the credit, not only those who open a source file. It must stand in one place where those who receive or use the work would reasonably look for it, such as its README, documentation, about page, website or list of credits. The wording around it, its form, its size and its language are free, as long as both names and the address stay.
+
+   b. No credit is required for use in private or within one's own organization, nor when a person uses this software for work done for somebody else, such as an editor for a client. An automated service offered to others is not such work.
+
+4. Altered versions must be plainly marked as such, and must not be misrepresented as being the original software. Neither the name Penrosic nor the name pavfmt may be used to endorse or promote products derived from this software without specific prior written permission. The credit of condition 3 needs no such permission, nor does a true statement that a work uses this software or is derived from it.
+
+None of these conditions applies to what is made by running this software, such as descriptions, measurements, captions, films, web pages and reports, even where this software writes parts of itself into them.
+
+If anyone notifies you in writing that you have not complied with these conditions, you can keep your license by taking all practical steps to comply within 30 days after the notice. If you do not do so, your license ends immediately.
+
+Subject to the terms and conditions of this license, each copyright holder and contributor hereby grants to those receiving rights under this license a perpetual, worldwide, non-exclusive, no-charge, royalty-free, irrevocable (except for failure to satisfy the conditions of this license) patent license to make, have made, use, offer to sell, sell, import, and otherwise transfer this software, where such license applies only to those patent claims, already acquired or hereafter acquired, licensable by such copyright holder or contributor that are necessarily infringed by:
+
+(a) their Contribution(s) (the licensed copyrights of copyright holders and non-copyrightable additions of contributors, in source or binary form) alone; or
+
+(b) combination of their Contribution(s) with the work of authorship to which such Contribution(s) was added by such copyright holder or contributor, if, at the time the Contribution is added, such addition causes such combination to be necessarily infringed. The patent license shall not apply to any other combinations which include the Contribution.
+
+Except as expressly stated above, no rights or licenses from any copyright holder or contributor is granted under this license, whether expressly, by implication, estoppel or otherwise.
+
+Parts and models made by others, which this software contains or downloads, are not covered by this license and keep their own. They are listed in pavfmt/weights/NOTICE.md.
+
+DISCLAIMER
+
+THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS" AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDERS OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
