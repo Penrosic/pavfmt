@@ -417,6 +417,19 @@ def test_singing_without_words_is_a_maybe():
     assert list(speech.singing(starts, scores, words(("la", 6, 7, 1), ("le", 10, 11, 1)))) == []
 
 
+def test_a_song_of_which_only_a_part_was_read_says_so():
+    scores = np.zeros((28, 527))
+    scores[:, hearing.names().index("Music")] = 0.8
+    line = words(("la", 1, 2, 1), ("le", 2, 3.5, 1))
+    assert speech.wordless(np.arange(28), scores, line) == 0  # somebody talks over music
+    for w in line:
+        w.data["sung"] = True
+    assert speech.wordless(np.arange(28), scores, line) == 25
+    scores[10:] = 0  # the song is over
+    assert speech.wordless(np.arange(28), scores, line) == 7
+    assert speech.wordless(np.arange(28), scores, [*line, *words(("lo", 4.5, 9.5, 1))]) == 0
+
+
 def test_a_voice_on_one_side_alone_is_told():
     rate = hearing.RATE
     sound = np.random.default_rng(0).normal(size=(3 * rate, 2)) * 0.1

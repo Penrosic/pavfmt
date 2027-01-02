@@ -88,6 +88,9 @@ def run(job: Job) -> None:
     lines = list(sentences(words))
     if sounds and two is None:
         mark_sung(*sounds, lines)
+        if rest := wordless(*sounds, words):
+            what = f"sung words: {rest} s of the song are without any, and there may be more to hear there"
+            job.events.append(event("gap", 0, job.media.duration_ms / 1000, 1, 50, {"what": what}))
     usual = prosody.describe(words, curve)
     tones = prosody.tones(lines, curve)
     sides = one_sided(job.audio, words) if two is None else {w.speaker: "left" if back(w.start) == w.start else "right" for w in words}
@@ -522,12 +525,26 @@ def singing(starts: np.ndarray, scores: np.ndarray, words: list[Word]) -> Iterat
     sung = vocal(scores)
     seconds = np.arange(0, starts[-1] + 3)
     likely = np.array([sung[(starts <= t) & (t < starts + 3)].mean() for t in seconds])
-    free = np.ones(len(seconds), bool)
-    for w in words:  # with a second on each side
-        free[max(0, floor(w.start) - 1) : ceil(w.end) + 1] = False
-    for a, b in runs((likely > 0.2) & free):
+    for a, b in runs((likely > 0.2) & unread(words, len(seconds))):
         if b - a >= 3:
             yield float(a), float(b), 0.6
+
+
+def unread(words: list[Word], seconds: int) -> np.ndarray:
+    """Which seconds are without a word, and not beside one either."""
+    free = np.ones(seconds, bool)
+    for w in words:
+        free[max(0, floor(w.start) - 1) : ceil(w.end) + 1] = False
+    return free
+
+
+def wordless(starts: np.ndarray, scores: np.ndarray, words: list[Word]) -> int:
+    """Seconds of a song, in stretches of 3 or more, in which no word was read though words are sung elsewhere in it."""
+    if not any("sung" in w.data for w in words):
+        return 0
+    middle = starts[scores[:, hearing.names().index("Music")] > 0.5].astype(int) + 1  # of its 3 s
+    free = unread(words, int(starts[-1]) + 3)
+    return sum(int(b - a) for a, b in runs(np.isin(np.arange(len(free)), [middle - 1, middle, middle + 1]) & free) if b - a >= 3)
 
 
 def one_sided(sound: np.ndarray, words: list[Word]) -> dict[int, str]:
