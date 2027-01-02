@@ -17,6 +17,7 @@ from threading import Lock
 from typing import TYPE_CHECKING
 
 from . import brief
+from .times import told
 
 if TYPE_CHECKING:  # reading a pack must not wait for the video libraries
     from collections.abc import Iterator
@@ -183,13 +184,15 @@ def describe_source(job: Job, folder: Path, stages: list[str]) -> dict:
     } | job.once(identity) | ({"track": media.track} if media.track else {}) | ({} if media.has_picture else {"picture": False}) | ({"part": list(job.media.part)} if job.media is not media else {})
 
 
-def wordless(timeline: dict) -> str:
-    """What to say where a command needs words and there are none: nobody talks, or nobody listened."""
+def wordless(timeline: dict, asked: tuple[float, float] | None = None) -> str:
+    """What to say where a command needs words and there are none: nobody talks, all through or in the part that was `asked` for or measured, or nobody listened."""
     source = timeline["source"]
     if not source["sound"]:
         return f"{source['file']} has no sound."
     if {"speech", "heard"} & set(source.get("measured", ["speech"])):
-        return f"Nobody talks in {source['file']}, as measured."
+        where = f" from {' to '.join(map(told, asked or source['part']))}" if asked or "part" in source else ""
+        rest = " Only that part was measured, the rest is not known: `pavfmt VIDEO` measures it." if "part" in source else ""
+        return f"Nobody talks in {source['file']}{where}, as measured.{rest}"
     why = [w for w in timeline["warnings"] if re.search("^A voice is heard|^The sound could not be read|^Measuring (speech|what is said)", w)]
     return " ".join([f"What is said in {source['file']} was not measured.", *why])
 

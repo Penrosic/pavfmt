@@ -401,7 +401,7 @@ def save(pack: Pack, kind: str | None, fixes: list[str] = [], out: Path | None =
     else:
         cues = few(talk, length) if kind == "ass" and look == "words" else captions(talk, line_of(size), length)
     if not cues:
-        raise SystemExit(f"{wordless(pack.timeline)} There is nothing to write down: say so to the user.")
+        raise SystemExit(wordless(pack.timeline, part) + (" There is nothing to write down: say so to the user." if "part" not in source else ""))
     made = {"srt": srt, "vtt": vtt}[kind](cues) if kind in ("srt", "vtt") else transcript(events) if kind == "txt" else ass(cues, size, look, place)
     from .film import new, put, stays
 

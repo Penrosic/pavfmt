@@ -19,7 +19,7 @@ import numpy as np
 from .brief import clock, listed, many
 from .captions import SIGN, SIGNS, STOPS, Unit, joined, letters, misheard, ordered, rebuilt, reworded, sound, units, unsure
 from .core import Event, Job
-from .pack import Pack, number, write
+from .pack import Pack, number, wordless, write
 
 FOLDER, TYPED = "words", "typed.txt"  # where a pack keeps what it was given, and what was typed into the command
 RUN, FITS = 3, 0.25  # words in a row that count as the same text, and the least share of the letters of the shorter one, script or voice, that must lie in such runs
@@ -96,6 +96,8 @@ def words(pack: Pack, files: list[str], sure: bool = False) -> str:
     """Puts the words of a finished pack right. `sure`: what nobody says changes nothing."""
     texts, timeline = taken(files), pack.timeline
     events = [Event(**e) for e in timeline["events"]]
+    if not any(e.kind == "word" for e in events):
+        raise SystemExit(wordless(timeline))
     told = {t["file"]: t for t in timeline.get("words", [])}
     for name, text in texts.items():
         try:

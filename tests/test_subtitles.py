@@ -324,6 +324,21 @@ def test_captions_as_a_track_leave_picture_and_sound_as_they_are(tmp_path, capsy
             main(["captions", str(source.path), *more])
 
 
+def test_no_words_in_a_part_say_nothing_of_the_rest(tmp_path, capsys):
+    source = film(tmp_path / "a.mp4", 25, seconds=2)
+    pack = pack_of(source, said("We wait here.", 1500), "a.mp4.pavfmt")
+    with pytest.raises(SystemExit) as told:
+        main(["captions", str(source.path), "--part", "0.2-1.2"])
+    assert str(told.value) == "Nobody talks in a.mp4 from 0:00.2 to 0:01.2, as measured. There is nothing to write down: say so to the user."
+    pack.timeline |= {"events": [], "source": pack.timeline["source"] | {"part": [200, 1200]}}
+    pack.save()
+    only = "Nobody talks in a.mp4 from 0:00.2 to 0:01.2, as measured. Only that part was measured, the rest is not known: `pavfmt VIDEO` measures it."
+    for command in (["captions"], ["talk"], ["words", "Tamsin"]):
+        with pytest.raises(SystemExit) as told:
+            main([command[0], str(pack.folder), *command[1:]])
+        assert str(told.value) == only
+
+
 def test_repeats_stay_in_captions_and_are_said_with_their_times(tmp_path, capsys):
     source = film(tmp_path / "a.mp4", 25, seconds=70)
     pack_of(source, said("She went went back inside.", 62000), "a.mp4.pavfmt")
