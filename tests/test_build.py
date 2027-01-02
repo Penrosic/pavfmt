@@ -108,6 +108,49 @@ def words(start, **more):
 
 
 @needs_font
+def test_nothing_is_left_of_a_text_while_it_comes_out_of_a_blur_and_goes_into_one(tmp_path, monkeypatch):
+    monkeypatch.setattr(lettering, "faces", lambda: FEW)
+
+    def blurred(image, n):
+        if not 8 <= n < 26:
+            return image
+        alone = np.array(written(lambda _: 40)(Image.new("RGB", image.size), n))
+        far = max(12 - n, n - 21, 0)
+        light = cv2.GaussianBlur(alone, (0, 0), 1.5 * far) if far else alone
+        seen = (light[..., :1] / 255) * (1 - far / 6)
+        return (np.asarray(image) * (1 - seen) + 255 * seen).astype(np.uint8)
+
+    pack = made(tmp_path, blurred, [words(400, enter="blur", exit="blur", enter_ms=200, exit_ms=200) | {"end": 1300}])
+    build(str(pack.folder))
+    scene, film = read(pack)
+    assert [t["text"] for t in scene["texts"]] == ["Say more"]
+    assert max(np.abs(f[60:100, 30:210].astype(int) - GROUND[60:100, 30:210]).mean() for f in film) < 6
+
+
+@needs_font
+def test_a_text_that_hides_its_ground_all_the_time_after_a_cut_stays_in_the_picture(tmp_path, monkeypatch):
+    monkeypatch.setattr(lettering, "faces", lambda: FEW)
+    title = written(lambda n: 40 if n >= 2 else 0)
+    pack = made(tmp_path, lambda image, n: title(image if n < 18 else Image.fromarray(GROUND[:, ::-1].copy()), n), [words(100), event("shot", 900, 1500, id="S02", n=2)])
+    pack.timeline["events"][0]["end"] = 900
+    said = build(str(pack.folder))
+    assert "texts" not in read(pack)[0] or not read(pack)[0]["texts"]
+    assert "Still part of the picture, because they could not be taken out cleanly: Say more 0.10-1.50." in said
+
+
+@needs_font
+def test_a_title_takes_no_move_from_the_picture_before_the_cut(tmp_path, monkeypatch):
+    monkeypatch.setattr(lettering, "faces", lambda: FEW)
+    title = written(lambda n: 40 if 8 <= n < 26 else 0)
+    zoomed = event("move", 100, 380, id="move1", box_from=[40, 66, 160, 34], box_to=[30, 60, 180, 46], ease="linear", curve=["linear"])
+    pack = made(tmp_path, title, [words(400) | {"end": 1300}, zoomed, event("shot", 400, 1500, id="S02", n=2)])
+    pack.timeline["events"][0]["end"] = 400
+    build(str(pack.folder))
+    (text,) = read(pack)[0]["texts"]
+    assert text["start"] == 0.4 and "moves" not in text
+
+
+@needs_font
 def test_a_text_is_live_in_its_font_size_and_place(tmp_path, monkeypatch):
     monkeypatch.setattr(lettering, "faces", lambda: FEW)  # all of them take seconds
     pack = made(tmp_path, written(lambda n: 40 if n >= 8 else 0), [words(400)])
@@ -226,8 +269,14 @@ def test_what_was_misread_is_put_right_before_it_is_drawn(tmp_path, monkeypatch)
     wrong["data"]["text"] = "Sav m0re"
     pack = made(tmp_path, written(lambda n: 40 if n >= 8 else 0), [wrong])
     assert '--fix "read=as it is"' in build(str(pack.folder))
+    pack.timeline["events"][1]["data"]["text"] = "Say more"
+    pack.save()
+    told = build(str(pack.folder), None, ["Say more=Nora Tiller"])
+    assert "1 text (“Say more”)" in told and "Not done: “Nora Tiller” does not stand in the picture" in told
+    pack.timeline["events"][1]["data"]["text"] = "Sav m0re"
+    pack.save()
     main(["build", str(pack.folder), "--fix", "sav m0re=Say more"])
-    assert [t["text"] for t in read(pack, "html-2")[0]["texts"]] == ["Say more"]
+    assert [t["text"] for t in read(pack, "html-3")[0]["texts"]] == ["Say more"]
     with pytest.raises(SystemExit, match="Read were: “Sav m0re”"):
         build(str(pack.folder), None, ["Summer=Winter"])
 

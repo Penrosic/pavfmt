@@ -19,7 +19,7 @@ from pathlib import Path
 import numpy as np
 from PIL import Image
 
-from .brief import UNSURE, clock, many, named, span, tell
+from .brief import UNSURE, clock, listed, many, named, span, tell
 from .standin import Film
 from .layers import Layer, Scene, camera_move, move_of
 from .notes import inside
@@ -242,7 +242,7 @@ def mended(events: list[dict], fixes: list[str]) -> list[dict]:
             known = ", ".join(dict.fromkeys(f"“{named(e['data']['text'])}”" for e in texts[:40]))
             raise SystemExit(f"--fix {fix}: give the whole text as it was read and as it is, such as \"Sumer sale=Summer sale\". Read were: {known or 'none'}.")
         right |= {e["id"]: should for e in hit}
-    return [e | {"data": {k: v for k, v in e["data"].items() if k != "words"} | {"text": right[e["id"]]}} if e["id"] in right else e for e in events]
+    return [e | {"data": {k: v for k, v in e["data"].items() if k != "words"} | {"text": right[e["id"]], "read": e["data"]["text"]}} if e["id"] in right else e for e in events]
 
 
 def build(given: str, stretch: str | None = None, fixes: list[str] = ()) -> str:
@@ -263,6 +263,9 @@ def build(given: str, stretch: str | None = None, fixes: list[str] = ()) -> str:
     start = float(media.times[max(0, int(np.searchsorted(media.times, start + 0.5, side="right")) - 1)])
     scene = Scene(pack, start, end)
     film = Film(scene)
+    if odd := {e["data"]["text"] for e in baked(scene) if "read" in e["data"]}:  # its letters are others: without the fix the text may be live
+        fitting = [fix for fix in fixes if fix.partition("=")[2].strip() not in odd]
+        return build(given, stretch, fitting) + f"\nNot done: {listed([f'“{named(text)}”' for text in sorted(odd)])} does not stand in the picture, and --fix is for a text that was misread. The page has the text as it was read. Other words go into `texts` of the page, where the text is live. One that is part of the picture cannot be changed here: tell the user."
     folder = free(pack.folder / "build" / "html")
     film.write(folder / "film.mp4")
     writer = Writer(scene, film)
@@ -280,10 +283,15 @@ def build(given: str, stretch: str | None = None, fixes: list[str] = ()) -> str:
     return report(folder, scene, told, files)
 
 
+def baked(scene: Scene) -> list[dict]:
+    """The texts that stay in the picture."""
+    return [e for e in scene.left if e["kind"] == "text" and e["start"] < scene.end - 1 and e["end"] > scene.start + 1]
+
+
 def report(folder: Path, scene: Scene, told: dict, files: dict) -> str:
     """What was made, what in it is live, and what the reader should do next."""
     live = [x for x in scene.layers if x.text], [x for x in scene.layers if not x.text]
-    baked = [e for e in scene.left if e["kind"] == "text" and e["start"] < scene.end - 1 and e["end"] > scene.start + 1]
+    stay = baked(scene)
     main = folder / "index.html"
     size = sum(len(content) for content in files.values()) / 1e6
     lines = [f"{main} · {told['length'][1]:.2f} s from {clock(scene.start)}, {scene.size[0]}x{scene.size[1]}, {told['fps'][1]:g} frames a second, {size:.1f} MB"]
@@ -293,9 +301,9 @@ def report(folder: Path, scene: Scene, told: dict, files: dict) -> str:
     words = ", ".join(f"“{named(x.event['data']['text'])}”" for x in live[0][:12]) + f" and {len(live[0]) - 12} more" * (len(live[0]) > 12)
     cut = ", ".join(f"{x.event['id']} at {x.box[0]:.0f},{x.box[1]:.0f}, {x.box[2]:.0f}x{x.box[3]:.0f} px" for x in live[1][:6]) + f" and {len(live[1]) - 6} more" * (len(live[1]) > 6)
     lines.append(f"Drawn live, yours to change: {many(len(live[0]), 'text')}{f' ({words})' * bool(words)}, {many(len(live[1]), 'thing')} cut out of the picture with their moves{f' ({cut})' * bool(cut)}.")
-    if baked:
-        names = ", ".join(f"{named(e['data']['text'])} {span(e)}" for e in baked[:6])
-        lines.append(f"Still part of the picture, because they could not be taken out cleanly: {names}{f' and {len(baked) - 6} more' if len(baked) > 6 else ''}.")
+    if stay:
+        names = ", ".join(f"{named(e['data']['text'])} {span(e)}" for e in stay[:6])
+        lines.append(f"Still part of the picture, because they could not be taken out cleanly: {names}{f' and {len(stay) - 6} more' if len(stay) > 6 else ''}.")
         lines.append('A text that was misread cannot be drawn. Compare these with the picture, and build again with what was misread put right: --fix "read=as it is"')
     if not live[0] and not live[1]:
         lines.append("So there is hardly anything to change in it. To draw it anew from the measured numbers: pavfmt help rebuild")

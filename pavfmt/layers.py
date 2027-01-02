@@ -108,6 +108,11 @@ class Layer:
             seen *= 1 - share(t, self.end - self.exit["lasts"], self.end)
         return seen
 
+    def blurred(self, t: float) -> bool:
+        """Whether it comes out of a blur at t, or goes into one. Its letters then reach further."""
+        sides = (self.enter, t, self.start + (self.enter or {}).get("lasts", 0)), (self.exit, self.end - (self.exit or {}).get("lasts", 0), t)
+        return any(how and how["style"] == "blur" and early < late for how, early, late in sides)
+
     def matrix(self, t: float, view: np.ndarray, pose=None) -> np.ndarray:
         """Takes its place at rest to its place at t. `view` is what the edit's camera does then."""
         dx, dy, scale, turn = self.pose(t) if pose is None else pose
@@ -178,7 +183,7 @@ class Scene:
         found = []
         self.taken = set()  # moves that belong to a text
         for e in self.of("text", around=True):
-            d, shot = e["data"], self.shot_at(e["start"])
+            d, shot, last = e["data"], self.shot_at(e["start"]), self.shot_at(e["end"] - 1)
             comes, goes = e["start"] > shot["start"] + 100, e["end"] < shot["end"] - 100
             if d.get("role") not in LAID and not (d.get("role") == "ui" and (comes or goes)) or "counts" in d or "scrolls" in d:
                 continue
@@ -194,6 +199,8 @@ class Scene:
                 own = m["data"].get("what") == f"“{d['text']}”"
                 places = [m["data"][k] for k in ("box_from", "box_to", "box") if k in m["data"]]
                 near = all(overlap(p, d["box"]) > 0.7 and p[2] < 2 * d["box"][2] and p[3] < 2.5 * d["box"][3] for p in places)
+                if m["end"] < shot["start"] + 1 or m["start"] > last["end"] - 1:
+                    continue  # of a picture before or after
                 if not (own or near) or not e["start"] - 250 < max(m["start"], m["end"] - 1) < e["end"] + 250:
                     continue
                 self.taken.add(m["id"])

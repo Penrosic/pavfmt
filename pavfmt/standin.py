@@ -484,6 +484,8 @@ class Film:
 
     def free_to_see(self, layer: Layer, shot: dict, looks: list[Look], layers: list[Layer]) -> bool:
         """Does nothing that stays in the picture ever lie over it? Live layers are drawn above all of that."""
+        if shot["id"] not in layer.plates:
+            return False  # all the time something lies over it there, or it hides its own ground
         box, layer.box = layer.box, layer.seat
         over = [x for x in layers if x is not layer]
         wrong = [self.apart(layer, shot, x, over=over)[2] for x in looks if layer.there(x.ms) == 1 and layer.rest <= x.ms < self.scene.end and not any(m["start"] < x.ms < m["end"] for m in layer.moves)]
@@ -584,7 +586,8 @@ class Film:
             if layer.text:
                 put = shift((-x, -y)) @ screen.place(layer, t) @ shift(layer.corner)
                 ink = cv2.warpAffine(layer.marks.astype(np.uint8) * 255, put[:2].astype(np.float32), (w, h)) > 60
-                ink = cv2.dilate(ink.astype(np.uint8), np.ones((3, 3), np.uint8), iterations=max(1, round(layer.words["bold"] * screen.k)))
+                soft = 0.5 * layer.event["data"]["height"] if layer.blurred(t) else 0
+                ink = cv2.dilate(ink.astype(np.uint8), np.ones((3, 3), np.uint8), iterations=max(1, round((layer.words["bold"] + soft) * screen.k)))
             if plate and step is not None:
                 behind = plate.at(screen.path(step, self.small), (x, y, w, h))
                 edge = np.ones((h, w), bool)
