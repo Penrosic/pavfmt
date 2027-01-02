@@ -26,6 +26,8 @@ SCHEMA = 4  # one more whenever older packs lack something: their videos are mea
 
 PATIENCE = 1.0  # s. So long a file that another program has open is tried again: a virus scanner or a cloud folder lets go of it soon
 
+BREAK = re.compile(r"\\\\|\\[nrf]|\\u(?:000[a-d]|001[c-e]|0085|202[89])|[\x85\u2028\u2029]", re.I)  # as JSON writes them, and "\\\\" to pass over it
+
 
 def tool() -> str:
     from importlib.metadata import version
@@ -182,7 +184,8 @@ class Pack:
 
     def _read(self) -> dict:
         try:
-            found = json.loads((self.folder / "timeline.json").read_text("utf-8"))
+            # No text measured has a line break. In the pack of a stranger one could pass off a text as a part of the brief.
+            found = json.loads(BREAK.sub(lambda m: m[0] if m[0] == "\\\\" else " ", (self.folder / "timeline.json").read_text("utf-8")))
             if found["version"] <= SCHEMA and {"file", "path", "duration"} <= found["source"].keys() and all("data" in e for e in found["events"]) and all(map(within, found.get("pictures", []))):
                 return found
         except (OSError, ValueError, KeyError, TypeError):

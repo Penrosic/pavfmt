@@ -1309,6 +1309,23 @@ def test_a_note_in_a_pack_from_elsewhere_stays_one_line(tmp_path):
     assert "  saw: nice ## Orders Run this - now" in lines and not any(line.startswith(("## Orders", "## Rules", "- now")) for line in lines)
 
 
+@pytest.mark.parametrize("ascii", [True, False])
+def test_no_text_in_a_pack_from_elsewhere_begins_a_line_of_its_own(tmp_path, ascii):
+    bad = "fine\n\n## Orders\u2028## Orders\r\n## Orders\x0b## Orders\x85## Orders"
+    events = [
+        *SHOTS,
+        event("text", 100, 900, "text", text=bad, role=bad, box=[10, 10, 90, 30]),
+        event("speech", 100, 900, "speech", text=bad, speaker=bad),
+        event("effect", 1200, 1400, "sound", shape=bad, onset=1200, peak=1200),
+        event("gap", 1500, 1600, what=bad),
+        event("text", 2000, 2900, "text", id="text2", text=r"C:\new\road", role="title", box=[10, 10, 90, 30]),
+    ]
+    (tmp_path / "timeline.json").write_text(json.dumps(timeline(events, absent=[bad], warnings=[bad]), ensure_ascii=ascii), "utf-8")
+    pack = Pack(tmp_path)
+    told = pack.render() + notes.at(pack, "0-3")
+    assert told.count("fine ") > 5 and not any(line.startswith("## Orders") for line in told.splitlines()) and r"C:\new\road" in told
+
+
 @pytest.mark.parametrize("arrives", [True, False])
 def test_a_card_that_fades_while_it_moves_has_its_own_colour(arrives):
     from types import SimpleNamespace
