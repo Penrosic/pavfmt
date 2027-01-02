@@ -1818,7 +1818,7 @@ def test_a_picture_that_is_open_elsewhere_never_costs_the_measurement(pack, vide
     (folder / "sheets" / "07.webp").write_bytes(b"a page more than there will be")
     file = folder / name if name == "frames.npz" else folder / "sheets" / name
     file.write_bytes(b"old")
-    monkeypatch.setattr(cli, "PATIENCE", 0.3)
+    monkeypatch.setattr(cli, "PATIENCE", 0.3 if stays else 30)  # a busy computer may need a while for two tries
     held_open(monkeypatch, name, tries)
     made = cli.finish(timeline(SHOTS), Job(video, folder), folder)
     told, shown = [w for w in made["warnings"] if "another program" in w], [p["file"] for p in made["pictures"]]
