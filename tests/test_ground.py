@@ -116,3 +116,24 @@ def test_what_the_ground_saw_standing_is_not_brought_back_by_the_first_witness()
         s.looks = [look(rests)]
         s.looks[0].step = np.array([40.0, 0, 0, 0])
         assert len(motion._agreed(s, list(passes), [], path)) == told
+
+
+class Frames(SimpleNamespace):
+    def __len__(self):
+        return len(self.ms)
+
+
+def test_a_view_that_looks_to_and_fro_is_no_hand_that_sways():
+    """As on a playing field: every turn is as large as the others, and none is a tremble."""
+    s = Frames(ms=np.arange(160) * 40.0, w=480, h=270, moved=lambda a, b: 999)
+    frames = np.arange(160)
+
+    def told(size, wild=False):
+        line = size * np.clip(np.abs((frames % 40) - 20) / 10 - 0.5, 0, 1)
+        swings = np.abs(np.diff(line[motion._turns(line, 2)]))
+        return motion._ways(s, "x", line, swings, 24.0, wild, True)
+
+    assert len(told(150)) >= 6 and told(40) == []
+    assert len(told(150, wild=True)) >= 6 and told(40, wild=True) == []  # also where a jerk was seen
+    away = 2.0 * frames  # slowly out of the picture, no stroke of it large enough
+    assert motion._ways(s, "zoom", away, np.zeros(1), 24.0, True, True) == [(0, 159)]

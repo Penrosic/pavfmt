@@ -1717,13 +1717,14 @@ def _lines(s: Stretch, job: Job) -> tuple:
 
 def _ways(s: Stretch, k: str, line: np.ndarray, swings: np.ndarray, least: float, wild: bool, sways: bool) -> list[tuple[int, int]]:
     """The stretches in which a line goes one way, far enough and not as part of a swaying hand."""
-    if wild:
-        found = [(0, len(s) - 1)] if abs(line[-1] - line[0]) > 2 * least else []
-    else:
-        found = _strokes(line, s.ms, 0.25 * least, least, 0, len(s) - 1)
-    others = np.sort(swings)[:-1]
     far = lambda a, b: abs(float(line[b] - line[a]))
-    return [(a, b) for a, b in found if not (sways and len(others) > 2 and far(a, b) < 2.5 * np.percentile(others, 75) or k in "xy" and s.moved(a, b) < 0.3 * far(a, b))]
+    large = 0.3 * min(s.w, s.h) if k in "xy" else np.inf  # no hand sways by a third of the picture
+    found = _strokes(line, s.ms, 0.25 * least, least, 0, len(s) - 1)
+    if wild:
+        found = [(a, b) for a, b in found if far(a, b) >= large] or ([(0, len(s) - 1)] if far(0, len(s) - 1) > 2 * least else [])
+    others = np.sort(swings)[:-1]
+    sway = min(2.5 * np.percentile(others, 75), large) if sways and len(others) > 2 else 0
+    return [(a, b) for a, b in found if far(a, b) >= sway and not (k in "xy" and s.moved(a, b) < 0.3 * far(a, b))]
 
 
 def _first_sight(s: Stretch, job: Job) -> list[Event]:
@@ -1743,7 +1744,7 @@ def _first_sight(s: Stretch, job: Job) -> list[Event]:
                 continue
             if k == "zoom" and amount > 1.15 and one is not None and one < 0.35:
                 move = {"zoom_in": "forward", "zoom_out": "back"}[move]
-            out.append(_event("camera", s.ms[a], s.ms[b], 0.5, 200, move=move, **({} if move in ("forward", "back") else {"amount": round(float(amount), 3)}), made_by="unknown", evidence="seen from frame to frame only"))
+            out.append(_event("camera", s.ms[a], s.ms[b], 0.5, 200, move=move, **{"grows" if move in ("forward", "back") else "amount": round(float(amount), 3)}, made_by="unknown", evidence="seen from frame to frame only"))
     return out
 
 
@@ -1822,7 +1823,7 @@ def _camera(s: Stretch, job: Job) -> tuple[list[Event], bool]:
     for e in events:
         if id(e) in walks:
             way = "forward" if e.data["move"] == "zoom_in" else "back"
-            e.data = {"move": way, "made_by": "camera", "evidence": "near things grow faster than far ones", "or": "a zoom"}
+            e.data = {"move": way, "grows": e.data["amount"], "made_by": "camera", "evidence": "near things grow faster than far ones", "or": "a zoom"}
     through = _through(s, deep)
     for a, b in () if sways else stood:
         s.hold(a, b)
