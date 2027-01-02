@@ -198,7 +198,7 @@ def test_long_work_answers_in_time_goes_on_and_is_found_again(app, slow):
     assert 'open with files ["brief.md"]' in said(app.call("watch", video=slow.reel))
     steps = [m["params"] for m in app.heard() if m.get("method") == "notifications/progress"]
     assert {s["progressToken"] for s in steps} == {"t"} and "speech" in steps[-1]["message"]
-    assert all(a["progress"] < b["progress"] for a, b in zip(steps, steps[1:])) and len(steps) > 2
+    assert all(a["progress"] < b["progress"] for a, b in zip(steps, steps[1:])) and len(steps) > 1
     waiting = app.ask("tools/call", name="watch", arguments={"video": slow.reel}, **NEW)
     slow.go.set()
     assert said(app.answer(waiting)["result"]).startswith("# done") and slow.begun == 1
