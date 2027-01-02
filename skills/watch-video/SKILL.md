@@ -45,7 +45,7 @@ Run the line as it stands. It first prints how to do that job well.
 | it rebuilt, one like it with other words, as a web page or mp4 | `pavfmt help build; pavfmt build VIDEO 2-7` |
 | the numbers to rebuild it elsewhere: easing as CSS, a spec for After Effects | `pavfmt rebuild VIDEO` |
 
-Every command first measures a new video, in one to two times its length, and keeps all in the folder `VIDEO.pavfmt`, called PACK. Give it ten minutes for up to five of video. Longer: run it in the background and answer once it has ended; over two minutes, PACK soon holds a first brief to read while you wait. Cut off, it goes on where it was.
+Every command first measures a new video, in about twice its length, and keeps all in the folder `VIDEO.pavfmt`, called PACK. Give it ten minutes for up to five of video. Longer: run it in the background and answer once it has ended; over two minutes, PACK soon holds a first brief to read while you wait. Cut off, it goes on where it was.
 
 ## 1. A question about a video
 
