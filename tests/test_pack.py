@@ -420,6 +420,15 @@ def test_diff_and_listen_write_their_files(pack):
     assert {f.name for f in (pack.folder / "look").iterdir()} >= {"1.40_1.60_diff.webp", "sound_0.50-2.00.webp", "sound_0.50-2.00.wav"}
 
 
+def test_once_all_shots_are_described_nobody_is_sent_to_the_pictures():
+    page = {"file": "sheets/01.webp", "kind": "sheets", "start": 0, "end": 3000, "tokens": 900}
+    note = lambda target: {"target": target, "start": 0, "end": 900, "from": "", "text": "a cook at a stove"}
+    told = lambda *targets: brief.render(timeline(SHOTS, pictures=[page]), [note(t) for t in targets])
+    assert "stands in the pictures, not in this text" in told() and "sheets/01.webp: open now" in told()
+    assert "as `saw`: 1 of 2 shots" in told("S01") and "open now" in told("S01")
+    assert "2 of 2 shots" in told("S01-S02") and "sheets/01.webp: open for what `saw` leaves open" in told("S01-S02")
+
+
 def test_notes_reach_the_brief_and_unsupported_ones_do_not(pack, tmp_path):
     lines = tmp_path / "notes.txt"
     lines.write_text("S01 | sheets/01.webp | A plain grey wall\nS02 | stills/S01.webp | wrong picture\n1.4-2.0 | sheets/01.webp | The bar slides down\n", "utf-8")

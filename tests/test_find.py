@@ -138,7 +138,7 @@ def noted(pack: Pack, *lines: str) -> tuple[str, str]:
 
 def test_what_was_seen_is_written_down_in_one_command(shelf, capsys, monkeypatch):
     folder = shelf / "bakery.mp4.pavfmt"
-    assert "Nobody has written down yet what is seen" in (folder / "brief.md").read_text("utf-8")
+    assert "Who and what is seen stands in the pictures, not in this text" in (folder / "brief.md").read_text("utf-8")
     main(["note", str(folder), "A baker shows her shop, filmed by hand", "S1 A woman in a green apron lifts a kettle", "shot 2: An empty street in the rain"])
     assert capsys.readouterr().out.startswith("3 saved: the video, S01, S02.")
     brief = (folder / "brief.md").read_text("utf-8")

@@ -695,9 +695,14 @@ class Brief:
         said = Counter(a["said"] for a in self.timeline.get("answers", []))
         settled = f" {many(said.total(), 'doubt')} settled by a reader who looked: {said['yes']} yes, {said['no']} no." if said else ""
         if not self.findings:
-            return "Nobody has written down yet what is seen. When you have looked, do it for all who come after you: `pavfmt note PACK \"what the video is\" \"S01 what is seen\" \"S02-S04 ...\"`." + settled
+            return "Who and what is seen stands in the pictures, not in this text. Once you have looked, write it down, then nobody after you needs the pictures: `pavfmt note PACK \"what the video is\" \"S01 who, in what clothes, where, what they do from first to last, words that are missing here\" \"S02-S04 ...\"`." + settled
+        return f"Described by a reader who looked, as `saw`: {len(self.described)} of {many(len(self.shots), 'shot')}." + settled
+
+    @cached_property
+    def described(self) -> list[dict]:
+        """The shots somebody has written about."""
         seen = told(self.findings.values())
-        return f"Described by a reader who looked: {sum(s['id'] in seen for s in self.shots)} of {many(len(self.shots), 'shot')}." + settled
+        return [s for s in self.shots if s["id"] in seen]
 
     def how(self) -> str:
         """How to read the brief, without what this one does not hold."""
@@ -745,8 +750,8 @@ class Brief:
 
     def files(self) -> str:
         about = {
-            "sheets": f"{'the whole video at a glance' if self.overview else 'open those that show your moment' if self.is_part else 'open now, all in one step'}: what is seen, its time above, what is said meanwhile below",
-            "stills": "one full-size frame per shot",
+            "sheets": f"{'the whole video at a glance' if self.overview else 'open for what `saw` leaves open' if len(self.described) == len(self.shots) else 'open those that show your moment' if self.is_part else 'open now, all in one step'}. Above each frame is its time",
+            "stills": "a full-size frame of each shot",
         }
         rows = []
         groups = defaultdict(list)
