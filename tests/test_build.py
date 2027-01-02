@@ -203,29 +203,6 @@ def test_what_was_misread_is_put_right_before_it_is_drawn(tmp_path, monkeypatch)
         build(str(pack.folder), None, ["Summer=Winter"])
 
 
-def test_other_words_take_the_place_of_those_in_the_picture_though_their_font_is_not_known(tmp_path, monkeypatch):
-    monkeypatch.setattr(lettering, "faces", lambda: FEW)
-
-    def odd(image, n):
-        """Letters of thin strokes that no font here has, while the ground goes on."""
-        return cv2.putText(np.array(image), "SABER", (60, 95), cv2.FONT_HERSHEY_SCRIPT_COMPLEX, 1.3, (255, 255, 255), 2, cv2.LINE_AA) if 8 <= n < 24 else image
-
-    sign = words(400)
-    sign["end"] = 1200
-    sign["data"] |= {"text": "SABER", "box": [52, 60, 140, 45], "role": "scene"}
-    pack = made(tmp_path, odd, [sign])
-    assert "0 texts" in build(str(pack.folder))  # as before: it is not the same font
-    main(["build", str(pack.folder), "--instead", "saber=Copper kettles from Ajmer"])
-    scene, film = read(pack, "html-2")
-    (text,) = scene["texts"]
-    assert text["text"] == "Copper kettles from Ajmer" and text["start"] == 0.4 and "words" not in text
-    font = lettering.face(*next(f for f in FEW if lettering.face(*f).getname()[0] == text["font"]))
-    assert font.getlength(text["text"]) * text["size"] / 100 <= W
-    assert np.abs(film[16].astype(int) - GROUND).mean() < 7  # the old words are gone
-    with pytest.raises(SystemExit, match="Read were: “SABER”"):
-        main(["build", str(pack.folder), "--instead", "Katana=Kettle"])
-
-
 @needs_font
 def test_what_lies_over_a_text_after_the_stretch_keeps_it_from_nothing(tmp_path, monkeypatch):
     monkeypatch.setattr(lettering, "faces", lambda: FEW)

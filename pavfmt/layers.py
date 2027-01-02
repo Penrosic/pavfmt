@@ -85,11 +85,6 @@ class Layer:
     good: bool = True  # it can be drawn live
 
     @property
-    def wished(self) -> bool:
-        """The user wants other words there: then it is taken out as well as it can be, and nobody can hold the font against the original."""
-        return "instead" in self.event["data"]
-
-    @property
     def text(self) -> bool:
         return self.event["kind"] == "text"
 
@@ -185,7 +180,7 @@ class Scene:
         for e in self.of("text", around=True):
             d, shot = e["data"], self.shot_at(e["start"])
             comes, goes = e["start"] > shot["start"] + 100, e["end"] < shot["end"] - 100
-            if "instead" not in d and (d.get("role") not in LAID and not (d.get("role") == "ui" and (comes or goes)) or "counts" in d) or "scrolls" in d:
+            if d.get("role") not in LAID and not (d.get("role") == "ui" and (comes or goes)) or "counts" in d or "scrolls" in d:
                 continue
             into, out = ({"style": d.get(side, "cut"), "lasts": d.get(f"{side}_ms", 0)} for side in ("enter", "exit"))
             layer = Layer(e, e["start"], e["end"], list(d["box"]), 0, enter=into, exit=out)
@@ -214,7 +209,7 @@ class Scene:
             if begun < here[1] and done > here[0]:
                 begun, done = max(begun, here[0]), min(done, here[1])
             words = [w for w in d.get("words") or [] if w["start"] < self.end]
-            if "instead" not in d and words and max(w["start"] for w in words) < done - 2 * self.tick:  # one that comes when the text leaves was misread
+            if words and max(w["start"] for w in words) < done - 2 * self.tick:  # one that comes when the text leaves was misread
                 layer.spoken = words
             layer.rest = (max([begun, *(w["start"] for w in layer.spoken)]) + done) / 2
             found.append(layer)
@@ -272,7 +267,7 @@ class Scene:
 
 def worth(x: Layer) -> bool:
     """Is there something in it that anybody would change? A single letter is a piece of a word that was not read, and what is gone at once is a spark."""
-    return x.wished or sum(c.isalnum() for c in x.event["data"]["text"]) > 1 if x.text else x.end - x.start >= 300
+    return sum(c.isalnum() for c in x.event["data"]["text"]) > 1 if x.text else x.end - x.start >= 300
 
 
 def move_of(e: dict, rest: list[float], turned: float = 0) -> dict:

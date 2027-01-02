@@ -192,7 +192,7 @@ class Film:
                 scene.layers.remove(x)
                 scene.left.append(x.event)
             layers = [x for x in layers if x not in drop]
-            drop = [x for x in layers if x.image is not None and not x.wished and not self.free_to_see(x, shot, looks, layers)]
+            drop = [x for x in layers if x.image is not None and not self.free_to_see(x, shot, looks, layers)]
             if not drop:
                 break
         for look in looks:
@@ -257,11 +257,10 @@ class Film:
         layer.rest, layer.look = rest.ms, rest
         plate = layer.plates.get(shot["id"])
         if not plate:
-            return layer.text and (layer.wished or self.steady(layer, looks))
+            return layer.text and self.steady(layer, looks)
         told = list(layer.box)
         if not self.cut(layer, self.near, rest.image, plate.at(rest.path, (0, 0, self.near.width, self.near.height))):
-            layer.box = told
-            return layer.wished
+            return False
         if layer.moves:
             self.settle(layer, shot, looks)
         self.arrive(layer, shot)
@@ -277,7 +276,7 @@ class Film:
         score, layer.camera = max(tries)
         layer.seat = unseen(layer.box, self.scene.view(rest.ms)) if layer.camera else layer.box
         layer.box = told
-        return score > EXPLAINED or layer.wished
+        return score > EXPLAINED
 
     def cut(self, layer: Layer, screen: Screen, image: np.ndarray, behind: np.ndarray, corner: tuple[int, int] = (0, 0)) -> bool:
         """Its picture with a mask, from how the frame differs from what is behind it. The box becomes that of the cut-out."""

@@ -72,7 +72,6 @@ pavfmt check VIDEO                        before you publish: private things and
                                           --all: also an address in a title, which may be meant to be known
 pavfmt export PACK [--out FOLDER]         the cuts as files for Premiere Pro, DaVinci Resolve and Final Cut Pro, with subtitles
 pavfmt build PACK [2-7]                   a web page that plays the edit as measured, to start a copy from
-            [--instead "SALE=SOLD OUT"]   other words in the place of those on screen
             [--fix "read=as it is"]       texts on screen that were misread: only what is right can be drawn
 pavfmt render PAGE [1.2 3.4]              that page as an mp4, or moments of it beside the original
 pavfmt report PACK                        one page for a person: the video with all that was measured, in one file
@@ -875,7 +874,6 @@ def started(args: list[str]) -> str:
     p.add_argument("given")
     p.add_argument("what", nargs="*")
     p.add_argument("--fix", nargs="+", action="extend", default=[])
-    p.add_argument("--instead", nargs="+", action="extend", default=[])
     a = p.parse_intermixed_args(args)
     if a.command == "render":
         from .browser import render
@@ -883,7 +881,7 @@ def started(args: list[str]) -> str:
         return render(a.given, a.what)
     from .build import build
 
-    return build(a.given, a.what[0] if a.what else None, a.fix, a.instead)
+    return build(a.given, a.what[0] if a.what else None, a.fix)
 
 
 def main(args: list[str] | None = None) -> None:

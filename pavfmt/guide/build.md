@@ -3,7 +3,6 @@
 For: "rebuild this intro", "make me one like this with my words", "I want this as a web page".
 
     pavfmt build VIDEO 2-7                  seconds 2 to 7 as one web page that plays with its sound
-    pavfmt build VIDEO 2-7 --instead "SALE=SOLD OUT"     the same with other words in the place of those on screen
     pavfmt render PAGE 1.2 3.4              moments of the page beside the original, as one picture
     pavfmt render PAGE                      the page as an mp4 with sound
 
@@ -23,7 +22,7 @@ Files you name are looked for beside the page.
 ## Do it
 
 1. Build the stretch. It names the texts that are live and those that stayed in the picture. Hold both against the sheets: a text that was misread stays in the picture or comes out wrong. Build again with each put right, `pavfmt build VIDEO 2-7 --fix "Sumer sale=Summer sale"`, then read the lines of `scene`.
-2. Other words for a text that is on screen: `--instead "read=new"`, also where `build` left the text in the picture because its font is not on this computer. The old words are taken out, the new ones come and go as they did, in the nearest font. Then change what else the user wants changed, and nothing more. A longer text may need a smaller `size`.
+2. Change what the user wants changed, and nothing else. A longer text may need a smaller `size`.
 3. `pavfmt render PAGE` with one moment in each text and each move. Open the picture it names. Repair, look once more.
 4. Hand over the page, or the mp4.
 

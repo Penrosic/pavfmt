@@ -324,8 +324,7 @@ TOOLS = {
         {
             "video": VIDEO,
             "stretch": text('Such as "2-7", at most three minutes.'),
-            "--instead": several('Other words for a text on screen: "SALE=SOLD OUT".'),
-            "--fix": rare(several("Texts on screen that were misread, each as read=right.")),
+            "--fix": several("Texts on screen that were misread, each as read=right."),
         },
         optional=("stretch",),
     ),

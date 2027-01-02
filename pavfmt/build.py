@@ -230,32 +230,24 @@ def free(folder: Path) -> Path:
     raise SystemExit(f"There are too many projects in {folder.parent}. Delete some.")
 
 
-def meant(events: list[dict], given: list[str], option: str) -> dict[str, str]:
-    """What is wanted for which text, each given as read=new. Spaces, signs and capitals of what was read do not count."""
+def mended(events: list[dict], fixes: list[str]) -> list[dict]:
+    """The events with texts put right, each given as read=as it is. Spaces, signs and capitals of what was read do not count."""
     plain = lambda text: re.sub(r"\W", "", text).casefold()
     texts = [e for e in events if e["kind"] == "text"]
-    found = {}
-    for one in given:
-        read, _, new = (part.strip() for part in one.partition("="))
+    right = {}
+    for fix in fixes:
+        read, _, should = (part.strip() for part in fix.partition("="))
         hit = [e for e in texts if plain(read) and plain(e["data"]["text"]) == plain(read)]
-        if not new or not hit:
+        if not should or not hit:
             known = ", ".join(dict.fromkeys(f"“{named(e['data']['text'])}”" for e in texts[:40]))
-            raise SystemExit(f"{option} {one}: give the whole text as it was read and then the new one, such as \"Sumer sale=Summer sale\". Read were: {known or 'none'}.")
-        found |= {e["id"]: new for e in hit}
-    return found
+            raise SystemExit(f"--fix {fix}: give the whole text as it was read and as it is, such as \"Sumer sale=Summer sale\". Read were: {known or 'none'}.")
+        right |= {e["id"]: should for e in hit}
+    return [e | {"data": {k: v for k, v in e["data"].items() if k != "words"} | {"text": right[e["id"]]}} if e["id"] in right else e for e in events]
 
 
-def mended(events: list[dict], fixes: list[str], instead: list[str]) -> list[dict]:
-    """The events with texts put right, and with the words that the user wants to see instead."""
-    right = meant(events, fixes, "--fix")
-    events = [e | {"data": {k: v for k, v in e["data"].items() if k != "words"} | {"text": right[e["id"]]}} if e["id"] in right else e for e in events]
-    other = meant(events, instead, "--instead")
-    return [e | {"data": e["data"] | {"instead": other[e["id"]]}} if e["id"] in other else e for e in events]
-
-
-def build(given: str, stretch: str | None = None, fixes: list[str] = (), instead: list[str] = ()) -> str:
+def build(given: str, stretch: str | None = None, fixes: list[str] = ()) -> str:
     pack = Pack.open(given)
-    pack.timeline = pack.timeline | {"events": mended(pack.timeline["events"], fixes, instead)}
+    pack.timeline = pack.timeline | {"events": mended(pack.timeline["events"], fixes)}
     if "part" in pack.timeline["source"]:
         raise SystemExit(f"{pack.folder} holds only a part of its video. This command needs all of it: pavfmt VIDEO")
     source, media = pack.timeline["source"], pack.media
@@ -297,13 +289,9 @@ def report(folder: Path, scene: Scene, told: dict, files: dict) -> str:
     rows = files["index.html"].split("\n")
     first, last = rows.index("const scene = {") + 1, rows.index("};") + 1
     lines.append(f"Read and change only lines {first} to {last}, the `scene`. From line {next(n for n, row in enumerate(rows, 1) if row.startswith('window.ready'))} on the file holds pictures and sound as text: never print them.")
-    words = ", ".join(f"“{named(x.words['text'] if x.wished else x.event['data']['text'])}”" for x in live[0][:12]) + f" and {len(live[0]) - 12} more" * (len(live[0]) > 12)
+    words = ", ".join(f"“{named(x.event['data']['text'])}”" for x in live[0][:12]) + f" and {len(live[0]) - 12} more" * (len(live[0]) > 12)
     cut = ", ".join(f"{x.event['id']} at {x.box[0]:.0f},{x.box[1]:.0f}, {x.box[2]:.0f}x{x.box[3]:.0f} px" for x in live[1][:6]) + f" and {len(live[1]) - 6} more" * (len(live[1]) > 6)
     lines.append(f"Drawn live, yours to change: {many(len(live[0]), 'text')}{f' ({words})' * bool(words)}, {many(len(live[1]), 'thing')} cut out of the picture with their moves{f' ({cut})' * bool(cut)}.")
-    if new := [x for x in live[0] if x.wished]:
-        lines.append(f"With other words: {', '.join(dict.fromkeys(named(x.words['text']) for x in new))}, in the font here that is nearest. Look at it: what was behind the old words is partly guessed.")
-    if gone := [e for e in baked if "instead" in e["data"]]:
-        lines.append(f"Could not be taken out: {', '.join(named(e['data']['text']) for e in gone)}. Give its shot a `src` of your own and write the new words into `texts`.")
     if baked:
         names = ", ".join(f"{named(e['data']['text'])} {span(e)}" for e in baked[:6])
         lines.append(f"Still part of the picture, because they could not be taken out cleanly: {names}{f' and {len(baked) - 6} more' if len(baked) > 6 else ''}.")
