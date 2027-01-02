@@ -22,7 +22,7 @@ def textured(seed: int) -> np.ndarray:
 
 def save(path, frames, fps=30):
     with av.open(str(path), "w") as box:
-        stream = box.add_stream("libx264", rate=fps, options={"crf": "20"})
+        stream = box.add_stream("libx264", rate=fps, options={"crf": "20", "threads": "30"})  # else every number of processors makes another clip
         stream.width, stream.height, stream.pix_fmt = frames[0].shape[1], frames[0].shape[0], "yuv420p"
         for picture in frames:
             box.mux(stream.encode(av.VideoFrame.from_ndarray(np.dstack([picture] * 3), format="rgb24")))

@@ -33,7 +33,7 @@ jobs:
         with:
           python-version: ${{ matrix.python }}
       - run: uv sync --locked
-      - run: uv run --no-sync pytest -n auto --dist worksteal -q -ra --durations=10
+      - run: uv run --no-sync pytest -n auto --dist worksteal -ra --durations=10
 
   package:
     name: Package
@@ -47,7 +47,7 @@ jobs:
       - run: uv build
       - name: Install the wheel and run it in an empty folder
         run: |
-          uv tool install dist/*.whl
+          uv tool install --python 3.14 dist/*.whl
           mkdir "$RUNNER_TEMP/an empty folder" && cd "$RUNNER_TEMP/an empty folder"
           pavfmt --version
           pavfmt help check

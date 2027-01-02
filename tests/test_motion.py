@@ -33,7 +33,7 @@ def card(frame: np.ndarray, x: float, y: float, w: float = 120, h: float = 80) -
 
 def moved(path: Path, frames: list[np.ndarray], fps: int = 30) -> Job:
     with av.open(str(path), "w") as box:
-        stream = box.add_stream("libx264", rate=fps, options={"crf": "18"})
+        stream = box.add_stream("libx264", rate=fps, options={"crf": "18", "threads": "30"})  # else every number of processors makes another clip
         stream.width, stream.height, stream.pix_fmt = W, H, "yuv420p"
         for picture in frames:
             box.mux(stream.encode(av.VideoFrame.from_ndarray(np.dstack([picture] * 3), format="rgb24")))
@@ -538,7 +538,7 @@ def test_a_change_of_the_whole_picture_has_the_size_of_the_video(tmp_path):
     path, page = tmp_path / "a.mp4", np.full((946, 438), 230, np.uint8)
     page[100:140, 60:300] = page[300:330, 60:360] = 40
     with av.open(str(path), "w") as box:
-        stream = box.add_stream("libx264", rate=30, options={"crf": "18"})
+        stream = box.add_stream("libx264", rate=30, options={"crf": "18", "threads": "30"})
         stream.width, stream.height, stream.pix_fmt = 438, 946, "yuv420p"
         for k in range(30):
             box.mux(stream.encode(av.VideoFrame.from_ndarray(np.dstack([page if k < 15 else 255 - page] * 3), format="rgb24")))

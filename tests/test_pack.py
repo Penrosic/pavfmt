@@ -798,8 +798,8 @@ def test_a_path_to_another_computer_is_not_even_knocked_at(tmp_path, pack, monke
 
 @pytest.mark.parametrize("name", ["../../home/photo.webp", "/home/photo.webp", "C:/home/photo.webp", "..\\photo.webp"])
 def test_a_pack_has_its_pictures_in_itself(tmp_path, pack, name):
-    if os.name != "nt" and name[0] not in "./":
-        return
+    if os.name != "nt" and name.startswith(("C:", "..\\")):
+        pytest.skip("only Windows reads this as a place outside the pack")
     shutil.copytree(pack.folder, sent := tmp_path / "clip.mp4.pavfmt")
     found = json.loads((sent / "timeline.json").read_text("utf-8"))
     found["pictures"] = [{"file": name, "kind": "sheets", "start": 0, "end": 3000, "times": [0]}]
@@ -878,7 +878,7 @@ def test_numbers_that_make_no_sense_are_refused_in_words(pack, asked, says):
 
 def test_a_file_given_as_the_folder_is_refused_in_words(tmp_path, video):
     (tmp_path / "notes.txt").write_text("x")
-    with pytest.raises(SystemExit, match="Cannot write .*notes.txt. Use a folder"):
+    with pytest.raises(SystemExit, match="Cannot write .*notes.txt.*Use a folder"):
         main([str(video), "--out", str(tmp_path / "notes.txt")])
 
 
@@ -973,6 +973,7 @@ def test_long_work_says_now_and_then_what_it_is_at(tmp_path, monkeypatch, capsys
     from pavfmt import cli
 
     monkeypatch.setattr(cli, "QUIET", 0.05)
+    monkeypatch.setattr(cli, "at_work", set())
     monkeypatch.setattr(cli, "import_module", lambda name, _: SimpleNamespace(run=lambda job: time.sleep(0.5 if name == ".text" else 0)))
     monkeypatch.setattr(cli, "NEXT", {"shots": ("motion", "text")})
     with cli.signs_of_life():

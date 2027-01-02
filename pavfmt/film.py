@@ -3,11 +3,16 @@
 from __future__ import annotations
 
 import json
+import re
+import shutil
+import sys
+import unicodedata
 from collections.abc import Callable, Iterable, Iterator
 from contextlib import contextmanager, suppress
 from fractions import Fraction
 from itertools import count, pairwise
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 import av
 import cv2
@@ -15,6 +20,7 @@ import numpy as np
 from av.filter import Graph
 from av.subtitles.subtitle import SubtitleSet
 
+from . import lettering
 from .media import HDR, Media, early
 from .pack import Pack, stamp, write
 
@@ -22,6 +28,7 @@ FILMS, SOUNDS = (".mp4", ".mov", ".mkv"), {".m4a": "aac", ".mp3": "libmp3lame", 
 TRACKS = {".mp4": "mov_text", ".m4v": "mov_text", ".mov": "mov_text", ".mkv": "srt", ".webm": "webvtt"}  # captions that players switch on and off
 THREE = dict(zip("en de es fr it pt nl pl ru uk ja zh ko ar hi tr sv da no fi cs el he id vi th hu ro".split(), "eng deu spa fra ita por nld pol rus ukr jpn zho kor ara hin tur swe dan nor fin ces ell heb ind vie tha hun ron".split()))
 STYLES = b"[Script Info]\nScriptType: v4.00+\n\n[V4+ Styles]\nFormat: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding\nStyle: Default,Arial,16,&Hffffff,&Hffffff,&H0,&H0,0,0,0,0,100,100,0,0,1,1,0,2,10,10,10,0\n\n[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n"
+STAND_INS = ("Liberation Sans", "Arimo", "DejaVu Sans", "Noto Sans")  # for a font that is not installed. The first two are as wide as Arial
 HERTZ = 48000
 FADE = 10  # ms in which two pieces of sound melt together
 CLOSER = 1.12  # times as large: enough to look like a second camera, too little to cost sharpness
@@ -148,11 +155,39 @@ def enlarged(image: np.ndarray, high: int, x: float, y: float) -> np.ndarray:
 
 def drawing(captions: Path, wide: int, high: int, rate: Fraction) -> Graph:
     graph = Graph()
-    steps = [graph.add_buffer(width=wide, height=high, format="yuv420p", time_base=1 / rate), graph.add("ass", filename=str(captions)), graph.add("buffersink")]
-    for one, other in zip(steps, steps[1:]):
-        one.link_to(other)
-    graph.configure()
+    with TemporaryDirectory() as folder:
+        told = {"filename": str(with_fonts(captions, Path(folder))), "fontsdir": folder} if sys.platform == "linux" else {"filename": str(captions)}
+        steps = [graph.add_buffer(width=wide, height=high, format="yuv420p", time_base=1 / rate), graph.add("ass", **told), graph.add("buffersink")]
+        for one, other in zip(steps, steps[1:]):
+            one.link_to(other)
+        graph.configure()
     return graph
+
+
+def with_fonts(captions: Path, folder: Path) -> Path:
+    """A copy of the captions in `folder` that names fonts of this computer, with their files beside it. On Linux PyAV's filter finds no installed font by itself, and then draws nothing without a word."""
+    told, families = captions.read_text("utf-8-sig", errors="replace"), {}
+    for one in lettering.faces():
+        families.setdefault(lettering.face(*one).getname()[0], []).append(one)
+    rows = re.findall(r"^Dialogue:(?:[^,\n]*,){9}(.*)", told, re.M)
+    letters = {c for row in rows for c in re.sub(r"\{.*?\}|\\[Nnh]", "", row) if unicodedata.category(c)[0] in "LN"}
+
+    def has_all(family: str) -> bool:
+        font = lettering.face(*families[family][0])
+        none = bytes(font.getmask("\U0010ffff"))
+        return all(bytes(font.getmask(c)) != none for c in letters)
+
+    def there(asked: re.Match) -> str:
+        family = next((name for name in (asked[2], *STAND_INS, *sorted(families)) if name in families and has_all(name)), None)
+        if not family:
+            raise SystemExit("No font on this computer has all letters of these captions, so they cannot be drawn. Install one that has them, such as the package fonts-dejavu or fonts-noto, or use --track: then the player draws them.")
+        for file, _ in families[family]:
+            shutil.copy(file, folder)
+        return asked[1] + family
+
+    copy = folder / "captions.ass"
+    copy.write_text(re.sub(r"(^Style:[^,\n]*,\s*|\\fn)([^,\\}\n]+)", there, told, flags=re.M), "utf-8")
+    return copy
 
 
 def left_behind(media: Media, seen: bool = True) -> str:

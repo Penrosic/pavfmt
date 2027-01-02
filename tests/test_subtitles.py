@@ -441,5 +441,21 @@ def test_captions_are_drawn_into_a_new_video(tmp_path):
     assert len(new) == len(old) and drawn == list(range(10, max(drawn) + 1)) and max(drawn) >= 43
 
 
+def test_linux_is_given_fonts_that_are_there(tmp_path, monkeypatch):
+    from pavfmt import lettering
+    from pavfmt.film import with_fonts
+
+    (folder := tmp_path / "fonts").mkdir()
+    made = subtitles.ass(captions(said("Keep it", 0), WIDE), (640, 360)).replace("Arial", "No Such Font").replace("Keep", r"{\fnNone Either}Keep")
+    (tmp_path / "a.ass").write_text(made, "utf-8")
+    drawn = with_fonts(tmp_path / "a.ass", folder).read_text("utf-8")
+    names = {lettering.face(str(file), 0).getname()[0] for file in folder.iterdir() if file.suffix != ".ass"}
+    assert {a or b for a, b in re.findall(r"Style: Words,([^,]+)|\\fn([^}]+)", drawn)} == names
+    assert re.sub("|".join(names), "", drawn) == re.sub("No Such Font|None Either", "", made)
+    monkeypatch.setattr(lettering, "faces", list)
+    with pytest.raises(SystemExit, match="No font on this computer"):
+        with_fonts(tmp_path / "a.ass", folder)
+
+
 def test_web_captions_keep_signs_that_mean_something_there():
     assert subtitles.vtt(captions(said("Salt & pepper <3", 0), WIDE)) == "WEBVTT\n\n00:00:00.000 --> 00:00:01.650\nSalt &amp; pepper &lt;3\n"

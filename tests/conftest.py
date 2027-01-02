@@ -1,6 +1,15 @@
+import os
+
+import cv2
 import pytest
 
 from pavfmt import earned, signs
+
+os.environ["HF_HUB_OFFLINE"] = "1"  # no test downloads a model
+
+
+def pytest_report_header() -> str:
+    return f"OpenCV: {'with' if cv2.ipp.useIPP() else 'without'} Intel's IPP, {cv2.getNumThreads()} threads,{cv2.getCPUFeaturesLine()}"
 
 
 @pytest.fixture(autouse=True)
