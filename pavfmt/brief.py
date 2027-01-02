@@ -692,7 +692,7 @@ class Brief:
         if not 2 <= len(cuts) + len(maybe) + len(joins) <= LISTED:
             return []
         rows = [f"Hard cuts at {', '.join(clock(e['start']) + doubt(e) for e in cuts)}."] if cuts else []
-        rows += [f"Perhaps also at {', '.join(clock(e['start']) for e in maybe)}."] if maybe else []
+        rows += [f"Perhaps also at {', '.join(clock((e['start'] + e['end']) / 2) for e in maybe)}."] if maybe else []
         return rows + ([f"Other joins: {', '.join(f'{span(e)} {tell(e)}' for e in joins)}; the new shot stands alone from the second time on."] if joins else [])
 
     def about(self) -> str:
