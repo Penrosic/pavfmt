@@ -127,6 +127,67 @@ def test_a_fix_given_twice_is_no_fault_and_files_made_before_it_are_written_anew
     assert "Ask Joanne now." in srt.read_text("utf-8")
 
 
+def test_a_file_with_times_becomes_captions_and_what_is_too_long_is_cut_anew():
+    text = "\ufeffWEBVTT\n\n00:01.000 --> 00:03.500 align:start\n<i>Wir warten</i> hier.\n\n2\n00:00:04,000 --> 00:00:10,000\nDann gehen wir zusammen den ganzen Weg hinunter zum Fluss, und dort wartet schon das kleine Boot auf uns.\n3\n00:00:11,000 --> 00:00:13,000\n你好，世界很大。iPhone 也很好。\n"
+    first, *middle, last = subtitles.entries(text, TALL)
+    assert (first.start, first.end, subtitles.text(first.lines[0])) == (1000, 3500, "Wir warten hier.")
+    assert middle[0].start == 4000 and middle[-1].end == 10000 and len(middle) > 1
+    assert all(len(c.lines) < 3 and max(subtitles.width(subtitles.text(part)) for part in c.lines) <= TALL for c in middle)
+    assert " ".join(subtitles.text(part) for c in middle for part in c.lines) == "Dann gehen wir zusammen den ganzen Weg hinunter zum Fluss, und dort wartet schon das kleine Boot auf uns."
+    assert "".join(subtitles.text(part) for part in last.lines).replace(" ", "") == "你好，世界很大。iPhone也很好。"
+
+
+def test_captions_of_your_own_are_burnt_in(tmp_path, capsys):
+    pack_of(film(tmp_path / "a.mp4", 25, seconds=2), said("We wait here.", 0), "a.mp4.pavfmt")
+    video, own = str(tmp_path / "a.mp4"), tmp_path / "a.de.srt"
+    own.write_text("1\n00:00:00,500 --> 00:00:01,500\nWir warten hier.\n", "utf-8")
+    main(["captions", video, "--from", str(own), "--save", str(tmp_path / "de.mp4")])
+    told = capsys.readouterr().out
+    made = (tmp_path / "a.mp4.pavfmt/export/a.de.ass").read_text("utf-8")
+    assert "Dialogue: 0,0:00:00.50,0:00:01.50,Words,,0,0,0,,Wir warten hier." in made and "We wait" not in made
+    assert (tmp_path / "de.mp4").is_file() and "1 caption" in told and "misheard" not in told
+    for more, says in ((["--look", "words"], "time of every word"), (["--fix", "a=b"], "as it is"), (["--as", "txt"], "as it is")):
+        with pytest.raises(SystemExit, match=says):
+            main(["captions", video, "--from", str(own), *more])
+    inside = tmp_path / "a.mp4.pavfmt/export/a.srt"
+    inside.write_text(mine := "1\n00:00:00,500 --> 00:00:01,500\nMine, as I left it, and much longer than one line.\n", "utf-8")
+    with pytest.raises(SystemExit, match="is that file already"):
+        main(["captions", video, "--from", str(inside), "--as", "srt"])
+    assert inside.read_text("utf-8") == mine
+    own.write_text("Wir warten hier.", "utf-8")
+    with pytest.raises(SystemExit, match="holds no captions with times"):
+        main(["captions", video, "--from", str(own)])
+    own.write_text("1\n00:01:00,500 --> 00:01:01,500\nWir warten hier.\n", "utf-8")
+    with pytest.raises(SystemExit, match="after the end"):
+        main(["captions", video, "--from", str(own)])
+
+
+def test_another_colour_and_size_by_changing_the_file_that_is_drawn(tmp_path, capsys):
+    source = film(tmp_path / "a.mp4", 25, seconds=2)
+    pack_of(source, said("We wait here.", 0), "a.mp4.pavfmt")
+    video, own = str(source.path), tmp_path / "red.ass"
+    main(["captions", video, "--as", "ass", "--look", "plain"])
+    made = (tmp_path / "a.mp4.pavfmt/export/a.ass").read_text("utf-8")
+    own.write_text(re.sub(r"(Style: Words,Arial),\d+,&H00FFFFFF", r"\1,20,&H000000FF", made), "utf-8")
+    main(["captions", video, "--from", str(own), "--save", str(tmp_path / "red.mp4")])
+    picture = next(iter(Media(tmp_path / "red.mp4").frames(pick={5}, width=32))).image.astype(int)
+    assert (picture[..., 0] - picture[..., 1]).max() > 30 and "drawn as it is" in capsys.readouterr().out
+    for more in ([], ["--save", str(tmp_path / "b.mp4"), "--place", "top"]):
+        with pytest.raises(SystemExit, match="drawn as it is"):
+            main(["captions", video, "--from", str(own), *more])
+
+
+def test_your_own_captions_need_no_measuring(tmp_path, capsys, monkeypatch):
+    from pavfmt import cli
+
+    monkeypatch.setattr(cli, "make", lambda *_, **__: pytest.fail("it was measured"))
+    film(tmp_path / "a.mp4", 25, seconds=2)
+    (tmp_path / "mine.srt").write_text("1\n00:00:00,500 --> 00:00:01,500\nWir warten hier.\n", "utf-8")
+    main(["captions", str(tmp_path / "a.mp4"), "--from", str(tmp_path / "mine.srt"), "--save", str(tmp_path / "b.mp4"), "--look", "box"])
+    assert (tmp_path / "b.mp4").is_file() and "whether they lie over text" in capsys.readouterr().out
+    assert not (tmp_path / "a.mp4.pavfmt/timeline.json").exists()
+
+
 def test_what_the_user_put_right_is_doubted_no_more(tmp_path, capsys):
     events = said("Ask Joan about Perl now.", 0)
     for e in events:

@@ -17,8 +17,10 @@ Never type them from the brief. They have at most two lines of 42 signs, 24 in a
 
 Read the .srt once before you burn or hand over anything, and mend names and misheard words with `--fix` or `pavfmt words`, first those the command names: what stands on screen or on a name plate is right, what was heard is a guess. Words it calls hardly heard are in the file too: listen there, or tell the user. Keep the times, copy nothing, and give the user the whole path. If only a part was measured, the first line says so: say it too. Burning takes about as long as the video plays.
 
-- **Another language**: translate the text of each entry, keep number and times, save as `NAME.de.srt` beside it. One entry stays one entry.
+- **Another language**: translate the text of each entry, keep number and times, save as `NAME.de.srt` beside it. One entry stays one entry. In the picture: `pavfmt captions VIDEO --from NAME.de.srt --save NEW.mp4`.
+- **Another colour, size or font**: `--as ass` writes the file that is drawn. Change its `Style:` line: font, size, then the colour as &H00BBGGRR. Then `--from` that file with `--save NEW.mp4`.
+- **The user has a file with captions**, or has changed yours: `--from` takes it as it is.
 - **With the sounds, for people who cannot hear**: `pavfmt help describe`.
-- **For a talk you have tidied**: take the captions that `pavfmt tidy` wrote, with the times of the new video.
+- **For a talk you have tidied**: take the captions that `pavfmt tidy` wrote, with the times of the new video: `pavfmt captions NEW.mp4 --from PACK/tidy/NAME.srt --save NEWER.mp4` puts them in the picture, and nothing is measured again.
 
 `export` writes, in `PACK/export` without `--out`: `NAME.xml` for Premiere Pro and DaVinci Resolve, `NAME.fcpxml` for Final Cut Pro, the video cut at every measured cut, with markers for beats, texts, sentences and effects, and `NAME.srt` and `NAME.words.srt`. What was noted about a shot (`pavfmt help note`) is the name of its clip: note first when the user will look for shots by what is in them. Tell the user to import the file there, that it points to the video where it is now, and that you did not open it in the program.

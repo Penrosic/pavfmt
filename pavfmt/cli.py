@@ -93,6 +93,7 @@ pavfmt captions VIDEO [--as srt|vtt|ass]  what is said as captions; ass lights u
             [--look words|plain|box]      few large words at a time; white alone; on a dark box
             [--place middle|top]          not at the bottom
             [--part 0:45-1:20]            only these, with times from 0 on, for that part cut out
+            [--from MINE.de.srt]          these captions, such as a translation
             [--names]                     who speaks, in every caption where somebody else begins
 pavfmt talk VIDEO                         how somebody talks, in numbers: pace, pauses, fillers, melody, questions
 pavfmt chapters VIDEO                     where something new may begin, to choose chapters from; the titles are yours
@@ -753,7 +754,8 @@ def spoken(args: list[str]) -> str:
 
         p.add_argument("--as", dest="kind", choices=("srt", "vtt", "ass", "txt"))
         p.add_argument("--fix", nargs="+", action="extend", default=[])
-        p.add_argument("--look", choices=LOOKS, default="lit")
+        p.add_argument("--look", choices=LOOKS)
+        p.add_argument("--from", type=Path, dest="own")
         p.add_argument("--place", choices=tuple(PLACES), default="bottom")
         p.add_argument("--names", action="store_true")
         p.add_argument("--part")
@@ -762,7 +764,7 @@ def spoken(args: list[str]) -> str:
 
         at_work.add(f"writing {a.save or 'captions'}")
         with signs_of_life():
-            return save(Pack.open(a.video), "ass" if a.save else a.kind or "srt", a.fix, a.save, a.look, a.place, a.names, when(a.part) if a.part else None)
+            return save(Pack.open(a.video, measure=not a.own), "ass" if a.save or a.own and not a.kind else a.kind or "srt", a.fix, a.save, a.look, a.place, a.names, when(a.part) if a.part else None, a.own)
     if args[0] == "chapters":
         from .chapters import already, chapters, titled
 

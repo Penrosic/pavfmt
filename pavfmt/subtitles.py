@@ -11,7 +11,7 @@ from pathlib import Path
 from typing import NamedTuple
 
 from .brief import NO_SPACES, UNSURE, many
-from .pack import Pack, wordless, write
+from .pack import Pack, typed, wordless, write
 from .times import told as on_clock, within
 from .words import tokens
 
@@ -27,6 +27,8 @@ PARAGRAPH = 45_000  # ms of a transcript under one time
 SPEED = 17  # signs a second that everybody can read
 STOP, COMMA = re.compile(r"[.!?…。！？।؟۔][\"'”’)»]*$"), re.compile(r"[,;:–—،؛、，；：][\"'”’)»]*$")
 HESITATES = {"um", "umm", "uh", "uhm", "erm", "er", "euh", "äh", "ähm", "eeh", "ehm"}  # other fillers, such as "hmm" and "ah", may say something
+ENTRY = re.compile(r"(?:(\d+):)?(\d+):(\d\d)[.,](\d+)\s*-->\s*(?:(\d+):)?(\d+):(\d\d)[.,](\d+)")
+TAG = re.compile(r"<[^>]*>|\{[^}]*\}")
 SMALL = re.compile(r"[A-Za-zÀ-ÿ']{1,3}$")  # the, of, and, der, la: they belong to what follows
 
 
@@ -307,10 +309,52 @@ def mend(pack: Pack, fixes: list[str]) -> str:
     return words(pack, [" -> ".join(part.strip() for part in fix.split("=", 1)) for fix in fixes], sure=True) if fixes else ""
 
 
-def save(pack: Pack, kind: str, fixes: list[str] = [], out: Path | None = None, look: str = "lit", place: str = "bottom", named: bool = False, part: tuple[float, float] | None = None) -> str:
-    """Writes the captions as a file, and into a new video if `out` is the name of one. `part`: only those of this stretch, from 0 on."""
+def entries(file: str, line: int) -> list[Cue]:
+    """The captions of an .srt or .vtt file, such as a translation. One with too long lines is cut anew, its words spread over its time."""
+    cues, file = [], "\n".join(file.splitlines())
+    marks = [*ENTRY.finditer(file), None]
+    for found, after in pairwise(marks):
+        body, *more = re.split(r"\n\s*\n", file[found.end() : after.start() if after else None], maxsplit=1)
+        if after and not more:  # no empty line, so the number of the next one is still there
+            body = re.sub(r"\n\s*\d*\s*$", "", body)
+        start, end = (sum(int(n or 0) * unit for n, unit in zip(part[:3], (3_600_000, 60_000, 1000))) + int(part[3].ljust(3, "0")[:3]) for part in (found.groups()[:4], found.groups()[4:]))
+        rows = [" ".join(TAG.sub("", row).split()) for row in body.split("\n")[1:]]
+        rows = [row for row in rows if row]
+        if not rows or end <= start:
+            continue
+        if len(rows) <= 2 and max(map(width, rows)) <= line:
+            cues.append(Cue(start, end, [[Said(start, end, row)] for row in rows]))
+            continue
+        words = re.findall(rf"{NO_SPACES.pattern}[^\w\s]*|(?:(?!{NO_SPACES.pattern})\S)+", " ".join(rows))
+        ends = [0, *accumulate(width(w) for w in words)]
+        at = [start + (end - start) * n / ends[-1] for n in ends]
+        said = [Said(a, b, w, bool(STOP.search(w))) for w, a, b in zip(words, at, at[1:])]
+        wide = [(width(text(said[:k])), width(text(said[k:])), k) for k in range(1, len(said))]
+        if fits := [(_break(said[k - 1], said[k]) / 2 + abs(a - b) / line, k) for a, b, k in wide if max(a, b) <= line]:  # it stays one caption
+            cues.append(Cue(start, end, [said[: min(fits)[1]], said[min(fits)[1] :]]))
+        else:
+            cues += cut(said, line)
+    return sorted(cues, key=lambda c: c.start)
+
+
+def save(pack: Pack, kind: str, fixes: list[str] = [], out: Path | None = None, look: str | None = None, place: str = "bottom", named: bool = False, part: tuple[float, float] | None = None, own: Path | None = None) -> str:
+    """Writes the captions as a file, and into a new video if `out` is the name of one. `part`: only those of this stretch, from 0 on. `own`: a file with captions, in place of what was heard."""
     source, name = pack.timeline["source"], Path(pack.timeline["source"]["file"]).stem
     size, film = (source["width"], source["height"]), out
+    if own:
+        if not own.is_file():
+            raise SystemExit(f"There is no file {own}.")
+        if fixes or part or named or kind == "txt":
+            raise SystemExit("--from takes the file as it is: --fix, --part, --names and --as txt are for what was heard.")
+        if own.suffix.lower() == ".ass":
+            if not film or film.suffix.lower()[1:] in KINDS or look or place != "bottom":
+                raise SystemExit(f"{own.name} is drawn as it is, with its own looks and places: pavfmt captions VIDEO --from {typed(own)} --save NEW.mp4")
+            burn(pack, own, film)
+            return f"{film} has {own.name} in the picture, drawn as it is. {source['file']} is as it was."
+        if look in ("lit", "words"):
+            raise SystemExit(f"--look {look} needs the time of every word, which a file of captions does not have. Take plain or box.")
+        name = own.stem
+    look = look or ("plain" if own else "lit")
     if kind == "ass" and not size[0]:
         raise SystemExit(f"{source['file']} has no picture to burn captions into. Take --as srt.")
     length = source["duration"]
@@ -322,11 +366,21 @@ def save(pack: Pack, kind: str, fixes: list[str] = [], out: Path | None = None, 
     path = pack.folder / "export" / f"{name}.{kind}"
     if out and out.suffix.lower()[1:] in KINDS:
         path, kind, film = out, out.suffix.lower()[1:], None
+    if own and path.resolve() == own.resolve():
+        raise SystemExit(f"{own} is that file already. Give the new one another name with --save.")
     mended = mend(pack, fixes)
     events = pack.timeline["events"]
     events = stretch(events, *part) if part else events
-    talk = spoken(events, named)
-    cues = few(talk, length) if kind == "ass" and look == "words" else captions(talk, line_of(size), length)
+    talk = [] if own else spoken(events, named)
+    if own:
+        from .script import plain
+
+        if not (cues := entries(plain(own), line_of(size))):
+            raise SystemExit(f"{own} holds no captions with times, as .srt and .vtt files have them.")
+        if cues[0].start >= length:
+            raise SystemExit(f"{own} begins after the end of {source['file']}: it belongs to another video.")
+    else:
+        cues = few(talk, length) if kind == "ass" and look == "words" else captions(talk, line_of(size), length)
     if not cues:
         raise SystemExit(f"{wordless(pack.timeline)} There is nothing to write down: say so to the user.")
     made = {"srt": srt, "vtt": vtt}[kind](cues) if kind in ("srt", "vtt") else transcript(events) if kind == "txt" else ass(cues, size, look, place)
@@ -344,6 +398,11 @@ def save(pack: Pack, kind: str, fixes: list[str] = [], out: Path | None = None, 
         told.append(f"The transcript is in {path}: {many(sum(len(part) for cue in cues for part in cue.lines), 'word')}, with times{' and who speaks' if len({e['data'].get('speaker') for e in events if e['kind'] == 'speech'}) > 1 else ''}.")
     else:
         told.append(f"{many(len(cues), 'caption')} in {path}, {'up to three words at a time' if kind == 'ass' and look == 'words' else f'at most two lines of {line_of(size)} signs'}.")
+    if own:
+        late = sum(c.start >= length for c in cues)
+        told += [f"{late} of them come after the end of the video."] if late else []
+        told += [] if "text" in source.get("measured", ["text"]) or kind != "ass" else ["Look whether they lie over text of the picture: nobody has measured it."]
+        events = [e for e in events if e["kind"] not in ("word", "speech")]  # nothing to say about what was heard
     words = [e for e in events if e["kind"] == "word"]
     words.sort(key=lambda e: e["start"])
     heard = lambda n: "".join(w["data"]["text"] for w in words[max(n - 1, 0) : n + 2]) if NO_SPACES.search(words[n]["data"]["text"]) else words[n]["data"]["text"]  # one Chinese sign alone says nothing

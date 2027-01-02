@@ -199,8 +199,8 @@ class Pack:
         return pack if pack.fits(video, track) and (quick or not pack.quick) else None
 
     @classmethod
-    def open(cls, given: str) -> Pack:
-        """Accepts the pack or the video it was made from. A video without a pack is measured first."""
+    def open(cls, given: str, measure: bool = True) -> Pack:
+        """Accepts the pack or the video it was made from. A video without a pack is measured first, or comes as it is, with its size and length alone."""
         for folder in (Path(given), folder_for(Path(given))):
             if (folder / "timeline.json").is_file():
                 pack = cls(folder)
@@ -215,6 +215,13 @@ class Pack:
         if Path(given).is_file():
             from . import cli
 
+            if not measure:
+                from .core import Job
+
+                job = Job(Path(given), folder_for(Path(given)))
+                pack = cls(job.out, {"version": SCHEMA, "source": describe_source(job, job.out, []), "events": [], "links": [], "sync": {}, "absent": [], "warnings": [], "pictures": []})
+                pack.media = job.media
+                return pack
             cli.make(Path(given), None, False)
             return cls(folder_for(Path(given)))
         raise SystemExit(f"No pack at {given}, and no video to make one of.")
