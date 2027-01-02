@@ -134,6 +134,15 @@ def test_only_a_whole_other_picture_is_a_leftover(tmp_path):
     assert len(look(*many, shots=(*((k * 80, k * 80 + 80) for k in range(5)), (400, 6000)))) == 1  # a strobe is told once
 
 
+def test_black_frames_inside_a_shot(tmp_path):
+    """No cut is seen there, because the same shot goes on."""
+    black = [event("picture", "flash", at, at + long, colour="black") for at, long in ((2000, 120), (4000, 40))]
+    film = Film(pictures=((0, picture(1)), (2000, picture(1, 0)), (2120, picture(1)), (4000, picture(1, 0)), (4040, picture(1))))
+    more = [event("picture", "flash", 3000, 3080, colour="white"), event("picture", "flash", 3400, 3440, colour="black"), event("picture", "flash", 5000, 5600, colour="black")]  # one is an effect, in which something is to be seen
+    (row,) = told(tmp_path, film, [*black, *more])
+    assert row == "2.00 The picture is black for a moment at 2.00 (3 frames) and 4.00 (1 frame): left over from an edit? Right if it is meant to blink."
+
+
 def test_a_stop_before_a_hit_and_a_louder_section_are_meant(tmp_path):
     assert told(tmp_path, Film(hole=(1700, 2000)), [event("sound", "effect", 2000, 2100)]) == []
     assert told(tmp_path, Film(louder=2000), [event("music", "section", 2000, 6000)]) == []
@@ -147,7 +156,7 @@ def test_texts_that_nobody_can_read(tmp_path):
     edge = event("text", "text", 3000, 5000, text="over the edge", role="title", box=[110, 40, 50, 10])
     hindi = event("text", "text", 1000, 1500, text="हिन्दी में सीखिए", role="title", box=[40, 40, 60, 10])
     assert told(tmp_path, Film(), [hindi]) == []  # three words
-    assert len(told(tmp_path, Film(), [hindi | {"end": 1100}])) == 1
+    assert len(told(tmp_path, Film(), [hindi | {"end": 1320}])) == 1
     names = [event("text", "text", 5100, 5900, text=f"name {k}", role="title", box=[100, 10 * k, 60, 3]) for k in range(4)]  # a list that runs out of the picture
     rows = told(tmp_path, Film(), [short, edge, *names])
     assert len(rows) == 2
@@ -157,7 +166,7 @@ def test_texts_that_nobody_can_read(tmp_path):
     assert len(told(tmp_path, Film(), [coming, there | {"data": there["data"] | {"box": [40, 70, 60, 10]}}])) == 1
     garbled = event("text", "text", 1000, 1040, text="k@<x]3z (q", role="title", box=[40, 40, 60, 10])
     assert told(tmp_path, Film(), [garbled]) == []  # no words, so nothing anybody should have read
-    assert "too short to read, 4 words need about 0.8 s" in rows[0] and "touches the right edge" in rows[1]
+    assert "too short to read, 4 words need about 1.0 s" in rows[0] and "touches the right edge" in rows[1]
 
 
 def test_a_damaged_frame_beside_a_short_shot_does_not_stop_the_check(tmp_path):
@@ -177,13 +186,50 @@ def test_the_sound_is_checked_a_minute_at_a_time(tmp_path):
     film = Film()
     film.sound = np.random.default_rng(1).normal(0, 0.05, (130 * 48000 + 77, 2)).astype(np.float32)
     levels = []
-    asked = SimpleNamespace(pack=SimpleNamespace(media=film), begin=0, over=130_000, source={"duration": 130_000}, of=lambda *_: [], tell=lambda *_: None, gaps=levels.append, jumps=lambda _: None)
+    asked = SimpleNamespace(pack=SimpleNamespace(media=film), begin=0, over=130_000, source={"duration": 130_000}, of=lambda *_: [], tell=lambda *_: None, gaps=levels.append, jumps=lambda _: None, one_sided=lambda _: None, crackles=lambda _: None)
     tracemalloc.start()
     Check.sound(asked)
     most = tracemalloc.get_traced_memory()[1]
     tracemalloc.stop()
     whole = (film.sound[: 130 * 48000].reshape(-1, 480, 2) ** 2).mean(1)
     assert np.array_equal(levels[0], 10 * np.log10(whole.mean(1) + 1e-12)) and most < 30e6, most
+
+
+def test_a_side_that_dies_and_sound_that_is_cut_off_at_full_scale(tmp_path):
+    film = Film()
+    film.sound[2000 * 48 :, 1] = 0
+    (row,) = told(tmp_path, film)
+    assert row.startswith("2.00 The sound is on the left only from 2.00 to 6.00")
+    film.sound[:] = Film().sound
+    film.sound[2000 * 48 : 4500 * 48, 1] *= 0.002  # one who only listens: his room is still heard
+    assert told(tmp_path, film) == []
+    film.sound[:] = np.clip(Film().sound * 2, -1, 1)
+    film.sound[2000 * 48 : 4000 * 48] = np.clip(film.sound[2000 * 48 : 4000 * 48] * 9, -1, 1)
+    crackle = [row for row in told(tmp_path, film, [event("music", "section", 2000, 4000)]) if "crackles" in row]
+    assert len(crackle) == 1 and "from about 2 to 4 s" in crackle[0]
+    film.sound[:] = np.clip(Film().sound * 18, -1, 1)  # loud all along is how it was made
+    assert not [row for row in told(tmp_path, film) if "crackles" in row]
+
+
+def test_a_hole_whose_edge_was_smeared_and_one_of_two_seconds(tmp_path):
+    film = Film(hole=(3000, 3970))
+    film.sound[2980 * 48 : 3000 * 48] *= 0.03
+    assert "The sound is gone from 3.00 to 3.97" in told(tmp_path, film)[0]
+    assert told(tmp_path, film, [event("sound", "effect", 3970, 4100)]) == []  # a stop that leads into a hit
+    assert "The sound is gone from 2.50 to 4.50" in told(tmp_path, Film(hole=(2500, 4500)))[0]
+    film.sound[2700 * 48 : 3000 * 48] *= np.geomspace(1, 0.003, 300 * 48)[:, None]  # a pause in a talk without any room
+    assert told(tmp_path, film) == []
+
+
+def test_black_and_silence_around_a_video(tmp_path):
+    film = Film(pictures=((0, picture(1, 0)), (600, picture(1)), (4000, picture(1, 0))))
+    film.sound[: 600 * 48] = film.sound[4000 * 48 :] = 0
+    shots = ((0, 600), (600, 4000), (4000, 6000))
+    begins, ends = told(tmp_path, film, shots=shots)
+    assert "It begins with 0.6 s of black and silence" in begins and "It ends with 2.0 s of black and silence: cut that off." in ends
+    film.sound[:] = Film().sound
+    assert told(tmp_path, film, shots=shots) == []  # the music plays on over the black: that is an ending
+    assert "It begins with 0.6 s of black: cut" in told(tmp_path, film, shots=shots, sound=False)[0]
 
 
 def test_a_drop_of_the_music_at_a_cut_is_meant(tmp_path):
@@ -194,7 +240,10 @@ def test_without_the_video_codes_are_named_as_not_looked_for(tmp_path):
     about = {"file": "a.mp4", "path": "a.mp4", "width": 160, "height": 90, "fps": 25, "duration": 6000, "sound": False, "measured": list(STAGES)}
     shot = event("picture", "shot", 0, 6000, n=1, setup=1, brightness=50) | {"id": "S01"}
     text = Check(Pack(tmp_path, {"source": about, "events": [shot], "links": [], "sync": {}, "pictures": [], "hangs": []})).run()
-    assert "NOT CHECKED: codes to scan, " in text
+    assert "NOT CHECKED: codes to scan, " in text and "stray and black frames" not in text.split("Checked: ")[0]
+    blink = event("picture", "flash", 2000, 2120, colour="black")
+    text = Check(Pack(tmp_path, {"source": about, "events": [shot, blink], "links": [], "sync": {}, "pictures": [], "hangs": []})).run()
+    assert "stray and black frames" in text.split("Checked: ")[0]  # whether it is black nobody can see now
 
 
 def test_music_that_is_gone_on_one_loudspeaker(tmp_path):

@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import re
 from bisect import bisect_left, bisect_right
-from itertools import groupby
 from pathlib import Path
 
 import cv2
@@ -15,6 +14,7 @@ from .alike import kept
 from .brief import STAGES, UNSURE, _covers, clock, hanging, listed, many, measured, shots_of, span
 from .faint import contrasts
 from .flicker import LIMIT
+from .hearing import runs
 from .library import path
 from .pack import Pack
 from .times import told
@@ -24,7 +24,7 @@ MOST = 12  # lines
 GRAVE, PLAIN, SMALL = 3, 2, 1  # a stranger could use it, everybody notices it, some do
 HOP = 10  # ms, one step of the sound's level
 CONTACT = "an e-mail address", "a phone number", "a street address"  # what people put into a video so that others use it
-READ = 5  # words a second that most people can read
+READ = 4  # words a second that most people can read
 LEAST = 3  # contrast of large letters, as in WCAG 1.4.3
 
 
@@ -47,6 +47,7 @@ class Check:
         self.after: list[str] = []  # what stands below the list
         self.contrast = "contrast of titles and captions"
         self.luggage = False  # whether the file itself was looked through
+        self.level: np.ndarray | None = None  # dB of the sound, in steps of HOP
 
     def of(self, *kinds: str) -> list[dict]:
         return [e for e in self.events if e["kind"] in kinds]
@@ -86,7 +87,23 @@ class Check:
             alone = [(s, text) for s, text in found if s in ends or not any(a != s["start"] and (abs(a - s["end"]) < 1 or abs(b - s["start"]) < 1) for a, b in brief)]  # several side by side are an effect. At the very end or start one is what a cut left
             for s, text in alone:
                 self.tell(s["start"], f"{text}: a leftover? Look at it, and take it out if it is.")
+        try:
+            black = self.black()
+        except SystemExit:  # the video is gone
+            return False
+        if black:
+            told = listed([f"{clock(e['start'])} ({many(max(1, round((e['end'] - e['start']) / self.tick)), 'frame')})" for e in black[:6]] + [f"{len(black) - 6} more"] * (len(black) > 6))
+            self.tell(black[0]["start"], f"The picture is black for a moment at {told}: left over from an edit? Right if it is meant to blink.", PLAIN if len(black) < 3 else SMALL)
         return True
+
+    def black(self) -> list[dict]:
+        """Black frames within a shot, which goes on after them. An effect may be as dark, but something is to be seen in it."""
+        dark = [e for e in self.of("flash") if e["data"].get("colour") == "black" and e["end"] - e["start"] < 5.5 * self.tick]
+        if not dark:
+            return []
+        film = self.pack.media
+        wanted = {int(np.abs(film.times - (e["start"] + e["end"]) / 2 + self.tick / 2).argmin()): e for e in dark}
+        return [wanted[f.index] for f in film.frames(width=160, pick=set(wanted)) if np.percentile(f.image, 99) < 24]
 
     def beside(self, k: int, image: np.ndarray) -> bool:
         """Does a short shot show what the longer ones around it show, in another light, blurred or torn? Of 375 cuts to another picture 19 are as alike as that."""
@@ -266,12 +283,16 @@ class Check:
         blocks = both[: n * block].reshape(n, block, 2)
         power = np.concatenate([np.square(blocks[i : i + minute]).mean(1) for i in range(0, n, minute)])
         single = np.concatenate([np.square(blocks[i : i + minute].mean(2)).mean(1) for i in range(0, n, minute)])  # both sides from one loudspeaker
-        level = 10 * np.log10(power.mean(1) + 1e-12)
+        full = np.concatenate([(np.abs(blocks[i : i + minute]) > 0.89).any(2).mean(1) for i in range(0, n, minute)])  # the share of it at full scale
+        self.level = level = 10 * np.log10(power.mean(1) + 1e-12)
         sides = 10 * np.log10(power.mean(0) + 1e-12)
         if sides.max() < -70:
             return self.tell(self.begin, "The sound track is silent.")
         if abs(sides[0] - sides[1]) > 20:
             self.tell(self.begin, f"All sound is on the {'left' if sides[0] > sides[1] else 'right'} only.")
+        else:
+            self.one_sided(10 * np.log10(power + 1e-12))
+        self.crackles(full)
         gone = (level - 10 * np.log10(single + 1e-12) > 10) & (level > level.max() - 30)  # two sides that have nothing in common lose 3 dB
         if gone.sum() > max(2000 // HOP, 0.1 * (level > level.max() - 30).sum()):
             first = self.begin + int(gone.argmax()) * HOP
@@ -290,18 +311,41 @@ class Check:
         if words and words[-1]["end"] > self.source["duration"] - 40 and level[-3:].max() > level.max() - 30:
             self.tell(words[-1]["start"], f"The last word, “{words[-1]['data']['text']}”, runs into the end: is it cut off?")
 
+    def one_sided(self, each: np.ndarray) -> None:
+        """One side says nothing at all for a while and the other goes on. Somebody who only waits while the other talks is still heard to be there."""
+        for side, other, name in ((0, 1, "right"), (1, 0, "left")):
+            for a, b in runs(each[:, side] < -80):
+                if (b - a) * HOP >= 3000 and (each[a:b, other] > -60).sum() * HOP >= 2000 and (each[:, side] > -60).mean() > 0.1:
+                    self.tell(self.begin + a * HOP, f"The sound is on the {name} only from {clock(self.begin + a * HOP)} to {clock(self.begin + b * HOP)}: on headphones one ear hears nothing. Put it on both sides.")
+
+    def crackles(self, full: np.ndarray) -> None:
+        """Sound that is cut off at full scale for a while. A loud piece of music is so all along, and only for moments."""
+        each = full[: len(full) // 10 * 10].reshape(-1, 10).mean(1)  # every 100 ms
+        loud = np.convolve(each > 0.02, np.ones(15), "same") >= 8
+        for a, b in runs(loud):
+            if b - a >= 10 and each[a:b].mean() > 0.05 and np.median(each) < 0.005:
+                start, end = (self.begin + k * 10 * HOP for k in (a, b))
+                self.tell(start, f"The sound is far too loud from about {start / 1000:.0f} to {end / 1000:.0f} s: it is cut off at the top and crackles. Turning it down does not mend it, take the recording from before and make it quieter.")
+
+    def ends(self) -> None:
+        """Black without a sound before it begins or after it is over."""
+        for s, does in ((self.shots[0], "begins"), (self.shots[-1], "ends")):
+            a, b = (round((s[side] - self.begin) / HOP) for side in ("start", "end"))
+            if len(self.shots) > 1 and "part" not in self.source and s["data"].get("brightness", 100) < 2 and b - a >= 40 and (self.level is None or self.level[a + 5 : b - 5].max(initial=-120) < -60):
+                self.tell(s["start"], f"It {does} with {(b - a) * HOP / 1000:.1f} s of black{' and silence' * bool(self.source['sound'])}: cut that off{', many apps show the first picture as the preview' if does == 'begins' else ''}.", SMALL)
+
     def gaps(self, level: np.ndarray) -> None:
         """No signal at all for a moment, with sound right before and after. A stop that leads into something is meant."""
-        dead = level < -85
-        for off, run in groupby(range(len(level)), key=lambda k: dead[k]):
-            run = list(run)
-            start, end = run[0] * HOP, (run[-1] + 1) * HOP
-            if not off or not 20 <= end - start <= 1000 or start < 50 or end > len(level) * HOP - 50:
+        for a, b in runs(level < -85):
+            start, end = a * HOP, b * HOP
+            if not 20 <= end - start <= 5000 or start < 50 or end > len(level) * HOP - 50:
                 continue
-            if min(level[run[0] - 2 : run[0]].max(), level[run[-1] + 1 : run[-1] + 3].max()) < -50:  # it had faded already
+            before, after, soon = level[a - 2 : a].max(), level[b : b + 2].max(), level[a - 5 : a].max()  # a file that was packed smears the edge of a hole over 20 ms
+            blurred = before < -50
+            if after < -50 or blurred and (soon < -32 or end - start < 300) or end - start > 1000 and min(soon, after) < -32:  # it had faded already
                 continue
             start, end = self.begin + start, self.begin + end
-            if end - start >= 150 and self.near(end, 60, "effect", "section", "cut", "beat"):
+            if (blurred or end - start >= 150) and self.near(end, 60, "effect", "section", "cut", "beat"):
                 continue
             self.tell(start, f"The sound is gone from {clock(start)} to {clock(end)}, with sound before and after. Fill the hole or fade around it.")
 
@@ -309,10 +353,11 @@ class Check:
         """The background gets louder or quieter at once, exactly at a cut: two recordings that were not blended."""
         wide = 30
         floor = lambda k: abs(np.percentile(level[k : k + wide], 20) - np.percentile(level[k - wide : k], 20))
+        black = {s[side] for s in self.shots if s["data"].get("brightness", 100) < 2 for side in ("start", "end")}  # it begins or ends there
         usual = np.percentile([floor(k) for k in range(wide, len(level) - wide, 7)], 95)
         for e in self.of("cut"):
             k = round((e["start"] - self.begin) / HOP)
-            if not wide <= k <= len(level) - wide or self.near(e["start"], 100, "section", "music", "effect", "duck"):
+            if not wide <= k <= len(level) - wide or e["start"] in black or self.near(e["start"], 100, "section", "music", "effect", "duck"):
                 continue
             if any(m["start"] < e["start"] - 200 and m["end"] > e["start"] + 200 for m in self.of("music")):  # it is the music that gets louder
                 continue
@@ -354,6 +399,8 @@ class Check:
                 rate("speech" in self.has, "a last word that is cut off")
             except SystemExit:
                 rate(False, "the sound, because the video is gone")
+        if seen:
+            self.ends()
         name, rows = self.source["file"], sorted(self.found)
         name += f", only {told(self.begin)}-{told(self.over)}" if "part" in self.source else ""
         quiet = "nothing wrong in what was measured, but not all was" if blind else "nothing looks wrong"

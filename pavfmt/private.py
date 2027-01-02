@@ -149,7 +149,7 @@ def shown(texts: list[dict]) -> list[Private]:
     for e in texts:
         role, line = e["data"].get("role"), e["data"]["text"]
         for kind, text, sure in in_line(line):
-            if role == "ui" or kind not in AT_HOME:
+            if role == "ui" or kind not in AT_HOME or role == "label" and kind == "a phone number":
                 found.append(Private(kind, text, sure and role == "ui" or kind in ("a key", "a card number", "a bank account number") and sure, e["start"], e["end"], e))
         if LABEL.fullmatch(f"{line.translate(WIDE).rstrip(' :')}:") and "box" in e["data"]:  # its value stands beside or below it
             x, y, w, h = e["data"]["box"]

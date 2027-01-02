@@ -100,6 +100,13 @@ def test_what_a_title_or_a_sign_says_is_there_to_be_read():
     assert not found.sure
 
 
+def test_a_number_in_a_small_label_is_asked_about():
+    """An address was asked about there, and the number in the same label was passed over in silence."""
+    label = text("mira@castell.example +49 30 5550 1234", role="label")
+    assert sorted((p.kind, p.sure) for p in shown([label])) == [("a phone number", False), ("an e-mail address", False)]
+    assert shown([text("Call +49 30 5550 1234 now", role="title")]) == []
+
+
 def test_what_is_said_aloud():
     (card,) = heard(words(f"my card is {CARD} thanks"))
     assert (card.kind, card.sure, card.start, card.end, card.line) == ("a card number", True, 900, 2050, None)
