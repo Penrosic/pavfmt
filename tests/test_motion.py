@@ -632,3 +632,32 @@ def test_something_small_on_a_long_steady_way_is_one_move(tmp_path, ground):
     assert move.start == pytest.approx(500, abs=70) and move.end == pytest.approx(6500, abs=70) and move.data["ease"] == "linear"
     assert move.data["box_from"] == pytest.approx([25, 305, 30, 30], abs=5) and move.data["box_to"] == pytest.approx([425, 305, 30, 30], abs=5)
     assert not job.of("appear", "vanish", "change", "camera")
+
+
+def test_in_film_only_what_may_be_laid_over_it_is_worked_out_and_the_rest_leaves_its_times(tmp_path, monkeypatch):
+    from pavfmt.things import sift
+
+    rng, crowd = np.random.default_rng(6), textured(91)
+
+    def frame(k):  # held by hand, somebody passes, and a card pops up at 1 s
+        picture = view(crowd, 1.3, 5 * np.sin(k / 4), 4 * np.cos(k / 5)).astype(int) + rng.integers(-6, 7, (H, W))
+        picture[380:600, max(0, 9 * k - 90) : 9 * k] = 230 - textured(92)[:220, max(0, 90 - 9 * k) : 90] // 3
+        picture = np.clip(picture, 0, 255).astype(np.uint8)
+        if k >= 30:
+            picture[60:200, 120:360] = 240
+            picture[106:130, 168:312] = 40
+        return picture
+
+    job = moved(tmp_path / "a.mp4", [frame(k) for k in range(50)])
+    shot = motion.Event("picture", "shot", 0, job.media.duration_ms, data={"n": 1, "movement": "much"})
+    worked_out, work = [], motion._parts
+    monkeypatch.setattr(motion, "_parts", lambda s, tube, *more: worked_out.append(tube) or work(s, tube, *more))
+    told = {}
+    for name, film in (("all", lambda job: []), ("film", motion._filmed)):
+        monkeypatch.setattr(motion, "_filmed", film)
+        job.events, worked_out[:] = [motion.Event("picture", "shot", 0, job.media.duration_ms, data=dict(shot.data))], []
+        run(job)
+        sift(job)
+        told[name] = [(e.kind, round(e.start), e.data["box"]) for e in job.of("appear", "vanish", "change", "move")], len(worked_out), [e.kind for e in job.of("gap")]
+    assert told["all"][0] == told["film"][0] and len(told["film"][0]) == 1  # the card
+    assert told["film"][1] < told["all"][1] and told["film"][2] == ["gap"]

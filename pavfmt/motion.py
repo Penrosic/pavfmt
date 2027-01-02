@@ -18,7 +18,8 @@ from .ground import CELL as POINTS_EVERY
 from .ground import HELD, Look, chain, corners, look, looks, matrix, votes
 from .hearing import bridged, highest_near, rank_near, runs
 from .scan import lit, tiles
-from .things import LIVING
+from .things import CLEAR as CLEARLY
+from .things import LIVING, REST_MS, SOON_MS, STIRS
 
 WORKERS = 3  # for whole pictures only: on small patches threads spend more time waiting for each other than working
 CELL = 6  # px here: change is judged per cell
@@ -36,6 +37,7 @@ REST = 4  # frames of rest kept on each side of a movement when its curve is fit
 BLOCK = np.ones((3, 3), np.uint8)
 CROSS = cv2.getStructuringElement(cv2.MORPH_CROSS, (3, 3))
 STILL = 2.5  # levels: drawn things sit this still before they move or after they land, living ones do not
+SMALL = 9  # px of a thumb: a picture lower or narrower than this is one line of text
 LARGE = 0.005  # share of the picture a drawn thing must cover to be believed over living footage
 CAME = 0.33  # log ratio of outline strength that tells something new from something altered
 TURN = 4  # degrees, the smallest turn worth reporting
@@ -1284,8 +1286,11 @@ def _crisp(s: Stretch, tube: Tube, parts: list[tuple[np.ndarray, float]]) -> boo
     return mask.sum() > LARGE * s.w * s.h and lean > 0.8 and contrast > 25
 
 
-def _things(s: Stretch, active: np.ndarray, sways: bool) -> tuple[list[Event], dict]:
-    """Everything that changes inside one shot beside the camera, and a summary of what never settles."""
+def _things(s: Stretch, active: np.ndarray, sways: bool, film: bool = False) -> tuple[list[Event], dict]:
+    """Everything that changes inside one shot beside the camera, and a summary of what never settles.
+
+    Of `film` only what may have been laid over it is worked out, for `things.sift` leaves out the rest. Of that the times are kept.
+    """
     bare = _bare(s)
     alive = sways or bare < 0.6 and float(np.median((active[1:] > FAINT).mean((1, 2)))) > 0.022  # a page is no footage, however long something moves on it
     pulses = []
@@ -1298,6 +1303,9 @@ def _things(s: Stretch, active: np.ndarray, sways: bool) -> tuple[list[Event], d
     fit = [t for t in tubes if s.ms[t.last] - s.ms[t.first] <= LONG_MS and restless[t.cells].mean() <= 0.6 and (t.calm < STILL or t.peak > 90) and t.cells.mean() < 0.6]
     most = 6 + round(3 * (s.ms[-1] - s.ms[0]) / 1000)
     worthy = {id(t) for t in sorted(fit, key=lambda t: -t.peak * np.sqrt(t.cells.sum()) / (1 + t.calm))[:most]}
+    idle = [t for t in tubes if film and id(t) in worthy and not _may_be_laid(s, t)]
+    worthy -= {id(t) for t in idle}
+    stirs = [round(float(s.ms[t.first])) for t in idle if t.calm < STILL and t.peak > 8 * FAINT and t.cells.mean() > 4 * LARGE]  # what a viewer sees begin
 
     def one(tube: Tube, known: list[Thing]) -> bool:
         """Turn one tube into events. False when it is living movement that no single thing explains."""
@@ -1358,7 +1366,26 @@ def _things(s: Stretch, active: np.ndarray, sways: bool) -> tuple[list[Event], d
             e.data["loose"] = True  # for `things.sift`, which knows what is a text
     events += _light(s, whole) + pulses
     _series(events, s.frame_ms)
-    return events, {"living": round(float(living.mean()), 2)}
+    return events, {"living": round(float(living.mean()), 2)} | ({"stirs": sorted(stirs)} if stirs else {})
+
+
+def _may_be_laid(s: Stretch, tube: Tube) -> bool:
+    """Whether a good part of a patch looks clearly different after its change and stands still beside it: what `things.laid_over` asks, with some room."""
+    rest, soon, least = *(max(3, round(ms / s.frame_ms)) for ms in (REST_MS, SOON_MS)), LARGE / 2 * s.w * s.h / CELL**2
+    before, after = max(tube.first - 1, 0), min(tube.last + 1, len(s) - 1)
+    x0, y0, x1, y1 = tube.box
+    size = max(1, (x1 - x0) // CELL), max(1, (y1 - y0) // CELL)
+    gap = lambda i, j: cv2.resize(cv2.absdiff(s.luma[i][y0:y1, x0:x1], s.luma[j][y0:y1, x0:x1]).astype(np.float32), size, interpolation=cv2.INTER_AREA)
+    differs = gap(before, after) > 0.7 * CLEARLY
+    if differs.sum() < least:
+        return False
+    for a, b in ((after, min(after + soon, len(s))), (max(before + 1 - soon, 0), before + 1)):
+        if b - a >= rest:
+            calm = np.stack([gap(i - 1, i) < 1.5 * STIRS for i in range(a + 1, b)])
+            for still in np.lib.stride_tricks.sliding_window_view(calm, rest - 1, axis=0).all(-1) & differs:
+                if still.sum() >= least and cv2.connectedComponentsWithStats(still.astype(np.uint8), connectivity=4)[2][1:, cv2.CC_STAT_AREA].max() >= least:
+                    return True
+    return False
 
 
 def _light(s: Stretch, whole: np.ndarray) -> list[Event]:
@@ -2041,7 +2068,27 @@ def _spans(job: Job) -> list[tuple[Event | None, float, float]]:
     return out
 
 
-def _stretch(job: Job, a: float, b: float) -> tuple[list[Event], dict]:
+def _filmed(job: Job) -> list[Event]:
+    """The shots that are surely film, told by the scan alone. One in which little moves may be a recorded screen with photos on it: that shows only with its texts and pointer."""
+    from .finish import all_drawn, clear, flatness, lamplit  # not at the top: it loads the speech reader
+
+    scan, found, signs = job.scan, [], []
+    for shot in job.of("shot") if scan.small is not None else ():
+        a, b = clear(job, shot)
+        box = lit(scan.luma[a:b][:: max(1, (b - a) // 7)])
+        if b - a < 4 or min(box[1] - box[0], box[3] - box[2]) < SMALL:
+            continue
+        flat, smooth, drawn = flatness(scan, a, b, box)
+        signs.append((b - a, flat, smooth))
+        looks_at = np.unique(np.linspace(a + 1, b - 1, 24).astype(int))
+        stirs = [cv2.absdiff(scan.small[i - 1], scan.small[i]) for i in looks_at]
+        calm = np.median((tiles(np.stack(stirs)).mean(2) < 0.15).mean(1))
+        if not drawn and (calm <= 0.5 or lamplit(scan, a, b, box) < 0.2):
+            found.append(shot)
+    return [] if signs and all_drawn(*np.array(signs).T) else found
+
+
+def _stretch(job: Job, a: float, b: float, film: bool = False) -> tuple[list[Event], dict]:
     """Everything that moves in one stretch of one shot, and what to note about the shot."""
     s = Stretch(job, a, b)
     if len(s) < 3:
@@ -2056,7 +2103,7 @@ def _stretch(job: Job, a: float, b: float) -> tuple[list[Event], dict]:
     active = _activity(s)  # after the camera, which may turn out to have stood still
     for _, when, place in panels:
         active[when][(slice(None), *place)] = 0
-    things, about = _things(s, active, sways)
+    things, about = _things(s, active, sways, film)
     things += [move for move, *_ in panels]
     within = slice(s.index[0], s.index[-1] + 1)
     pace = np.array([0.0, *(s.moved(i - 1, i) for i in range(1, len(s)))]) / s.frame_ms
@@ -2077,12 +2124,13 @@ def _stretch(job: Job, a: float, b: float) -> tuple[list[Event], dict]:
 
 
 def run(job: Job) -> None:
-    spans = _spans(job)
-    found = [_stretch(job, a, b) for _, a, b in spans]
+    spans, film = _spans(job), {id(shot) for shot in _filmed(job)}
+    found = [_stretch(job, a, b, id(shot) in film) for shot, a, b in spans]
     for (shot, *_), (events, about) in sorted(zip(spans, found), key=lambda row: row[0][2] - row[0][1]):  # what is said of a shot is true of its longest part
         job.events += events
         if shot:
-            shot.data |= about
+            stirs = shot.data.get("stirs", []) + about.pop("stirs", [])
+            shot.data |= about | ({"stirs": sorted(stirs)} if stirs else {})
     for shot in job.of("shot"):
         if any(e.start < shot.end and e.end > shot.start for e in job.of("camera")):  # still in one part of it only
             shot.data = {k: v for k, v in shot.data.items() if k not in ("camera", "sway")}

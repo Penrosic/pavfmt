@@ -34,16 +34,13 @@ def sift(job: Job) -> None:
     shots, moves, laid = job.of("shot"), job.of("camera"), {f"“{e.data['text']}”" for e in job.of("text") if e.data.get("role") != "scene"}
     leaving = [(j.start - 100, j.end) for j in job.of("transition") if j.data["type"] == "fade_out"]
     typed = [(e.start, e.start + e.data.get("enter_ms", 0), e.data["box"]) for e in job.of("text") if e.data.get("enter") == "type"]
-    loose, kept, scratches, untold = {id(e) for e in job.events if e.data.pop("loose", False)}, [], _scratches(job), False
+    loose, kept, scratches = {id(e) for e in job.events if e.data.pop("loose", False)}, [], _scratches(job)
     screens = {id(s) for s in shots if screen(job, s)}
     for e in job.events:
         shot = next((s for s in shots if s.start <= e.start < s.end), None)
         filmed = e.kind in KINDS and e.by == "motion" and shot and shot.data.get("made") not in ("graphics", "page") and id(shot) not in screens and e.data.get("what") not in laid
         if filmed and not laid_over(job.scan, e, shot):
             shot.data.setdefault("stirs", []).append(round(e.start))  # no word of it, but a pause in which something happens is none to cut
-            if shot.data.get("movement") == "still":
-                shot.data["movement"] = "some"  # too little to change the measure, and yet somebody moved
-            untold = True
             continue
         if id(e) in scratches:
             continue
@@ -65,7 +62,12 @@ def sift(job: Job) -> None:
                 if doubtful or lives:
                     e.conf = min(e.conf, 0.5)
         kept.append(e)
-    if untold:
+    stirred = [s for s in shots if "stirs" in s.data]
+    for shot in stirred:
+        shot.data["stirs"].sort()
+        if shot.data.get("movement") == "still":
+            shot.data["movement"] = "some"  # too little to change the measure, and yet somebody moved
+    if stirred:
         what = "small movements in what was filmed (somebody comes, turns, puts something down): not told"
         kept.append(Event("picture", "gap", 0, job.media.duration_ms, by="motion", data={"what": what}))
     job.events[:] = kept
