@@ -36,6 +36,7 @@ BAR = np.array([(0, 0), (0.42, 0), (0.42, 0.12), (0.28, 0.12), (0.28, 0.88), (0.
 SHAPES = {"arrow": ARROW, "hand": HAND, "bar": BAR}  # bar: over a text or a field
 LIKE = {"arrow": 0.45, "hand": 0.38, "bar": 0.38}  # how well a drawn shape must fit what was seen. The other two only count beside an arrow
 TIP = {"arrow": (0.0, 0.0), "hand": (0.33, 0.0), "bar": (0.21, 0.5)}  # the point that clicks, in heights
+WRITING = 4  # small texts a screen has at least: recordings of one had 7 and more, a drawn film without a mouse up to one
 TRIED = 4  # ways in which a group of looks is told from the rest
 
 
@@ -456,7 +457,10 @@ def run(job: Job) -> None:
 
 def clicks(job: Job) -> None:
     """What was clicked: where a click is heard while the pointer rests, or where the picture answers it. And what came of it."""
-    rests, texts = job.of("pointer"), [e for e in job.of("text") if e.data.get("role") != "scene"]
+    texts = [e for e in job.of("text") if e.data.get("role") != "scene"]
+    page = [e for e in texts if e.data.get("role") == "ui"]
+    rests = [r for r in job.of("pointer") if len(page) >= WRITING and any(e.start < r.end and e.end > r.start for e in page)]  # a drawing has strokes like an arrow too
+    job.events[:] = [e for e in job.events if e.kind != "pointer" or any(e is r for r in rests)]
     typed = [(e.start - 300, e.start + e.data.get("enter_ms", 0) + 300) for e in texts if e.data.get("enter") == "type"]
     cleared = [e.end for e in texts if e.data.get("enter") == "type"]  # a typed line that goes was deleted or sent with a key
     runs = [(s["at"] - 400, s["at"] + 400) for rest in rests for s in rest.data.get("stirs", []) if s["scrolls"]]

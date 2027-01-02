@@ -121,7 +121,8 @@ def sound(at, shape="click"):
 
 
 def told(film, *events):
-    job = film.job(*events)
+    menu = [text(word, 0, film.duration_ms, [20 + 90 * k, 10, 60, 22]) for k, word in enumerate(("Inbox", "Drafts", "Sent", "Spam"))]
+    job = film.job(*menu, *events)
     pointer.clicks(job)
     return job, [(round(e.start), e.data) for e in job.of("click")]
 
@@ -136,6 +137,14 @@ SAVE, SAVED = text("Save", 0, 3800, [900, 180, 60, 22]), text("All saved", 50 * 
 def test_a_click_that_is_heard_gets_its_place_and_what_came_of_it():
     _, [(at, data)] = told(clicked(), SAVE, SAVED, sound(1500))
     assert at == 1500 and data["on"] == "Save" and data["heard"] and data["shows"] == ["All saved"] and abs(data["after"] - 167) < 40
+
+
+def test_what_looks_like_a_pointer_in_a_drawing_is_none_and_clicks_nothing():
+    for heard in ([], [sound(1500)], [sound(1500), sound(2500)]):  # what is heard there decides nothing
+        job = clicked().job(text("Terra", 0, 4000, [300, 300, 300, 90], role="title"), text("An old stone", 1500, 3000, [800, 600, 200, 30]), *heard)
+        assert job.of("pointer")
+        pointer.clicks(job)
+        assert not job.of("pointer", "click")
 
 
 def test_what_comes_late_belongs_to_the_click_before_and_is_no_click():
