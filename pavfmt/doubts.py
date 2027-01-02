@@ -17,12 +17,14 @@ if TYPE_CHECKING:
 
     from .media import Media
     from .pack import Pack
+    from .sheets import Track
 
 MOST = 16  # strips on one picture
 LINE = (150, 150, 150)
+AROUND = 500  # ms shown before and after a sound
 NEAR = 50  # ms within which a doubt is the same one when a video is measured again
 LARGE = r"opus|fable|astra|gemini.*(pro|neon)|gpt-?[5-9](?!.*(mini|nano|luna))"  # models that miss little, by name
-SEEN = {"camera": 0.7}  # how sure a yes makes it, if not quite: that it moved this way can be seen on three small pictures, how far cannot
+SEEN = {"camera": 0.7, "effect": 0.7}  # how sure a yes makes it, if not quite: that it moved this way can be seen on three small pictures, how far cannot, and that it is a sound, not which
 CELLS, ROOM = (40, 28), 1200  # tiles of one picture: the larger one while all stay under so many tokens. At 18 a large model said yes to 4 wrong moves of 10, at 28 to 1 of 27
 KINDS = {  # what is asked of each kind, and how many of them are counted in the brief
     "cut": ("Does another shot or another take begin at the yellow line? Movement, a flash, a text or a window that comes is none", "may be a cut", "may be cuts"),
@@ -34,7 +36,13 @@ KINDS = {  # what is asked of each kind, and how many of them are counted in the
     ),
     "flash": ("Does light fill the picture for a moment, and go again?", "flash", "flashes"),
     "text": ("Does it read exactly this?", "text"),
+    "effect": (
+        "Is there a sound of its own between the yellow marks, such as a click, a thing that is hit, a rustle, laughter or a crowd? Bright is loud, low notes are at the bottom. No, if it is the voice (stacked wavy lines; s and sh are clouds "
+        "at the top, p and t thin upright lines in or before a word), a breath, or a note or drum of the music",
+        "sound",
+    ),
 }
+ORDER = list(KINDS)
 
 
 def kind(e: dict) -> str:
@@ -45,15 +53,15 @@ def doubtful(e: dict) -> bool:
     d = e["data"]
     if e["kind"] == "gap":
         return d["what"] == MAYBE
-    return e.get("conf", 1) < UNSURE and (e["kind"] in ("cut", "transition", "flash") or e["kind"] == "text" and "box" in d or e["kind"] == "camera" and d["move"] not in ("shake", "rotate"))
+    return e.get("conf", 1) < UNSURE and (e["kind"] in ("cut", "transition", "flash", "effect") or e["kind"] == "text" and "box" in d or e["kind"] == "camera" and d["move"] not in ("shake", "rotate"))
 
 
 def doubts(timeline: dict) -> dict[int, dict]:
-    """All of them by number, in the order of time. Those that were answered keep theirs, so that a number means the same for every reader."""
+    """All of them by number, kind by kind and in the order of time. Those that were answered keep theirs, so that a number means the same for every reader."""
     answered = timeline.get("answers", [])
     known = {a["id"] for a in answered}
     rows = [e for e in timeline["events"] if doubtful(e) and e["id"] not in known] + answered
-    return {n: row for n, row in enumerate(sorted(rows, key=lambda r: (r["start"], r["end"], r["id"])), 1)}
+    return {n: row for n, row in enumerate(sorted(rows, key=lambda r: (ORDER.index(kind(r)), r["start"], r["end"], r["id"])), 1)}
 
 
 def left(timeline: dict) -> dict[int, dict]:
@@ -103,7 +111,7 @@ def ask(pack: Pack) -> str:
     more, rows = len(rows) - MOST, dict(list(rows.items())[:MOST])
     w, *_ = layout(pack.timeline["source"], len(rows))
     file = pack.folder / "look" / f"doubts-{min(rows)}-{max(rows)}.webp"
-    cost = save(drawn(pack.timeline["source"], rows, strips(pack.media, rows, 2 * w)), file)
+    cost = save(drawn(pack.timeline["source"], rows, strips(pack, rows, 2 * w)), file)
     lines = [f"{file} · {cost:,} tokens. Open it. The number of each strip stands on its left, time runs to the right.", *questions(rows)]
     rest = f"{min(rows)}-{max(rows)}" if more > 0 else "rest"
     lines.append(f'Then, with your name: pavfmt answer PACK "{min(rows)} yes, {rest} no" --by MODEL')
@@ -128,10 +136,10 @@ def drawn(source: dict, rows: dict[int, dict], found: dict[int, list[np.ndarray]
     for i, (n, e) in enumerate(rows.items()):
         x, y = i % cols * wide, i // cols * h
         write(draw, (x + 2, y + h // 2 - 12), str(n), 20)
-        room = 4 * w // len(found[n]) if found[n] else w
+        rooms = [3 * w, w] if e["kind"] == "effect" else [4 * w // max(1, len(found[n]))] * 4
         for k, picture in enumerate(found[n]):
-            picture = shrink(picture, room - 2, h - 2)
-            at, top = x + TILE + k * room + 1, y + 1
+            picture = shrink(picture, rooms[k] - 2, h - 2)
+            at, top = x + TILE + sum(rooms[:k]) + 1, y + 1
             page.paste(Image.fromarray(picture), (at, top))
             for part in (1, 2, 3) if e["kind"] == "camera" else ():  # so that the eye sees what shifts
                 across, down = at + picture.shape[1] * part // 4, top + picture.shape[0] * part // 4
@@ -146,28 +154,38 @@ def about(e: dict) -> str:
     d, at = e["data"], clock((e["start"] + e["end"]) / 2)
     if e["kind"] == "text":
         return f"“{d['text']}”"
+    if e["kind"] == "effect":
+        return f"{d.get('shape', 'other').replace('other', 'sound')}, {clock(e['start'])}"
     if e["kind"] == "camera":
         return f"{MOVES[d['move']].removeprefix('camera ')}, {clock(e['start'])}-{clock(e['end'])}"
     return f"{d['type'].replace('_', ' ')}, {at}" if d.get("type") else at
 
 
-def strips(media: Media, rows: dict[int, dict], side: int) -> dict[int, list[np.ndarray]]:
-    """Up to four pictures for each doubt, no wider than `side`, or the cut-out of a text at full size."""
-    wanted = {n: frames(media, e) for n, e in rows.items()}
+def strips(pack: Pack, rows: dict[int, dict], side: int) -> dict[int, list[np.ndarray]]:
+    """Up to four pictures for each doubt, no wider than `side`, the cut-out of a text at full size, or a sound and the picture of its moment."""
+    import numpy as np
+
+    from .sheets import Track
+
+    media = pack.media
+    wanted, small = {n: frames(media, e) for n, e in rows.items()}, min(2 * side, media.width)
     widths: dict[int, set[int | None]] = {}
     for n, row in wanted.items():
         for f in row:
-            widths.setdefault(f, set()).add(None if rows[n]["kind"] == "text" else min(2 * side, media.width))
+            widths.setdefault(f, set()).add(None if rows[n]["kind"] == "text" else small)
     seen: dict[tuple[int, int], np.ndarray] = {}
     for frame in media.frames(pick=widths):
-        for n, row in wanted.items():
-            for k in (k for k, f in enumerate(row) if f == frame.index):
-                text = rows[n]["kind"] == "text"
-                seen[n, k] = around(frame.image[None], rows[n]["data"]["box"]) if text else frame.image[min(2 * side, media.width)]
+        for n, k in ((n, k) for n, row in wanted.items() for k, f in enumerate(row) if f == frame.index):
+            seen[n, k] = around(frame.image[None], rows[n]["data"]["box"]) if rows[n]["kind"] == "text" else frame.image[small]
     found = {n: [seen[n, k] for k in range(len(row)) if (n, k) in seen] for n, row in wanted.items()}
+    w, h, *_ = layout(pack.timeline["source"], len(rows))
     for n, e in rows.items():
         if kind(e) == "cut" and len(found[n]) == 4:
             found[n] = closer(found[n])
+        elif e["kind"] == "effect":
+            begin = max(0, e["start"] - AROUND - 200)
+            sound = media.audio(48000, 1, begin, max(e["end"], e["start"] + 100) + AROUND + 200)
+            found[n] = [np.asarray(heard(Track(pack.timeline, sound.reshape(-1), 48000, begin), e, 3 * w - 2, h - 2)), *found[n]]
     return found
 
 
@@ -182,7 +200,7 @@ def frames(media: Media, e: dict) -> list[int]:
     elif e["kind"] in ("transition", "flash"):
         row = [a - 1, a + (b - a) // 3, a + 2 * (b - a) // 3, b]
     else:
-        row = [(a + b) // 2] if e["kind"] == "text" else [a, (a + b) // 2, max(a, b - 1)]
+        row = {"text": [(a + b) // 2], "effect": [a]}.get(e["kind"], [a, (a + b) // 2, max(a, b - 1)])
     return [min(max(f, 0), last) for f in row]
 
 
@@ -208,6 +226,35 @@ def closer(row: list[np.ndarray]) -> list[np.ndarray]:
     return [image[y * h // 16 : (y + 8) * h // 16, x * w // 16 : (x + 8) * w // 16] for image in row]
 
 
+def heard(track: Track, e: dict, w: int, h: int) -> Image.Image:
+    """The sound around an event as colours, low notes at the bottom, with yellow marks where it begins and ends and the words that are said."""
+    import cv2
+    import numpy as np
+    from PIL import Image, ImageDraw
+
+    from .sheets import CUT, STOPS, TILE, heat, write
+
+    start, end = e["start"] - AROUND, max(e["end"], e["start"] + 100) + AROUND
+    level = heat(track, start, end)[::-1]
+    level = np.clip((cv2.resize(level, (w, h - TILE), interpolation=cv2.INTER_AREA) - level.max()) / 70 + 1, 0, 1)
+    colours = np.stack([np.interp(level, np.linspace(0, 1, len(STOPS)), STOPS[:, c]) for c in range(3)], -1).astype(np.uint8)
+    page = Image.new("RGB", (w, h))
+    page.paste(Image.fromarray(colours), (0, 0))
+    draw, by = ImageDraw.Draw(page), w / (end - start)
+    for ms in (e["start"], max(e["end"], e["start"] + 30)):
+        x = (ms - start) * by
+        draw.line((x, 0, x, 12), CUT, 2)
+        draw.line((x, h - TILE - 12, x, h - TILE), CUT, 2)
+    free = 0.0
+    for at, until, word in track.words:
+        if until > start and at < end:
+            x = max(0.0, (at - start) * by)
+            draw.line((x, h - TILE + 2, max(x + 2, (until - start) * by - 2), h - TILE + 2), (190, 225, 255), 3)
+            if x >= free:
+                free = x + write(draw, (x, h - TILE + 6), word, 16, bold=False) + 6
+    return page
+
+
 # The answers
 
 
@@ -220,13 +267,13 @@ def answer(pack: Pack, said: str, by: str = "") -> str:
         if strange := [str(n) for n in told if n not in all_]:
             raise SystemExit(f"There is no doubt {listed(strange)}. `pavfmt answer PACK` shows them with their numbers.")
         sure = bool(re.search(LARGE, by, re.I))
-        done = {n: word for n, word in told.items() if n in rows and (word == "yes" or sure)}
+        done = {n: word for n, word in told.items() if n in rows and (sure or word == "yes" and rows[n]["kind"] != "effect")}
         if done:
             settle(timeline, [(rows[n], word, by) for n, word in done.items()])
             pack.save()
     kept = [n for n, word in told.items() if n in rows and n not in done]
     lines = [f"{len(done)} settled: {listed([f'{n} {word}' for n, word in done.items()])}. The brief says so now." if done else "Nothing was settled."]
-    lines += [f"{listed(list(map(str, kept)))} keep their `?`: a no counts only from a large model, because small ones miss much. Say which you are with --by."] if kept else []
+    lines += [f"{listed(list(map(str, kept)))} keep their `?`: a no, and a yes to a sound, count only from a large model, because small ones miss much. Say which you are with --by."] if kept else []
     lines += [f"{many(len(rest), 'doubt')} left: {', '.join(map(str, rest))}"] if (rest := left(timeline)) else []
     return "\n".join(lines)
 

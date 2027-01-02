@@ -12,38 +12,39 @@ from pavfmt.pack import Pack
 
 @pytest.fixture
 def open_(pack, tmp_path):  # noqa: F811
-    """A pack with one doubt of each sort: a true cut told as a gap, one that is none, a slide told as a move of the camera, a text."""
+    """A pack with one doubt of each sort: a true cut told as a gap, one that is none, a slide told as a move of the camera, a text, a sound."""
     shots = [event("shot", 0, 1600, id="S01", n=1, setup=1), event("shot", 1600, 3000, id="S02", n=2, setup=2)]
     gap = event("gap", 920, 1080, what=brief.MAYBE)
     cut = event("cut", 1600, frame=40) | {"conf": 0.5}
     camera = event("camera", 1400, 2000, move="tilt_up", amount=220) | {"conf": 0.5}
     text = event("text", 2100, 2900, "text", text="KETTLE", box=[40, 230, 100, 40]) | {"conf": 0.5}
+    sound = event("effect", 1000, 1200, "sound", shape="click") | {"conf": 0.5}
     sure = event("cut", 2500, id="cut2")
     source = pack.timeline["source"] | {"path": str(pack.media.path), "measured": list(brief.STAGES)}
-    made = timeline([*shots, gap, cut, camera, text, sure]) | {"source": source}
+    made = timeline([*shots, gap, cut, camera, text, sound, sure]) | {"source": source}
     Pack(tmp_path, made).save()
     return Pack(tmp_path)
 
 
 def test_the_brief_offers_all_doubts_on_one_picture_with_its_price(open_):
     line = next(line for line in open_.render().splitlines() if "pavfmt answer" in line)
-    assert line.startswith("- 4 doubts to settle with yes or no on one picture (2 may be cuts, 1 camera move, 1 text), about ")
+    assert line.startswith("- 5 doubts to settle with yes or no on one picture (2 may be cuts, 1 camera move, 1 text, 1 sound), about ")
     told = doubts.ask(open_)
     cost = int(told.split(" tokens")[0].split("· ")[-1].replace(",", ""))
-    assert cost == int(line.split("about ")[1].split()[0])
+    assert cost == int(line.split("about ")[1].split()[0].replace(",", ""))
     with Image.open(told.split(" · ")[0]) as page:
         assert page.width % 28 == page.height % 28 == 0
 
 
 def test_each_doubt_has_a_number_that_stays_and_a_question(open_):
     told = doubts.ask(open_)
-    assert "none: 1 1.00 · 3 1.60" in told and "2 tilts up, 1.40-2.00" in told and "4 “KETTLE”" in told
-    doubts.answer(open_, "2 no, 1 yes", "opus")
-    assert list(doubts.left(Pack(open_.folder).timeline)) == [3, 4]
+    assert "none: 1 1.00 · 2 1.60" in told and "3 tilts up, 1.40-2.00" in told and "4 “KETTLE”" in told and "music: 5 click, 1.00" in told
+    doubts.answer(open_, "3 no, 1 yes", "opus")
+    assert list(doubts.left(Pack(open_.folder).timeline)) == [2, 4, 5]
 
 
 def test_a_yes_to_a_move_makes_its_way_sure_but_not_how_far(open_):
-    doubts.answer(open_, "2 yes", "haiku")
+    doubts.answer(open_, "3 yes", "haiku")
     text = (open_.folder / "brief.md").read_text("utf-8")
     assert "camera tilts up" in text and "tilts up?" not in text and "220 px" not in text
 
@@ -65,18 +66,29 @@ def test_a_yes_to_a_cut_splits_the_shot_its_texts_and_the_counts(open_):
 
 
 def test_a_no_to_a_cut_joins_its_shots_and_leaves_their_names(open_):
-    doubts.answer(open_, "3 no", "claude-opus-5-6")
+    doubts.answer(open_, "2 no", "claude-opus-5-6")
     text = (open_.folder / "brief.md").read_text("utf-8")
     assert "S01 0.00-3.00 · S02 on the sheets is part of it" in text and "1 shot (" in text
 
 
-def test_a_no_counts_only_from_a_reader_that_misses_little(open_):
-    told = doubts.answer(open_, "1 yes, rest no", "haiku")
-    assert told.startswith("1 settled: 1 yes.") and "2, 3 and 4 keep their `?`" in told
+def test_a_no_and_a_yes_to_a_sound_count_only_from_a_reader_that_misses_little(open_):
+    told = doubts.answer(open_, "1 5 yes, rest no", "haiku")
+    assert told.startswith("1 settled: 1 yes.") and "5, 2, 3 and 4 keep their `?`" in told
     assert "tilts up?" in (open_.folder / "brief.md").read_text("utf-8")
-    assert doubts.answer(open_, "rest no", "opus").startswith("3 settled: 2 no, 3 no and 4 no.")
+    assert doubts.answer(open_, "5 yes, rest no", "opus").startswith("4 settled: 5 yes, 2 no, 3 no and 4 no.")
     found = Pack(open_.folder).timeline
-    assert not any(e["kind"] in ("camera", "text") for e in found["events"]) and [a["by"] for a in found["answers"]] == ["haiku", "opus", "opus", "opus"]
+    assert not any(e["kind"] in ("camera", "text") for e in found["events"]) and [a["by"] for a in found["answers"]] == ["haiku", *["opus"] * 4]
+
+
+def test_a_sound_is_drawn_with_its_marks_and_the_words_that_are_said(open_):
+    from pavfmt.sheets import CUT, Track
+
+    hum = np.sin(np.arange(2 * 48000) * 2 * np.pi * 440 / 48000).astype(np.float32)
+    said = [event("word", 1100, 1400, "voice", text="kettle")]
+    image = np.asarray(doubts.heard(Track(timeline(said), hum, 48000, 0), event("effect", 1000, 1200), 600, 112))
+    marks = np.flatnonzero((image[2] == CUT).all(1)) * 1200 / 600 + 500
+    assert abs(marks.min() - 1000) < 8 and abs(marks.max() - 1200) < 8
+    assert image[90:, 300:400].max() > 200 and image[90:, :280].max() == 0
 
 
 @pytest.mark.parametrize(
@@ -97,14 +109,14 @@ def test_answers_are_read_however_they_are_written(said, means):
 def test_what_is_no_answer_changes_nothing(open_, said):
     with pytest.raises(SystemExit):
         doubts.answer(open_, said, "opus")
-    assert len(doubts.left(Pack(open_.folder).timeline)) == 4
+    assert len(doubts.left(Pack(open_.folder).timeline)) == 5
 
 
 def test_the_command(open_, capsys):
     main(["answer", str(open_.folder)])
     assert "Open it" in capsys.readouterr().out
     main(["answer", str(open_.folder), "1", "yes,", "rest", "no", "--by", "opus"])
-    assert capsys.readouterr().out.startswith("4 settled")
+    assert capsys.readouterr().out.startswith("5 settled")
     main(["answer", str(open_.folder)])
     assert "Nothing is in doubt" in capsys.readouterr().out
     assert json.loads((open_.folder / "timeline.json").read_text("utf-8"))["sync"]["unpaired_sounds"] == []
@@ -124,4 +136,4 @@ def test_answers_hold_when_the_video_is_measured_again(open_):
     answers = Pack(open_.folder).timeline["answers"]
     doubts.again(fresh, answers)
     assert not doubts.left(fresh) and [e["id"] for e in fresh["events"] if e["kind"] == "shot"] == ["S01", "S01b"]
-    assert sorted((a["said"], a["by"]) for a in fresh["answers"]) == [("no", "opus")] * 3 + [("yes", "opus")]
+    assert sorted((a["said"], a["by"]) for a in fresh["answers"]) == [("no", "opus")] * 4 + [("yes", "opus")]
