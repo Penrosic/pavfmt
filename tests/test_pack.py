@@ -589,6 +589,66 @@ def test_a_pack_kept_under_another_name_never_shows_the_video_that_came_after(tm
         main(["look", str(first), "1.5"])
 
 
+@pytest.mark.parametrize(
+    "said",
+    [
+        {"path": "../../home/holiday.mp4"},
+        {"path": "../../home/holiday.mp4", "id": None, "stamp": None},
+        {"path": "ABSOLUTE"},
+        {"path": "../gone.mp4", "file": "../home/holiday.mp4"},
+    ],
+)
+def test_a_pack_from_a_stranger_opens_no_other_video_of_whoever_gets_it(tmp_path, video, pack, monkeypatch, said):
+    from pavfmt import cli
+
+    private, sent = tmp_path / "home/holiday.mp4", tmp_path / "mail/clip.mp4.pavfmt"
+    private.parent.mkdir()
+    private.write_bytes(video.read_bytes() + b"mine")
+    shutil.copytree(pack.folder, sent)
+    monkeypatch.setattr(cli, "make", lambda *_, **__: pytest.fail("it was measured"))
+    for version in (pack.timeline["version"], 2):  # one of an older version cannot tell which video it was
+        found = json.loads((pack.folder / "timeline.json").read_text("utf-8"))
+        found["source"] |= {key: private.as_posix() if value == "ABSOLUTE" else value for key, value in said.items()}
+        found["version"] = version
+        (sent / "timeline.json").write_text(json.dumps(found), "utf-8")
+        assert Pack(sent).places == []
+        for given in (["look", str(sent), "1.5"], ["listen", str(sent), "1-2"]):
+            with pytest.raises(SystemExit, match="The video is gone, or"):
+                main(given)
+
+
+def test_a_pack_far_from_its_video_opens_that_one_and_no_other(tmp_path, video, pack):
+    clip, far = tmp_path / "films/clip.mp4", tmp_path / "packs/2027/clip.mp4.pavfmt"
+    clip.parent.mkdir()
+    shutil.copy(video, clip)
+    shutil.copytree(pack.folder, far)
+    there = Pack(far)
+    there.timeline["source"] |= {"file": "clip.mp4", "path": "../../../films/clip.mp4"}
+    assert [p.resolve() for p in there.places] == [clip.resolve()] and there.media.width == SIZE[0]
+    clip.write_bytes(clip.read_bytes() + b"one more")
+    assert there.places == [] and not there.replaced
+
+
+def test_a_path_to_another_computer_is_not_even_knocked_at(tmp_path, pack, monkeypatch):
+    knocked = []
+    real = Path.is_file
+    monkeypatch.setattr(Path, "is_file", lambda self: knocked.append(str(self)) or real(self))
+    there = Pack(pack.folder, pack.timeline | {"source": pack.timeline["source"] | {"path": "//somewhere.invalid/share/clip.mp4"}})
+    assert len(there.places) == 1 and not [name for name in knocked if "somewhere" in name and os.name == "nt"]
+
+
+@pytest.mark.parametrize("name", ["../../home/photo.webp", "/home/photo.webp", "C:/home/photo.webp", "..\\photo.webp"])
+def test_a_pack_has_its_pictures_in_itself(tmp_path, pack, name):
+    if os.name != "nt" and name[0] not in "./":
+        return
+    shutil.copytree(pack.folder, sent := tmp_path / "clip.mp4.pavfmt")
+    found = json.loads((sent / "timeline.json").read_text("utf-8"))
+    found["pictures"] = [{"file": name, "kind": "sheets", "start": 0, "end": 3000, "times": [0]}]
+    (sent / "timeline.json").write_text(json.dumps(found), "utf-8")
+    with pytest.raises(SystemExit, match="is not whole"):
+        Pack(sent)
+
+
 def test_a_change_in_the_middle_of_a_file_of_the_same_size_is_noticed(tmp_path):
     from pavfmt.pack import fingerprint
 
@@ -1381,7 +1441,7 @@ def test_a_pack_given_with_again_or_another_sound_track_is_measured_and_not_only
     main([str(pack.folder), "--sound", "2"])
     assert made == [(video.resolve(), pack.folder.resolve(), True, None), (video.resolve(), pack.folder.resolve(), False, 2)]
     shutil.copytree(pack.folder, tmp_path / pack.folder.name)
-    with pytest.raises(SystemExit, match="The video is gone"):
+    with pytest.raises(SystemExit, match="The video is gone, or"):
         main([str(tmp_path / pack.folder.name), "--again"])
 
 

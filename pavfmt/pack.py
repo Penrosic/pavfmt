@@ -147,6 +147,12 @@ def wordless(timeline: dict) -> str:
     return " ".join([f"What is said in {source['file']} was not measured.", *why])
 
 
+def within(picture: dict) -> bool:
+    """Its file lies in the pack."""
+    file = Path(picture["file"])
+    return not (file.drive or file.root or ".." in file.parts)
+
+
 class Pack:
     def __init__(self, folder: Path, timeline: dict | None = None):
         self.folder = Path(folder)
@@ -155,7 +161,7 @@ class Pack:
     def _read(self) -> dict:
         try:
             found = json.loads((self.folder / "timeline.json").read_text("utf-8"))
-            if found["version"] <= SCHEMA and {"file", "path", "duration"} <= found["source"].keys() and all("data" in e for e in found["events"]):
+            if found["version"] <= SCHEMA and {"file", "path", "duration"} <= found["source"].keys() and all("data" in e for e in found["events"]) and all(map(within, found.get("pictures", []))):
                 return found
         except (OSError, ValueError, KeyError, TypeError):
             pass
@@ -207,9 +213,15 @@ class Pack:
 
     @property
     def places(self) -> list[Path]:
-        """Where its video was, and beside the pack: the files that are there, be it the same one or not."""
+        """Where its video is: beside the pack, be it the same one or not, and where the pack says, if that one is surely the same.
+
+        Packs are sent around. What a stranger wrote into one must open no other video of whoever gets it, and knock at no other computer."""
         source = self.timeline["source"]
-        return [p for p in (self.folder / source["path"], self.folder.resolve().parent / source["file"]) if p.is_file()]
+        beside, said = self.folder.resolve().parent / Path(source["file"]).name, Path(source["path"])
+        found = [beside] if beside.is_file() else []
+        if not said.drive.startswith("\\\\") and (there := self.folder / said).is_file() and there.resolve() != beside and (source.get("stamp") == stamp(there) or source.get("id") == fingerprint(there)):
+            found.insert(0, there)
+        return found
 
     @property
     def replaced(self) -> bool:
@@ -246,7 +258,7 @@ class Pack:
 
     @property
     def gone(self) -> str:
-        return f"The video is gone. Put {self.timeline['source']['file']} beside the folder {self.folder.name} and try again."
+        return f"The video is gone, or what stands in its place is another one. Put {self.timeline['source']['file']} beside the folder {self.folder.name} and try again."
 
     @property
     def findings(self) -> list[dict]:

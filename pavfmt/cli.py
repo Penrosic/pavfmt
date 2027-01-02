@@ -660,8 +660,10 @@ def complete(given: str) -> str:
     if not pack.quick:
         return given
     say(f"{pack.folder.name} comes from a quick look. Measuring the rest first.")
+    if not pack.places:
+        raise SystemExit(pack.gone)
     source, beside = pack.timeline["source"], pack.folder.parent
-    video, part = (pack.folder / source["path"]).resolve(), tuple(source["part"]) if "part" in source else None
+    video, part = pack.places[0].resolve(), tuple(source["part"]) if "part" in source else None
     make(video, beside, False, source.get("track"), part)
     return str(folder_for(video, beside, part))
 
