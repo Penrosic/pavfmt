@@ -89,6 +89,11 @@ class Line:
     def middle(self) -> np.ndarray:
         return (self.box[:2] + self.box[2:]) / 2
 
+    @property
+    def places(self) -> list[float]:
+        """x of each letter's middle, evenly spread where it is not known."""
+        return self.at if len(self.at) == len(self.text) else list(np.linspace(self.box[0], self.box[2], 2 * len(self.text) + 1)[1::2])
+
     def words(self) -> list[tuple[str, np.ndarray]]:
         """Each word with its box."""
         found = []
@@ -1106,25 +1111,63 @@ def roll(job: Job, tracks: list[Track]) -> list[Track]:
     """Tell a line that runs through the picture, such as a news ticker, as one text, put together from the parts that were read."""
     strips: list[list[tuple[Line, float, Track]]] = []
     live, times = [], job.media.times
-    moving = [t for t in tracks if len(t.lines) < 3 or abs(t.lines[-1].middle[0] - t.lines[0].middle[0]) > 0.5 * t.lines[0].tall]  # what stands still is no such line
+    moving = [t for t in tracks if len(t.lines) < 3 or max(abs(_went(a, b)) for a, b in [*zip(t.lines, t.lines[1:]), (t.lines[0], t.lines[-1])]) > 0.5 * t.lines[0].tall]  # what stands still is no such line
     for line, track in sorted(((x, t) for t in moving for x in t.lines), key=lambda p: p[0].frame):
         live = [s for s in live if times[line.frame] - times[s[-1][0].frame] < PASSING]
+        ways = []
         for strip in live:
             old = strip[-1][0]
             level = abs(old.middle[1] - line.middle[1]) < 0.3 * line.tall and 0.75 < old.height / max(line.height, 1) < 1.33
             if level and line.frame > old.frame and (shared := _shared(old.text, line.text)):
                 a, b, size = shared
-                moved = np.subtract(line.at[b : b + size], old.at[a : a + size])
+                moved = np.subtract(line.places[b : b + size], old.places[a : a + size])
                 grows = a == b == 0 and size > len(old.text) - 2 and abs(line.middle[0] - old.middle[0]) < abs(np.median(moved)) / 4  # a centred line, word by word
-                if np.ptp(moved) < line.tall and not grows:
-                    strip.append((line, float(np.median(moved)), track))
-                    break
+                along = sum(m for _, m, _ in strip) / max(times[old.frame] - times[strip[0][0].frame], 1) * (times[line.frame] - times[old.frame])
+                astray = len(strip) > 2 and abs(float(np.median(moved)) - along) > max(line.tall, 0.5 * abs(along))  # the next copy of it
+                if np.ptp(moved) < line.tall and not grows and not astray:
+                    ways.append((abs(float(np.median(moved))), len(ways), strip, float(np.median(moved))))
+        if ways:  # of two copies in the picture at once the nearer one is the one it was
+            _, _, strip, moved = min(ways)
+            strip.append((line, moved, track))
         else:
             live.append([(line, 0.0, track)])
             strips.append(live[-1])
-    whole = [r for s in strips if len(s) > 2 and (r := _rolled(job, s))]
+    whole = _one_ticker([r for s in strips if len(s) > 2 and (r := _rolled(job, s))])
     parts = {id(part) for _, taken in whole for part in taken}
+    for ticker, _ in whole:  # what was seen of it too briefly to tell how it goes
+        line, said = ticker.full, 2 * _plain(ticker.full.text)
+        for part in (t for t in moving if id(t) not in parts and ticker.first <= t.lines[0].frame <= ticker.last):
+            cut = part.full.box[0] < 0.3 * line.tall or part.full.box[2] > job.media.width - 0.3 * line.tall  # its letters at the edge are misread
+            if abs(part.full.middle[1] - line.middle[1]) < 0.3 * line.tall and (cut or _plain(part.full.text) in said):
+                parts.add(id(part))
     return [t for t in tracks if id(t) not in parts] + [t for t, _ in whole]
+
+
+def _one_ticker(found: list[tuple[Track, list[Track]]]) -> list[tuple[Track, list[Track]]]:
+    """Copies of one text that follow each other through the same row, at one pace, as one text that repeats."""
+    kept: list[tuple[Track, list[Track]]] = []
+    for track, parts in sorted(found, key=lambda f: f[0].first):
+        line, way = track.full, track.rolls
+        for other, taken in kept:
+            old, run = other.full, other.rolls
+            row = abs(old.middle[1] - line.middle[1]) < 0.3 * line.tall and run["to"] == way["to"] and 0.8 < run["per_second"] / max(way["per_second"], 1) < 1.25
+            said, more = sorted((_plain(old.text), _plain(line.text)), key=len)
+            if row and track.first <= other.last and (said in more or SequenceMatcher(None, said, more, False).ratio() > 0.8):
+                other.best = max(old, line, key=lambda x: len(x.text))
+                other.last, other.after, other.rolls = max(other.last, track.last), max(other.after, track.after), run | {"repeats": True}
+                taken += parts
+                break
+        else:
+            kept.append((track, parts))
+    return kept
+
+
+def _went(old: Line, new: Line) -> float:
+    """How far to the side the letters went that both readings have. The box of a line as wide as the picture never moves."""
+    if not (shared := _shared(old.text, new.text)):
+        return float(max((new.box - old.box)[[0, 2]], key=abs))  # one of its ends may be held by the edge of the picture
+    a, b, size = shared
+    return float(np.median(np.subtract(new.places[b : b + size], old.places[a : a + size])))
 
 
 def _shared(one: str, two: str) -> tuple[int, int, int] | None:

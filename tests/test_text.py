@@ -1340,6 +1340,20 @@ def drawn(says: list[tuple[str, int]], height=12) -> tuple[Screen, list[Track]]:
 BLIND = type("Blind", (), {"read": lambda self, crops, model: [("", 0.0, None)] * len(crops), "find": lambda self, bgr, ratio: []})()
 
 
+def test_the_cut_beginning_of_the_next_copy_belongs_to_the_ticker():
+    news = "Ferry strike enters day 12 +++ Council sells the old velodrome +++ "
+    screen = Screen("", lambda ink, i: ink)
+    screen.times = np.arange(600) * screen.frame_ms
+    parts = [window(news, 480 - 4 * i, i) for i in range(30, 240, 30)]
+    y0, y1 = parts[0].lines[0].box[[1, 3]]
+    high = parts[0].lines[0].height
+    cut = Track([line(said, (x, y0, 480, y1), 200 + 3 * k, height=high) for k, (said, x) in enumerate((("F", 468), ("Fe", 460), ("Fel", 451)))], before=190, after=220)  # "Fer", its r half outside
+    clock = Track([line("18:42", (400, 20, 460, 40), 0)], before=0, after=600)
+    beside = Track([line("LIVE", (300, y0, 340, y1), k, height=high) for k in (200, 203, 206)], before=190, after=220)
+    rows = text.roll(screen, [*parts, cut, clock, beside])
+    assert len(rows) == 3 and clock in rows and beside in rows
+
+
 def test_what_is_left_of_a_ticker_belongs_to_it():
     """What runs through the picture stands nowhere, so its letters have no places."""
     news = "Ferry strike enters day 12 +++ Council sells the old velodrome"
