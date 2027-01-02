@@ -106,6 +106,7 @@ def test_what_a_voice_sings_without_words_is_not_called_left_out():
     for e in events[6:]:
         e.start, e.end = e.start + 3000, e.end + 3000
     assert "“La la la la la”?" in script.put_right([*events, Event("voice", "gap", 2000, 3500)], text, "a.txt")[1][1]
+    assert "“La la la la la”?" not in script.put_right([*events, Event("text", "gap", 2000, 3500)], text, "a.txt")[1][1]  # lettering that was not read is nothing that was said
 
 
 def test_numbers_in_words_and_in_digits_are_set_side_by_side():

@@ -234,7 +234,7 @@ def put_right(events: list[Event], text: str, name: str, part: bool = False) -> 
     found = None
     if kind != "terms" or len(shown) > len(heard) / 2 and not ARROW.search(text):  # a script may have short lines without a stop
         try:
-            unread = [(e.start, e.end) for e in events if e.kind in ("gap", "singing")]
+            unread = [(e.start, e.end) for e in events if e.track == "voice" and e.kind in ("gap", "singing")]
             found = by_script([u for u, _ in shown], heard, name, "subtitles" if kind == "subtitles" else "a script", part, unread)
         except ValueError:
             if kind != "terms":
