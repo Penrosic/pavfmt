@@ -11,6 +11,8 @@ import shutil
 import sys
 import tempfile
 import time
+import zlib
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import suppress
 from difflib import SequenceMatcher
 from pathlib import Path
@@ -28,6 +30,7 @@ RATE = 16000
 TONGUE = ("onnx-community/whisper-base", "27a07b4b52b3a4c5886134bb4320e93e1a4bbc7c")
 OTHER = ("istupakov/qwen3-asr-0.6b-onnx", "03725e0c15add5ec3431d837ddb72394cab1e9b9")
 HINDI = ("OpenVoiceOS-Model-Exports/ai4bharat-indicconformer-hi-onnx", "8960b8611af5b8c375d442d52907360176410c8b")
+SUMS, PIECE = "sums.json", 1 << 22  # of a prepared model: what every 4 MB of it add up to
 STOPS = " ,.;:?!…।॥，。？！、"
 KNOWN = set("ar de el en es fr it ja ko nl pl pt vi zh".split())
 KNOWN_TO_OTHER = set("cs da fa fi hi hu id mk ms ro ru sv th tl tr".split())
@@ -96,14 +99,33 @@ def recogniser(source: tuple[str, str], kind: str, files: list[str], keep: bool 
     return opened(folder, ort.GraphOptimizationLevel.ORT_ENABLE_ALL)
 
 
+def sums(folder: Path) -> list[list]:
+    """File, place and sum of every piece of a prepared model. Read side by side, it is in memory before the runtime asks for it page by page: that opens it faster."""
+
+    def one(part: tuple[Path, int]) -> list:
+        with part[0].open("rb") as f:
+            f.seek(part[1])
+            return [part[0].name, part[1], zlib.crc32(f.read(PIECE))]
+
+    with ThreadPoolExecutor(8) as pool:
+        return list(pool.map(one, [(p, at) for p in sorted(folder.iterdir()) if p.name != SUMS for at in range(0, p.stat().st_size, PIECE)]))
+
+
 def prepared(folder: Path, names: list[str], revision: str) -> Path | None:
     """The model with its graphs already optimised for this processor and runtime. Made when it is not there, None when it cannot be."""
     machine = "".join(c for c in platform.processor() or platform.node() if c.isalnum())  # many Linux systems do not name the processor
     ready = Path(constants.HF_HUB_CACHE).parent / "pavfmt" / f"{revision[:12]}-{ort.__version__}-{machine}-mapped"
-    if ready.exists():
+
+    def whole() -> bool:
+        with suppress(OSError, ValueError):
+            return json.loads((ready / SUMS).read_text("utf-8")) == sums(ready)
+        return False
+
+    if whole():
         with suppress(OSError):
             os.utime(ready)  # so that it is known to be in use
         return ready
+    shutil.rmtree(ready, ignore_errors=True)  # after a power cut a file can have its size and not its content
     making = None
     try:
         ready.parent.mkdir(parents=True, exist_ok=True)
@@ -127,11 +149,12 @@ def prepared(folder: Path, names: list[str], revision: str) -> Path | None:
                 ort.InferenceSession(model, how, providers=["CPUExecutionProvider"])
             else:
                 shutil.copyfile(folder / name, making / name)
+        (making / SUMS).write_text(json.dumps(sums(making)), "utf-8")
         return making.rename(ready)
     except Exception as problem:  # a read-only disk or a second run doing the same must not stop the analysis
         if making:
             shutil.rmtree(making, ignore_errors=True)
-        if ready.exists():
+        if whole():
             return ready  # a second run has made it meanwhile
         print(f"  a model is loaded the slow way, no faster copy could be kept: {problem}"[:200], file=sys.stderr, flush=True)
         return None

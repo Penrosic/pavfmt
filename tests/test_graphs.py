@@ -70,8 +70,24 @@ def test_two_runs_that_make_the_copy_at_once_share_one_and_leave_nothing_behind(
     monkeypatch.setattr(languages, "float_convolutions", lambda model: both.wait(20) and False or graphs.float_convolutions(model))  # neither is through before the other has begun
     with ThreadPoolExecutor(2) as pool:
         one, two = pool.map(lambda _: languages.prepared(tmp_path / "a", ["model.onnx"], "0123456789abcdef"), range(2))
-    assert one == two and [p.name for p in (tmp_path / "pavfmt").iterdir()] == [one.name] and len(list(one.iterdir())) == 2
+    assert one == two and [p.name for p in (tmp_path / "pavfmt").iterdir()] == [one.name] and len(list(one.iterdir())) == 3
     assert "slow way" not in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("harm", ["one byte", "its sums"])
+def test_a_copy_that_opens_with_wrong_numbers_is_made_anew(tmp_path, monkeypatch, harm):
+    monkeypatch.setattr(languages.constants, "HF_HUB_CACHE", str(tmp_path / "hub"))
+    (tmp_path / "a").mkdir()
+    (tmp_path / "a" / "model.onnx").write_bytes(quantised(rows=400))
+    made = lambda: languages.prepared(tmp_path / "a", ["model.onnx"], "0123456789abcdef") / "model.onnx.data"
+    right = made().read_bytes()
+    first = made().stat().st_mtime_ns
+    assert made().stat().st_mtime_ns == first  # a whole one stays
+    if harm == "one byte":
+        made().write_bytes(right[:5000] + bytes([right[5000] ^ 1]) + right[5001:])
+    else:
+        (made().parent / languages.SUMS).unlink()
+    assert made().read_bytes() == right and made().stat().st_mtime_ns != first
 
 
 @pytest.mark.parametrize("problem, stays", [(RuntimeError("External initializer: data is out of bounds"), False), (MemoryError("bad allocation"), True)])
