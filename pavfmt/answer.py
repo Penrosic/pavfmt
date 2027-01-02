@@ -141,7 +141,8 @@ def pictures(media: Media, times: np.ndarray, size: tuple[int, int], crop: list[
         part = f.image[y : y + h, x : x + w]
         small = cv2.resize(part, size, interpolation=cv2.INTER_AREA if size[0] < part.shape[1] else cv2.INTER_CUBIC)
         made[f.index] = base64.b64encode(cv2.imencode(".jpg", small[..., ::-1], [cv2.IMWRITE_JPEG_QUALITY, 88])[1]).decode()
-    return [{"timestamp_seconds": round(float(t), 6), "image_url": f"data:image/jpeg;base64,{made[i]}"} for t, i in zip(times, shown.tolist()) if i in made]
+    told = np.ceil(times * 1e6 - 1e-3) / 1e6  # never before the time that was asked for, not by a billionth: the whole answer would be refused
+    return [{"timestamp_seconds": t, "image_url": f"data:image/jpeg;base64,{made[i]}"} for t, i in zip(told.tolist(), shown.tolist()) if i in made]
 
 
 def sound(media: Media, start: float, end: float) -> bytes:

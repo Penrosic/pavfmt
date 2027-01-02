@@ -63,12 +63,15 @@ pavfmt answer PACK                        all that is measured but not sure, as 
 pavfmt words PACK FILE ...                the user's own words: a script, subtitles or a list of names give the spelling, and it
                                           says what was not said; or typed: "Kettleby" "lumen fox -> Lumenvox"
 pavfmt steps VIDEO [--save FOLDER]        every slide, or state of a screen, once: a full-size PNG of each, and steps.md with what was said and done
+            [--save slides.pdf]           all of them in one PDF, a page each
 pavfmt compare ORIGINAL COPY              what to change in a copy, causes first, or how two edits differ
             [--show N]                    fault N as a picture: the original above, the copy below
 pavfmt check VIDEO                        before you publish: private things and how to blur them, hangs, stray frames, holes in the sound
             [--save NEW.mp4]              a copy in which what is private is blurred and silent, and nothing else travels along
 pavfmt export PACK [--out FOLDER]         the cuts as files for Premiere Pro, DaVinci Resolve and Final Cut Pro, with subtitles
 pavfmt build PACK [2-7]                   a web page that plays the edit as measured, to start a copy from
+            [--instead "SALE=SOLD OUT"]   other words in the place of those on screen
+            [--fix "read=as it is"]       texts on screen that were misread: only what is right can be drawn
 pavfmt render PAGE [1.2 3.4]              that page as an mp4, or moments of it beside the original
 pavfmt report PACK                        one page for a person: the video with all that was measured, in one file
 pavfmt reframe PACK [--to 9:16]           a vertical version that keeps people and words in the picture: where each shot is cropped; also 1:1, 4:5, 16:9
@@ -769,7 +772,8 @@ def once_each(args: list[str]) -> str:
     from .steps import steps
 
     pack = Pack.open(a.pack)
-    return steps(pack, a.save or pack.folder / "steps")
+    paper = a.save if a.save and a.save.suffix.lower() == ".pdf" else None
+    return steps(pack, a.save if a.save and not paper else pack.folder / "steps", paper)
 
 
 def ready(given: str) -> Pack:
@@ -836,14 +840,16 @@ def started(args: list[str]) -> str:
     p.add_argument("command")
     p.add_argument("given")
     p.add_argument("what", nargs="*")
-    a = p.parse_args(args)
+    p.add_argument("--fix", nargs="+", action="extend", default=[])
+    p.add_argument("--instead", nargs="+", action="extend", default=[])
+    a = p.parse_intermixed_args(args)
     if a.command == "render":
         from .browser import render
 
         return render(a.given, a.what)
     from .build import build
 
-    return build(a.given, a.what[0] if a.what else None)
+    return build(a.given, a.what[0] if a.what else None, a.fix, a.instead)
 
 
 def main(args: list[str] | None = None) -> None:

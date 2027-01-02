@@ -42,6 +42,13 @@ def test_a_crop_is_cut_out_of_the_original_before_it_is_made_small(video):  # no
     assert "audio" not in told and image(told["frames"][0]).min() > 200
 
 
+def test_no_frame_is_told_before_the_start_or_twice(video):  # noqa: F811
+    for start, fps in ((0.427083333333, 23.976), (0.1, 30), (1.0000004, 60)):
+        ends = start + 1.2
+        times = [f["timestamp_seconds"] for f in json.loads(answer(video, json.dumps(call(modalities=["frames"], start_seconds=start, end_seconds=ends, frames={"fps": fps, "size": {"width": 32, "height": 32}}))))["output"]["frames"]]
+        assert start <= times[0] < start + 2e-6 and times[-1] <= ends and all(a < b for a, b in zip(times, times[1:])) and len(times) == int(np.ceil(1.2 * fps - 1e-6))
+
+
 def test_frames_without_a_size_stay_small_and_a_crop_keeps_its_own(video):  # noqa: F811
     size = lambda **more: [image(f).shape[1::-1] for f in json.loads(answer(video, json.dumps(call(modalities=["frames"], start_seconds=0, end_seconds=3, **more))))["output"]["frames"]]
     many = size(frames={"fps": 25})

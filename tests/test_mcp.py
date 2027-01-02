@@ -440,7 +440,6 @@ def test_every_command_is_a_tool():
 
 
 def test_the_pages_of_the_commands_are_served(app):
-    assert "pages on: " in next(t["description"] for t in mcp.listed() if t["name"] == "help")
     for file in Path(mcp.__file__).with_name("guide").iterdir():
         assert said(app.call("help", page=file.stem)) == file.read_text("utf-8")
     assert said(app.call("help", page="export")) == said(app.call("help", page="captions"))
@@ -449,8 +448,18 @@ def test_the_pages_of_the_commands_are_served(app):
 
 
 def test_what_an_ai_reads_first_is_short_enough():
-    """Apps cut the guide and each description at 2 KB."""
-    assert len(mcp.GUIDE.encode()) < 2000 and all(len(t["description"].encode()) < 1000 for t in mcp.listed())
+    """Apps cut the guide and each description at 2 KB, and send all of it in every conversation."""
+    sent = [{k: t[k] for k in ("name", "description", "inputSchema")} for t in mcp.listed()]
+    assert len(mcp.GUIDE.encode()) < 2000 and all(len(t["description"].encode()) < 500 for t in sent) and len(json.dumps(sent)) < 12_500
+
+
+def test_a_rare_option_is_taken_though_the_list_does_not_name_it(tmp_path):
+    (tmp_path / "talk.mp4").touch()
+    video = str(tmp_path / "talk.mp4")
+    sent = {t["name"]: t["inputSchema"]["properties"] for t in mcp.listed()}
+    assert "pause" not in sent["tidy"] and mcp.command("tidy", {"video": video, "pause": 0.3})[0] == ["--pause=0.3"]
+    with pytest.raises(SystemExit, match="It takes video, also, .*pause"):
+        mcp.command("tidy", {"video": video, "pauses": 0.3})
 
 
 def test_a_person_is_told_how_to_set_it_up(capsys):
