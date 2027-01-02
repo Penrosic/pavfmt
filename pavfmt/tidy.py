@@ -522,6 +522,8 @@ def programs(plan: Tidy, folder: Path, name: str) -> dict[str, tuple[str, str]]:
 
 def tidy(pack: Pack, rest: float, only: list[str], skip: list[str], also: list[str], save: Path | None, closer: bool = False, every: list[str] = [], keep: list[str] = []) -> str:
     plan = Tidy(pack, rest, only, skip, also, every, keep)
+    text = listing(plan)
+    write(pack.folder / "tidy" / "cuts.txt", f"{summary(plan)}\n{text}\n")
     if save:
         if not any(c.sure for c in plan.cuts):
             raise SystemExit("There is nothing to cut.")
@@ -536,9 +538,7 @@ def tidy(pack: Pack, rest: float, only: list[str], skip: list[str], also: list[s
         if closer and not plan.jumps:
             jumps = " Nothing is shown closer: no shot with a face is joined within."
         said = " ".join(e["data"]["text"] for e in plan.after()["events"] if e["kind"] == "word")
-        return f"{summary(plan)}\nSaved as {save}{again}.{jumps} {pack.media.path.name} is as it was.{hdr(pack.media) if seen else ''}\nNow it says, and that needs no measuring again: {textwrap.shorten(said, 3000, placeholder=' …')}"
-    text = listing(plan)
-    write(pack.folder / "tidy" / "cuts.txt", f"{summary(plan)}\n{text}\n")
+        return f"{summary(plan)}\nSaved as {save}{again}.{jumps} {pack.media.path.name} is as it was.{hdr(pack.media) if seen else ''}\nNow it says, and that needs no measuring again: {textwrap.shorten(said, 3000, placeholder=' …')}\nThe same cuts: {files(plan)}"
     if len(text) > LIMIT:
         text = text[:LIMIT].rsplit("\n", 1)[0] + f"\nThe rest is in {pack.folder / 'tidy' / 'cuts.txt'}."
     made = files(plan) if any(c.sure for c in plan.cuts) else ""

@@ -212,6 +212,15 @@ def test_a_program_that_counts_from_the_start_of_the_file_gets_such_times(talk):
     assert (plan.pack.folder / "tidy/talk.csv").read_text("utf-8").startswith("3.730,5.810,1\n")
 
 
+def test_the_files_beside_a_saved_video_have_the_same_cuts(talk, tmp_path, capsys):
+    pack = made(talk)
+    main(["tidy", str(pack.folder)])
+    main(["tidy", str(pack.folder), "--also", "4-5.6", "--save", str(tmp_path / "new.mp4")])
+    rows = [(round(float(a) * FPS), round(float(b) * FPS)) for a, b, _ in csv.reader((pack.folder / "tidy/talk.csv").open())]
+    assert rows == Tidy(pack, also=["4-5.6"]).kept and "bake" not in (pack.folder / "tidy/talk.srt").read_text("utf-8") + (pack.folder / "tidy/cuts.txt").read_text("utf-8").split("\n- ")[-1]
+    assert "talk.xml (Premiere Pro and DaVinci Resolve)" in capsys.readouterr().out.split("Saved as")[1]
+
+
 def test_nothing_is_written_over(talk, tmp_path):
     with pytest.raises(SystemExit, match="is there already"):
         main(["tidy", str(made(talk).folder), "--save", str(talk)])
