@@ -23,6 +23,7 @@ NEW = 0.7  # of a cut: this share of the picture is new, seen from both sides
 JAPANESE = ("HIRAGANA", "KATAKANA", "KATAKANA-HIRAGANA", "FULLWIDTH", "HALFWIDTH")  # written together with Chinese characters
 SIZED = ("zoom_in", "zoom_out", "forward", "back")  # camera moves told by how much larger or smaller the picture gets
 PROVEN = {("cut", "another picture"), ("text", "said too"), ("camera", "large")}  # evidence of its own, so that these are sure even where the measurement itself had doubts
+VOICE = 3400  # Hz: a voice and a held note mostly stay under it, what breaks, splashes or hisses does not
 LATE = 1000  # ms, how far a caption may be from its words
 CASES: dict[str, dict[str, tuple[tuple[int, int], ...]]] = {
     "J-cut": {"": ((0.0, 1), (3.0, 3))},
@@ -35,7 +36,7 @@ CASES: dict[str, dict[str, tuple[tuple[int, int], ...]]] = {
     "change": {"": ((6.0, 6), (0.0, 2))},
     "cut": {"": ((33.0, 34), (33.0, 34)), "another picture": ((246.9, 255), (55.8, 57)), "beside a very short shot": ((5.0, 6), (1.0, 5)), "jump": ((1.0, 3), (0.0, 1)), "jump to another size": ((0, 0), (1.0, 1)), "like what is beside it": ((25.3, 67), (8.5, 19))},
     "dissolve": {"": ((1.0, 4), (0.0, 1)), "clear": ((4.0, 4), (5.0, 5))},
-    "effect": {"": ((5.9, 22), (6.0, 21)), "stands out": ((4.9, 6), (15.8, 23)), "under a voice": ((0, 0), (8.6, 15)), "in a restless place": ((11.0, 17), (4.0, 6))},
+    "effect": {"": ((5.9, 22), (6.0, 21)), "in a restless place": ((2.0, 3), (11.0, 17)), "like a voice": ((3.0, 3), (0.0, 4)), "stands out": ((4.9, 6), (16.0, 20)), "under a voice": ((0, 0), (8.6, 15))},
     "faces": {"": ((0.0, 3), (3.0, 4))},
     "fade": {"": ((2.0, 3), (0, 0)), "clear": ((4.0, 4), (2.0, 2))},
     "fade of the sound": {"": ((0, 0), (1.0, 1))},
@@ -174,7 +175,8 @@ class Sorts:
                 return kind, "under a voice"
             if conf < 0.6 and not self._under(self.music, e["start"], e["end"]):
                 return kind, "in a restless place"
-            return kind, "stands out" if d.get("level", 0) >= 10 else ""
+            swells = d.get("shape") in ("other", "tone") and e.get("err", 0) > 5 and d.get("band", [0, 0])[1] < VOICE  # what strikes is measured to 5 ms
+            return kind, "" if d.get("level", 0) < 10 else "like a voice" if swells else "stands out"
         if kind == "section":
             return kind, "under a voice" if self._under(self.words, e["start"] - 1500, e["start"] + 1500) >= 0.05 else "at the start" if e["start"] < 300 else ""
         if kind == "music":

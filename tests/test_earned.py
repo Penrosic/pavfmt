@@ -231,6 +231,24 @@ def test_a_doubtful_sound_outside_words_and_music_is_a_sort_of_its_own():
     assert sort(knock, *words(900, 1200)) == ("effect", "under a voice")
 
 
+@pytest.mark.parametrize(
+    ("data", "err", "sort"),
+    [
+        ({"shape": "other", "band": [500, 2000]}, 25, "like a voice"),
+        ({"shape": "tone"}, 25, "like a voice"),
+        ({"shape": "tone"}, 5, "stands out"),
+        ({"shape": "other", "band": [500, 2000], "sudden": True}, 5, "stands out"),
+        ({"shape": "other", "band": [500, 9000]}, 25, "stands out"),
+        ({"shape": "click"}, 25, "stands out"),
+        ({"shape": "tone", "level": 5}, 25, ""),
+    ],
+    ids=["a shout", "a held note", "a chime", "a knock", "a splash", "a click", "a soft note"],
+)
+def test_what_swells_in_the_band_of_a_voice_is_no_sound_that_stands_out(data, err, sort):
+    sound = event("effect", 1000, 1300, "sound", id="e1", **{"level": 15} | data) | {"err": err}
+    assert earned.Sorts(timeline([*SHOTS, sound])).of(sound) == ("effect", sort)
+
+
 def test_a_jump_cut_that_also_changes_the_size_is_a_sort_of_its_own():
     jump, larger = event("cut", 1000, id="c1", jump_cut=True), event("cut", 1000, id="c1", jump_cut=True, punch_in=1.2)
     sorts = earned.Sorts(timeline(SHOTS))
