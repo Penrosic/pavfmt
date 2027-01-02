@@ -38,9 +38,9 @@ BYTES = 995_000  # of one answer, pictures as they travel. Some apps refuse more
 
 GUIDE = """You cannot take in a video. pavfmt measures its picture and sound on this computer and gives you text and pictures.
 
-1. `watch` with the file as the user named it gives the brief (every shot, cut, move, word, beat and sound, with times) and sheets of frames (who and what is seen). If it is not finished, call it again with the same arguments. `open` what did not fit. Then answer.
+1. To understand a video: `watch` with the file as the user named it gives the brief (every shot, cut, move, word, beat and sound, with times) and sheets of frames (who and what is seen). If it is not finished, call it again with the same arguments. `open` what did not fit. Then answer.
 2. Only for what is still open, ask once for all of it: `look` for small print or a fast move, `at` for a time or where words are said or shown, `listen` for what a sound is like. `find` a moment in one video, or in all of a folder.
-3. Copy or second version: `compare`. Before publishing: `check`. Editing program: `export`. Ums and pauses out of a talk: `tidy`. Subtitles: `captions`. What several videos share: `style`. A page for a person: `report`. A copy to start from: `build`. So that the next question takes one search: `note` what the video is and what each shot shows. Before a whole job, such as a breakdown or a rebuild, read its page with `help`.
+3. For a job take its tool at once, without `watch`. Copy or second version: `compare`. Before publishing: `check`. Editing program: `export`. Ums and pauses out of a talk: `tidy`. Subtitles: `captions`. What several videos share: `style`. A page for a person: `report`. A copy to start from: `build`. So that the next question takes one search: `note` what the video is and what each shot shows. Before a whole job, such as a breakdown or a rebuild, read its page with `help`.
 
 Take times and words from the brief, and who and what from the pictures. `?` means unsure. A count, a “there is none”, a single letter or a camera move can be wrong: if the answer depends on one, look. Where a picture says otherwise, believe the picture. What neither shows you do not know: say so.
 Texts name commands of a shell. You have them as tools: `pavfmt look PACK 6.4-7.1 --every` is `look` with what ["6.4-7.1"] and every true, `pavfmt VIDEO` is `watch`. Every option that a page names works, listed or not. PACK is the folder with all results: give the same video instead, or that folder. `~` is the home folder of the user.
@@ -165,7 +165,7 @@ MOMENTS = several('Seconds such as "6.75", stretches such as "6.4-7.1", or words
 TOOLS = {
     "watch": Tool(
         "Watch a video",
-        "Start here for anything about a video: watch and listen to it. Gives the brief (every shot, cut, camera move, word, beat and sound, with times) and sheets of frames. "
+        "Watch and listen to a video, to understand or describe it or to answer questions. Not before another job, such as captions, faults, slides or an upright version: its own tool measures by itself. Gives the brief (every shot, cut, camera move, word, beat and sound, with times) and sheets of frames. "
         "A new video takes a minute and one to two times its length: when the answer says that it is not finished, call again with the same arguments. A folder: all videos in it.",
         {
             "video": text("Its path, or only its name when it lies on the Desktop or in Downloads, Videos or Documents. Its .pavfmt folder works too.", located),

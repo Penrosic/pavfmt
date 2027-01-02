@@ -208,6 +208,6 @@ def report(pack: Pack) -> str:
         plays if "origin" in found else f"{name} is not there, so it {still}. Put {name} beside report.html and it plays.",
         "To open it at a moment, put the seconds behind it: report.html#12.40",
     ]
-    if not any(s["saw"] for s in found["shots"]):
+    if not (found["saw"] or any(s["saw"] for s in found["shots"]) or any(r["k"] == "saw" for r in found["rows"])):
         lines.append("It does not say what is to be seen: nobody has written that down yet. `pavfmt note PACK` asks for it. Then run this again.")
     return "\n".join(lines)

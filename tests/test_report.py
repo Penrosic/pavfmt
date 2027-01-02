@@ -88,6 +88,8 @@ def test_what_a_reader_saw_stands_with_its_shot_its_moment_or_the_whole_video(pa
     assert data["saw"] == ["A test"] and [s["saw"] for s in data["shots"]] == ["", "A bar slides down"]
     assert [(r["s"], r["t"]) for r in data["rows"] if r["k"] == "saw"] == [("It is white", 1500)]
     assert "pavfmt note" not in told
+    (tmp_path / "a.pavfmt/findings.jsonl").write_text(lines[1], "utf-8")  # only on a moment: that is a note too
+    assert "pavfmt note" not in report.report(Pack(tmp_path / "a.pavfmt"))
 
 
 def test_the_page_holds_everything_and_what_the_video_says_cannot_run_in_it(pack):  # noqa: F811

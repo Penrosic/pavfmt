@@ -450,7 +450,7 @@ def test_the_pages_of_the_commands_are_served(app):
 def test_what_an_ai_reads_first_is_short_enough():
     """Apps cut the guide and each description at 2 KB, and send all of it in every conversation."""
     sent = [{k: t[k] for k in ("name", "description", "inputSchema")} for t in mcp.listed()]
-    assert len(mcp.GUIDE.encode()) < 2000 and all(len(t["description"].encode()) < 500 for t in sent) and len(json.dumps(sent)) < 12_500
+    assert len(mcp.GUIDE.encode()) < 2000 and all(len(t["description"].encode()) < 500 for t in sent) and len(json.dumps(sent)) < 13_000
 
 
 def test_a_rare_option_is_taken_though_the_list_does_not_name_it(tmp_path):
