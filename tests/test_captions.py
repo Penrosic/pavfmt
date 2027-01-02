@@ -28,6 +28,14 @@ def test_a_misheard_name_is_spelled_as_shown():
     assert (name.start, name.end, name.data["speaker"]) == (600, 1150, "V1")
 
 
+def test_a_mended_line_keeps_its_own_words_when_the_next_begins_at_its_end():
+    first, second = spoken("We asked kettle bee about it, twice.", {"kettle": 0.6, "bee": 0.5}), spoken("Then it rained.", {})
+    for e in second:
+        e.start, e.end = e.start + first[0].end - 0.0004, e.end + first[0].end
+    lines = [e.data["text"] for e in captions.correct([*first, *second, *shown("WE ASKED KETTLEBY", "ABOUT IT TWICE")]) if e.kind == "speech"]
+    assert lines == ["We asked kettleby about it, twice.", "Then it rained."]
+
+
 def test_names_that_sound_the_same_are_spelled_as_shown():
     events = spoken("The leader Toya Brennik beat the OCRI Party again.", {"Brennik": 0.7, "OCRI": 0.8}) + shown("The leader Toja Brennik", "beat the UKRE party again")
     assert told(captions.correct(events))[1] == {"Toya": "Toja", "OCRI": "UKRE"}

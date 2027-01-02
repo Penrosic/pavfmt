@@ -180,7 +180,7 @@ def rebuilt(events: list[Event], heard: list[Unit], right: dict[int, list[Event]
     words = ordered(events, "word")
     starts = [w.start for w in words]
     for line in (e for e in events if e.kind == "speech"):
-        mine = [w for w in words[bisect_left(starts, line.start - 1) : bisect_left(starts, line.end)] if w.data.get("speaker") == line.data.get("speaker")]
+        mine = [w for w in words[bisect_left(starts, line.start - 1) : bisect_left(starts, line.end - 1)] if w.data.get("speaker") == line.data.get("speaker")]
         if any(id(w) in fresh for w in mine):
             line.data["text"] = ("" if line.data["language"] in ("zh", "ja") else " ").join(w.data["text"] for w in mine)
     return events
