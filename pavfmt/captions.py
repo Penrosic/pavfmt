@@ -61,8 +61,10 @@ def correct(events: list[Event]) -> list[Event]:
             if how == "equal" or how == "replace" and joined(shown[a:b]) == joined(near[c:d]):
                 for u in near[c:d]:
                     u.of.data.pop("doubt", None)
-            elif how == "replace" and misheard(shown[a:b], near[c:d], agreed) and unsure(near, c, d):
-                wrong.append((shown[a:b], near[c:d]))
+            elif how == "replace":
+                a, b, c, d = apart(shown, near, a, b, c, d)
+                if a < b and c < d and misheard(shown[a:b], near[c:d], agreed) and unsure(near, c, d):
+                    wrong.append((shown[a:b], near[c:d]))
     signs = [u.of.conf for _, heard in wrong for u in heard if SIGNS.fullmatch(u.key)]
     if signs and np.mean(signs) > 0.9:  # characters say nothing about their sound: if it is sure of those that differ, they are other words
         wrong = [(shown, heard) for shown, heard in wrong if not SIGNS.fullmatch(heard[0].key)]
@@ -119,6 +121,17 @@ def groups(shown: list[Event]) -> Iterator[list[Unit]]:
         group = group + units(e)
     if group:
         yield group
+
+
+def apart(shown: list[Unit], near: list[Unit], a: int, b: int, c: int, d: int) -> tuple[int, int, int, int]:
+    """Two wordings without what only the spaces make different at either end: "hesaid wrong" for "he said rung" differs in its last word only."""
+    begun, ended = ({joined(u[i:k]): k for k in range(i + 1, j + 1)} for u, i, j in ((shown, a, b), (near, c, d)))
+    if both := begun.keys() & ended.keys():
+        a, c = (known[max(both, key=len)] for known in (begun, ended))
+    begun, ended = ({joined(u[k:j]): k for k in range(i, j)} for u, i, j in ((shown, a, b), (near, c, d)))
+    if both := begun.keys() & ended.keys():
+        b, d = (known[max(both, key=len)] for known in (begun, ended))
+    return a, b, c, d
 
 
 def unsure(near: list[Unit], first: int, last: int) -> bool:

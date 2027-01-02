@@ -28,6 +28,12 @@ def test_a_misheard_name_is_spelled_as_shown():
     assert (name.start, name.end, name.data["speaker"]) == (600, 1150, "V1")
 
 
+@pytest.mark.parametrize("caption, right", [("HESAID HISLINE WRONG", "he said his line wrong"), ("HESAID HISLINE", "he said his line rung")])
+def test_words_that_a_caption_writes_without_their_space_stay_as_they_were_heard(caption, right):
+    events = spoken("And we asked Nora, he said his line rung.", {"rung": 0.5, "his": 0.6, "he": 0.6}) + shown("AND WE ASKED NORA", caption)
+    assert told(captions.correct(events))[0] == f"And we asked Nora, {right}."
+
+
 def test_a_mended_line_keeps_its_own_words_when_the_next_begins_at_its_end():
     first, second = spoken("We asked kettle bee about it, twice.", {"kettle": 0.6, "bee": 0.5}), spoken("Then it rained.", {})
     for e in second:
