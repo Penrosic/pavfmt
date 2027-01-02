@@ -522,6 +522,28 @@ class Wide(Film):
         return both[:: 48000 // rate] if channels == 2 else both.mean(1, keepdims=True)
 
 
+def test_a_stop_in_a_camera_move_is_one_fault(pack):
+    """The camera stands while the picture does, so its move is shorter, smaller and another one."""
+    pan = lambda start, end, amount: event("picture", "camera", start, end, 20, move="pan_right", amount=amount)
+    stop = event("picture", "freeze", 3500, 4000, 20)
+    told = compare(pack("a", things=[*THINGS, pan(2500, 4800, 300)]), pack("b", things=[*THINGS, pan(2500, 3500, 120), stop]))
+    assert len(faults(told)) == 1 and "picture frozen" in told, told
+    told = compare(pack("c", things=[*THINGS, pan(2500, 4800, 300), pan(7000, 8500, 300)]), pack("d", things=[*THINGS, pan(2500, 3500, 120), stop, pan(7000, 8500, 120)]))
+    assert len(faults(told)) == 2 and "(7.00-8.50), which is too little" in told, told  # far from the stop it is a fault of its own
+
+
+def test_the_sound_of_another_film_is_one_fault(pack):
+    """It would be told as a wrong tempo, wrong words, too loud here and too quiet there."""
+    a, b = pack("a"), pack("b", things=[*THINGS[:2], *(effect(at) for at in (900, 4100, 7700, 10_200))])
+    a.media, b.media = Film(), Film()
+    for film, seed in ((a.media, 1), (b.media, 2)):
+        film.sound *= 10 ** (np.random.default_rng(seed).uniform(-1, 0, 48).repeat(12_000))
+    told = compare(a, b)
+    assert len(faults(told)) == 1 and "All of the sound is another one" in told and "Not compared: what is said and heard" in told, told
+    b.media.sound[:] = 0.3 * np.roll(a.media.sound, 9600)  # quieter and late it is still the same one
+    assert "another one" not in compare(a, b)
+
+
 def test_sides_that_are_swapped_or_gone(pack):
     a, b = pack("a"), pack("b")
     a.media, b.media = Wide(), Wide()
@@ -601,8 +623,8 @@ def test_speed_size_and_rate_are_one_line_each(pack):
     things = [fast(e) for e in THINGS[:5]] + beats(every=400)
     told = compare(a, pack("fast", [(p, ms / 1.25) for p, ms in SHOTS], things))
     assert len(faults(told)) == 1 and "1.25x too fast: slow it down to 0.800x" in told, told
-    told = compare(a, pack("faster", [(p, ms / 1.25) for p, ms in SHOTS], [*things, effect(4000, "whoosh")]))
-    assert len(faults(told)) == 1 and "Not compared: effects and levels of the sound until the speed is right" in told, told
+    told = compare(a, pack("faster", [(p, ms / 1.25) for p, ms in SHOTS], [*things, effect(4000, "whoosh"), event("picture", "camera", 2000, 3000, 20, move="pan_left", amount=60)]))
+    assert len(faults(told)) == 1 and "Not compared: effects and levels of the sound, camera moves and stops until the speed is right" in told, told
     assert "3 of 3 sound effects" in told  # the fourth could not be judged, so it is not said to fit
     half = [e | {"data": e["data"] | {"box": [v / 2 for v in e["data"]["box"]], "height": 10}} if e["kind"] == "text" else e for e in THINGS]
     told = compare(a, pack("half", things=half, width=90, height=160))
