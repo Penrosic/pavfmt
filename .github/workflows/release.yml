@@ -39,7 +39,7 @@ jobs:
 
               uv tool install --python 3.14 $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/download/$GITHUB_REF_NAME/pavfmt-$VERSION-py3-none-any.whl
 
-          \`pavfmt-skill-$VERSION.zip\` is the skill for apps that take one as an upload. Both files carry an attestation: \`gh attestation verify FILE --repo $GITHUB_REPOSITORY\`.
+          \`pavfmt-skill-$VERSION.zip\` is the skill for apps that take one as an upload. Each file carries an attestation: \`gh attestation verify FILE --repo $GITHUB_REPOSITORY\`.
           END
       - run: uv build
       - name: Install the wheel and run it in an empty folder
