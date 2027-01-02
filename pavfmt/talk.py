@@ -11,6 +11,7 @@ from textwrap import shorten
 from .brief import NO_SPACES, clock, listed, many
 from .pack import wordless
 from .slips import KINDS, slips
+from .subtitles import in_a_row
 from .times import on_clock, told
 from .words import tokens
 
@@ -86,7 +87,7 @@ class Voice:
         return told + (f" Said often, meant or not: {', '.join(f'“{c}” {n}' for c, n in sorted(often.items(), key=lambda row: -row[1]))}." if often else "")
 
     def restarts(self) -> str:
-        said = lambda s: " ".join(w["data"]["text"] for w in self.words[s.first : s.stop])
+        said = lambda s: in_a_row([w["data"]["text"] for w in self.words[s.first : s.stop]])
         sure, maybe = ([f"{clock(self.words[s.first]['start'])} “{shorten(said(s), 60, placeholder=' …')}” {KINDS[s.kind]}" for s in slips(self.words) if s.sure == known and s.kind not in ("filler", "remark")] for known in (True, False))
         found = [f"Begins again: {many(len(sure), 'time')}: {', '.join(sure[:12])}{' …' if len(sure) > 12 else ''}."] if sure else []
         found += [f"{'Maybe' if sure else 'Begins again, maybe'} {many(len(maybe), 'more time' if sure else 'time')}, or meant so: {', '.join(maybe[:6])}{' …' if len(maybe) > 6 else ''}."] if maybe else []

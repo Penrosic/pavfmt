@@ -321,6 +321,26 @@ def test_captions_of_a_tidied_talk_that_somebody_corrected_stay(talk, capsys):
     assert "talk-2.srt (captions" in told and "talk.srt was there already" in told
 
 
+def test_signs_stand_without_spaces_between_them(talk, tmp_path, capsys):
+    pack = made(talk)
+    words = [e for e in pack.timeline["events"] if e["kind"] == "word"]
+    for e, text in zip(words, [*"我们去海", *"我们去", "海", "边。", "我，", "去，", "嗯，", "iPhone"]):
+        e["data"]["text"] = text
+    pack.timeline["events"] = [e for e in pack.timeline["events"] if e["kind"] != "speech"] + [event("speech", a, b, "voice", text="", speaker="V1") for a, b in ((2000, 3100), (4000, 5500), (7500, 9800))]
+    pack.save()
+    main(["tidy", str(pack.folder), "--also", "4.4-4.8"])
+    told = capsys.readouterr().out
+    assert all(words in told for words in ("“我们去海”", "“们去”", "  海边。 [5.76", "  我，去，\n")), told
+    main(["tidy", str(pack.folder), "--also", "4.4-4.8", "--save", str(tmp_path / "n.mp4")])
+    assert "我海边。我，去，" in capsys.readouterr().out.split("Now it says")[1].splitlines()[0]
+
+
+def test_all_of_it_cannot_go(talk):
+    with pytest.raises(SystemExit, match="Nothing would be left"):
+        Tidy(made(talk), also=["0-12"])
+    assert Tidy(made(talk, event("text", 11_000, 11_050, text="x")), also=["0-9.92"]).kept == [(248, 300)]
+
+
 def test_nothing_is_written_over(talk, tmp_path):
     with pytest.raises(SystemExit, match="is there already"):
         main(["tidy", str(made(talk).folder), "--save", str(talk)])

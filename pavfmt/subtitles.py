@@ -106,6 +106,11 @@ def text(words: list[Said]) -> str:
     return "".join(w.text + between(w, after) for w, after in pairwise(words)) + words[-1].text
 
 
+def in_a_row(words: list[str]) -> str:
+    """The same of bare words."""
+    return text([Said(0, 0, w) for w in words]) if words else ""
+
+
 def between(one: Said, other: Said) -> str:
     return "" if NO_SPACES.search(one.text) and NO_SPACES.search(other.text) else " "
 

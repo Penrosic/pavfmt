@@ -26,7 +26,7 @@ from .hearing import butterworth, db, filtered, mel_bank, runs
 from .film import CLOSER, FILMS, HERTZ, SOUNDS, film, hdr, new, pieces, put, recording, stays
 from .pack import Pack, typed, wordless, write
 from .slips import KINDS, STOP, Slip, habits, plain, slips
-from .subtitles import captions, line_of, spoken, srt
+from .subtitles import captions, in_a_row, line_of, spoken, srt
 from .times import on_clock, read, when
 from .words import tokens
 
@@ -126,6 +126,8 @@ class Tidy:
                 near = next((w for w in self.words if w["start"] < end and w["end"] > start), None)
                 within = f" It is within “{near['data']['text']}”, {clock(near['start'])}-{clock(near['end'])}, and a word goes whole or stays." if near else ""
                 raise SystemExit(f"--also {given}: nothing goes there.{within}")
+        if not self.kept:
+            raise SystemExit("Nothing would be left.")
 
     def leave(self, start: float, end: float, given: str) -> None:
         """Lets everything stay that a cut would take out at this time."""
@@ -254,9 +256,9 @@ class Tidy:
             left, right = max(left, first - BREATH), min(right, last + BREATH)
         if before < 0:
             start, lead = 0.0, BEFORE
-        elif after == len(self.words):
+        if after == len(self.words):
             lag, end = AFTER, self.length
-        else:
+        if before >= 0 and after < len(self.words):
             text, rest = self.words[before]["data"]["text"], self.rest
             rest *= 1 if STOP.search(text) else 0.6 if text[-1] in ",;:，、；：،" else 0.4
             if bare or "silence" not in self.kinds:  # the longer of the two pauses was there without the slip too
@@ -397,7 +399,7 @@ class Tidy:
 
     def tell(self, before: int, after: int, own: list[Slip] | None = None) -> list[tuple[str, str]]:
         """The kind of everything said between two words that stay, with its words."""
-        quote = lambda a, b: "“" + " ".join(w["data"]["text"] for w in self.words[a:b]) + "”"
+        quote = lambda a, b: "“" + in_a_row([w["data"]["text"] for w in self.words[a:b]]) + "”"
         found, at = [], before + 1
         for s in [s for s in self.slips if before < s.first < after and s.first in self.gone] if own is None else own:
             if s.first > at:
@@ -469,7 +471,7 @@ class Tidy:
                 stays = [w["data"]["text"] for w in self.words if w["id"] not in out and e0 <= w["start"] < e1 and w["data"].get("speaker") == e["data"].get("speaker")]
                 if not stays:
                     continue
-                e["data"] = e["data"] | {"text": " ".join(stays)}
+                e["data"] = e["data"] | {"text": in_a_row(stays)}
             if e["kind"] == "word":
                 text = e["data"]["text"]
                 text = text[:1].upper() + text[1:] if STOP.search(last) else text  # the middle of a sentence may begin one now
@@ -509,7 +511,7 @@ class Tidy:
 
 def listing(tidy: Tidy) -> str:
     """The talk from top to bottom with the cuts where they come."""
-    lines, line, said = [], "", tidy.words
+    lines, line, last, said = [], "", "", tidy.words
     first = {-1: "silence before the first word"}
     voices = {w["data"].get("speaker") for w in said}
     names = {e["data"]["speaker"]: e["data"]["name"] for e in tidy.events if e["kind"] == "name" and e["data"].get("speaker")}
@@ -523,7 +525,9 @@ def listing(tidy: Tidy) -> str:
     stops = {e["end"] for e in tidy.events if e["kind"] == "speech"} | {said[c.after - 1]["end"] for c in asks.values()}
     for i in range(-1, len(said)):  # -1: before the first word
         if i >= 0 and i not in tidy.gone:
-            line = f"{line} {said[i]['data']['text']}" if line else f"  {clock(said[i]['start'])}{on_clock(said[i]['start'])}  {who(said[i])}{said[i]['data']['text']}"
+            word = said[i]["data"]["text"]
+            line = (line[: -len(last)] + in_a_row([last, word]) if line.endswith(last) else f"{line} {word}") if line else f"  {clock(said[i]['start'])}{on_clock(said[i]['start'])}  {who(said[i])}{word}"
+            last = word
         cuts, ask = told.get(i, []), asks.get(i + 1)
         if cuts and not cuts[0].why and line:
             line += f" [{clock(cuts[0].start)}-{clock(cuts[0].end)}]"
@@ -638,7 +642,7 @@ def tidy(pack: Pack, rest: float, only: list[str], skip: list[str], also: list[s
         jumps = f" {many(len(plan.jumps), 'piece')} of it {'is' if len(plan.jumps) == 1 else 'are'} shown {CLOSER - 1:.0%} closer, so that the joins look meant." if closer else ""
         if closer and not plan.jumps:
             jumps = " Nothing is shown closer: no shot with a face is joined within."
-        said = " ".join(e["data"]["text"] for e in plan.after()["events"] if e["kind"] == "word")
+        said = in_a_row([e["data"]["text"] for e in plan.after()["events"] if e["kind"] == "word"])
         return f"{summary(plan)}\n{wider(plan)}{chr(10) * bool(wider(plan))}Saved as {save}{again}.{jumps} {pack.media.path.name} is as it was.{hdr(pack.media) if seen else ''}\nNow it says, and that needs no measuring again: {textwrap.shorten(said, 3000, placeholder=' …')}\nThe same cuts: {files(plan)}"
     if len(text) > LIMIT:
         text = text[:LIMIT].rsplit("\n", 1)[0] + f"\nThe rest is in {pack.folder / 'tidy' / 'cuts.txt'}."
