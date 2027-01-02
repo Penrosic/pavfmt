@@ -166,7 +166,6 @@ def test_the_pack_of_a_part_says_first_what_it_holds(part, video):
     assert "Ana Lindqvist is V1 (introduction 9.00)" in text and "music, 120 BPM" in text and "from before 12.00 to after 14.00" in text and "Measured loudness" in text
     pages = [p for p in part.timeline["pictures"] if p["kind"] == "sheets"]
     assert pages[0]["start"] == 12_000 and all(12_000 <= t < 14_000 for p in pages for t in p["times"]) and pages[-1]["end"] == 14_000
-    assert any(p["kind"] == "sound" and (p["start"], p["end"]) == (12_000, 14_000) for p in part.timeline["pictures"])
 
 
 def test_its_commands_speak_the_times_of_the_whole_video(part, video, capsys):
@@ -175,6 +174,8 @@ def test_its_commands_speak_the_times_of_the_whole_video(part, video, capsys):
     cli.main(["look", str(video), "0:13", "0:20"])  # the video names its only part, and pictures are there for all of it
     said = capsys.readouterr().out
     assert "frame 65 at 13.00" in said and "frame 100 at 20.00" in said
+    cli.main(["listen", str(video), "0:12-0:13"])
+    assert "sound_12.00-13.00.webp" in capsys.readouterr().out and (part.folder / "look/sound_12.00-13.00.webp").is_file()
     assert "only 0:12-0:14" in Check(part).run()
     last = brief.all_items(part.timeline)[-1]
     assert (last["start"], last["end"]) == (12_000, 14_000)

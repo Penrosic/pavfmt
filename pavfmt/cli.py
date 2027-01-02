@@ -391,8 +391,6 @@ def finish(timeline: dict, job: Job, folder: Path) -> dict:
     """Split a long video and draw the pictures."""
     import shutil
 
-    import numpy as np
-
     from . import alike, sheets
     from .flicker import flicker
     from .hangs import hangs
@@ -405,22 +403,17 @@ def finish(timeline: dict, job: Job, folder: Path) -> dict:
     if parts := brief.split(timeline):
         timeline["parts"] = parts
     start, end = job.media.part
-    short = end - start <= sheets.SHORT
-    try:
-        samples, rate = (job.audio.mean(1), 48000) if short else (job.mono16, 16000)
-    except Exception:  # the sound chain has said so already
-        samples, rate = np.zeros(1, np.float32), 16000
     new = folder / ".new"  # somebody may be reading the pictures of an earlier look
     shutil.rmtree(new, ignore_errors=True)
     try:
         try:
-            timeline["pictures"] = sheets.draw(timeline, job, new, samples, rate)
+            timeline["pictures"] = sheets.draw(timeline, job, new)
         except Exception as problem:
             if not starving(problem):
                 raise
             say("  memory was short: the pictures once more")
             job.media.threads = 1  # every thread of the decoder holds a few frames
-            timeline["pictures"] = sheets.draw(timeline, job, new, samples, rate)
+            timeline["pictures"] = sheets.draw(timeline, job, new)
     except Exception as problem:  # a brief without pictures is worth more than none
         remember(folder / ".work")
         timeline["pictures"] = []

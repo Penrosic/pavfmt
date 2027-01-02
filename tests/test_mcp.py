@@ -331,7 +331,7 @@ def test_an_export_through_an_app_leaves_the_files_of_the_user_alone(app, here, 
 
 
 def test_only_the_pack_is_opened(app, pack, tmp_path):  # noqa: F811
-    shown = app.call("open", video=str(pack.folder), files=["brief.md", "stills/S01.webp"])
+    shown = app.call("open", video=str(pack.folder), files=["brief.md", "sheets/01.webp"])
     assert [c["type"] for c in shown["content"]] == ["text", "text", "text", "image"] and "# two shots.mp4" in said(shown)
     for file, says in (("../two shots.mp4", "not in the pack"), (str(pack.folder.parent / "two shots.mp4"), "not in the pack"), ("timeline.json", "for programs"), ("sheets/09.webp", "no sheets/09.webp")):
         result = app.call("open", video=str(pack.folder), files=[file])
@@ -355,10 +355,10 @@ def test_every_picture_a_command_names_is_handed_over(app, pack, tmp_path, monke
     shutil.copytree(pack.folder, other := tmp_path / "copy.mp4.pavfmt")
     (other / "build/html").mkdir(parents=True)
     (other / "build/html/index.html").touch()
-    (tmp_path / "secret.webp").write_bytes((other / "stills/S01.webp").read_bytes())
+    (tmp_path / "secret.webp").write_bytes((other / "sheets/01.webp").read_bytes())
 
     def work(job):
-        job.text, job.good = f"{other / 'stills/S01.webp'} · 9 tokens\n{tmp_path / 'secret.webp'} · 9 tokens", True
+        job.text, job.good = f"{other / 'sheets/01.webp'} · 9 tokens\n{tmp_path / 'secret.webp'} · 9 tokens", True
 
     monkeypatch.setattr(mcp.Job, "work", work)
     for name, given in (("compare", {"original": str(pack.folder), "copy": str(other), "show": 1}), ("render", {"page": str(other / "build/html/index.html"), "moments": "0.2"})):
@@ -372,10 +372,11 @@ def test_a_video_that_is_gone_is_still_told(app, here, pack, tmp_path):  # noqa:
 
 
 def test_what_does_not_fit_into_one_answer_is_named(app, pack, monkeypatch):  # noqa: F811
-    size = len(base64.b64encode((pack.folder / "stills/S01.webp").read_bytes()))
+    size = len(base64.b64encode((pack.folder / "sheets/01.webp").read_bytes()))
     monkeypatch.setattr(mcp, "BYTES", size + 10)
-    shown = app.call("open", video=str(pack.folder), files=["stills/S01.webp", "stills/S02.webp"])
-    assert [c["type"] for c in shown["content"]] == ["text", "image", "text"] and 'open with files ["stills/S02.webp"]' in said(shown)
+    shutil.copy(pack.folder / "sheets/01.webp", pack.folder / "sheets/02.webp")
+    shown = app.call("open", video=str(pack.folder), files=["sheets/01.webp", "sheets/02.webp"])
+    assert [c["type"] for c in shown["content"]] == ["text", "image", "text"] and 'open with files ["sheets/02.webp"]' in said(shown)
 
 
 # Tools

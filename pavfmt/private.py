@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import os
 import re
-from itertools import pairwise
+from itertools import chain, pairwise
 from pathlib import Path
 from typing import TYPE_CHECKING, NamedTuple
 
@@ -13,6 +13,7 @@ from .pack import typed
 if TYPE_CHECKING:
     from .pack import Pack
 
+SHOTS = 60  # up to so many, a frame of each is searched for codes in full size
 SIGNS = r"[\w./+=-]"
 KEYS = r"sk-|pk_|rk_|sk_|gh[pousr]_|github_pat_|glpat-|xox[abpr]-|AKIA|ASIA|AIza|SG\.|hf_|npm_|shpat_|ya29\.|eyJ"  # how the keys of well known services begin
 ENDS = "com|org|net|edu|gov|info|io|dev|app|ai|co|eu|de|at|ch|fr|es|it|nl|be|pt|br|in|uk|us|ca|au|jp|kr|cn|ru|pl|se|no|dk|fi|ie|mx|ar|tr"
@@ -244,18 +245,23 @@ def in_code(content: str) -> tuple[str, bool] | None:
 
 
 def codes(pack: Pack) -> list[Private]:
-    """QR codes that give something away, as far as the pictures of the pack show them: in one a code must be about a sixth as wide as the video."""
+    """QR codes that give something away, as far as the sheets and one frame of each shot show them: on a sheet a code must be about a sixth as wide as the video."""
     import cv2
 
+    from .sheets import stands_for
+
     reader, found = cv2.QRCodeDetector(), {}
-    for picture in pack.timeline.get("pictures", ()):
-        if picture["kind"] not in ("sheets", "stills") or (image := cv2.imread(str(pack.folder / picture["file"]), cv2.IMREAD_GRAYSCALE)) is None:
+    sheets = [(p["times"], cv2.imread(str(pack.folder / p["file"]), cv2.IMREAD_GRAYSCALE)) for p in pack.timeline.get("pictures", ()) if p["kind"] == "sheets"]
+    times = stands_for(pack.timeline) if pack.timeline["source"].get("picture", True) else []
+    large = pack.media.frames(pick={int(abs(pack.media.times - ms).argmin()) for ms in times}, fmt="gray") if 0 < len(times) <= SHOTS else ()
+    for when, image in chain(sheets, (([f.ms], f.image) for f in large)):
+        if image is None:
             continue
         for content in {c for c in reader.detectAndDecodeMulti(image)[1] if c} - found.keys():
             if not (told := in_code(content)):
                 continue
-            when = [int(abs(pack.media.times - ms).argmin()) for ms in picture["times"]]
-            for frame in pack.media.frames(pick=set(when), fmt="gray"):
+            near = {int(abs(pack.media.times - ms).argmin()) for ms in when}
+            for frame in pack.media.frames(pick=near, fmt="gray"):
                 _, read, corners, _ = reader.detectAndDecodeMulti(frame.image)
                 if content in read:
                     x, y, w, h = cv2.boundingRect(corners[read.index(content)])

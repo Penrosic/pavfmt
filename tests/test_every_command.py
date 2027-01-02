@@ -13,6 +13,7 @@ import pytest
 
 from pavfmt import cli, mcp, reframe
 from pavfmt.core import Job
+from pavfmt.look import look
 from pavfmt.pack import SCHEMA, Pack, fingerprint, folder_for, stamp
 
 MEASURED = Path(__file__).with_name("measured.json")  # made by evals/measured.py
@@ -23,11 +24,11 @@ ASKED = {
     "at": [{"video": "{v}", "what": ["1.2", "2-5", "lamp"]}],
     "look": [{"video": "{v}", "what": ["1.2"]}, {"video": "{v}", "what": ["lamp"], "box": "10,10,200,100"}, {"video": "{v}", "what": ["3-3.2"], "every": True}, {"video": "{v}", "what": ["1", "6"], "diff": True}, {"video": "{v}", "what": ["1.2", "6"], "save": "{out}/frames"}],
     "listen": [{"video": "{v}", "what": ["lamp"]}],
-    "open": [{"video": "{v}", "files": ["sheets/01.webp", "stills/S02.webp", "brief.md"]}],
+    "open": [{"video": "{v}", "files": ["sheets/01.webp", "brief.md"]}],
     "ask": [{"video": "{v}", "question": [one]} for one in (
         "Which colours does the second shot have?", "Who talks, and what is said?", "What is written on the screen?", "How many cuts are there, and when?", "What is heard at the cut?",
         "Does the camera move?", "What does the mouse click on?", "Is there a person in the picture?", "How fast is the music?", "What happens at 5 seconds?", "Is there a submarine?")],
-    "find": [{"where": "{v}", "words": ["lamp"]}, {"where": "{dir}"}, {"where": "{dir}", "words": ["a white page", "orange"]}, {"where": "{v}", "words": ["submarine"]}, {"where": "{v}", "image": "{v}.pavfmt/stills/S02.webp"}]
+    "find": [{"where": "{v}", "words": ["lamp"]}, {"where": "{dir}"}, {"where": "{dir}", "words": ["a white page", "orange"]}, {"where": "{v}", "words": ["submarine"]}, {"where": "{v}", "image": "{v}.pavfmt/look/6.00.webp"}]
     + [{"where": "{v}", "kind": kind} for kind in ("said", "shown", "sound", "music", "person", "picture", "note")],
     "words": [{"video": "{v}", "words": ["Nora Kettleby", "lamp -> Lampe", "V1 is Nora"]}],
     "steps": [{"video": "{v}", "save": "{out}/slides.pdf"}],
@@ -98,6 +99,8 @@ def measured(tmp_path_factory) -> Path:
             shutil.copytree(folder_for(place / "one.mp4"), folder, dirs_exist_ok=True)
             made["pictures"] = json.loads((folder / "timeline.json").read_text("utf-8"))["pictures"]
         Pack(folder, made).save()
+        if not n:
+            look(Pack(folder), "6")  # a screenshot to search for
     return place
 
 

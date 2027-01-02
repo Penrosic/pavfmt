@@ -39,10 +39,10 @@ class Film:
         if louder:
             self.sound[louder * 48 :] *= 8
 
-    def frames(self, start, end, width, pick):
+    def frames(self, start=0, end=6000, width=None, pick=(), fmt="rgb24"):
         for i in sorted(pick):
             assert start <= self.times[i] < end
-            yield SimpleNamespace(index=i, image=[image for since, image in self.pictures if since <= self.times[i]][-1])
+            yield SimpleNamespace(index=i, ms=self.times[i], image=[image for since, image in self.pictures if since <= self.times[i]][-1])
 
     def audio(self, rate, channels, start, end, mend=True):
         if not mend:
@@ -162,7 +162,7 @@ def test_texts_that_nobody_can_read(tmp_path):
 
 def test_a_damaged_frame_beside_a_short_shot_does_not_stop_the_check(tmp_path):
     class Damaged(Film):
-        def frames(self, start, end, width, pick):
+        def frames(self, start=0, end=6000, width=None, pick=(), fmt="rgb24"):
             yield from super().frames(start, end, width, pick - {49} or pick)  # the last frame of the first shot
 
     film = Damaged(pictures=((0, picture(1)), (2000, picture(2)), (2040, picture(3))))
@@ -188,6 +188,13 @@ def test_the_sound_is_checked_a_minute_at_a_time(tmp_path):
 
 def test_a_drop_of_the_music_at_a_cut_is_meant(tmp_path):
     assert told(tmp_path, Film(louder=2000), [event("music", "music", 0, 6000, tempo=120)]) == []
+
+
+def test_without_the_video_codes_are_named_as_not_looked_for(tmp_path):
+    about = {"file": "a.mp4", "path": "a.mp4", "width": 160, "height": 90, "fps": 25, "duration": 6000, "sound": False, "measured": list(STAGES)}
+    shot = event("picture", "shot", 0, 6000, n=1, setup=1, brightness=50) | {"id": "S01"}
+    text = Check(Pack(tmp_path, {"source": about, "events": [shot], "links": [], "sync": {}, "pictures": [], "hangs": []})).run()
+    assert "NOT CHECKED: codes to scan, " in text
 
 
 def test_music_that_is_gone_on_one_loudspeaker(tmp_path):

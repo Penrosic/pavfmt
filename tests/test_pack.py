@@ -282,8 +282,7 @@ def test_sheets_fit_every_reader(ratio, area):
 
 
 def test_pack_pictures_are_small_enough_and_show_the_cut(pack):
-    kinds = {p["kind"] for p in pack.timeline["pictures"]}
-    assert kinds == {"sheets", "sound", "stills"}
+    assert {p["kind"] for p in pack.timeline["pictures"]} == {"sheets"}  # single frames and the sound are drawn when somebody asks
     for p in pack.timeline["pictures"]:
         file = pack.folder / p["file"]
         assert file.stat().st_size <= sheets.BYTES
@@ -503,6 +502,21 @@ def test_diff_and_listen_write_their_files(pack):
     assert {f.name for f in (pack.folder / "look").iterdir()} >= {"1.40_1.60_diff.webp", "sound_0.50-2.00.webp", "sound_0.50-2.00.wav"}
 
 
+def test_the_brief_names_what_draws_a_frame_and_the_sound():
+    page = {"file": "sheets/01.webp", "kind": "sheets", "start": 0, "end": 3000, "tokens": 900}
+    made = timeline(SHOTS, pictures=[page])
+    assert "`pavfmt look PACK 6.75` draws that frame in full size, `pavfmt listen PACK 6-9`" in brief.render(made, [])
+    made["source"]["sound"] = False
+    assert "full size." in brief.render(made, []) and "listen" not in brief.render(made, [])
+
+
+@pytest.mark.parametrize("shown, best", [([100, 480, 900, 1300, 2100], [480, 2100]), ([1990], [0, 1990]), ([], [0, 1000])])
+def test_one_frame_stands_for_each_shot(shown, best):
+    """The one on the sheets that is nearest to its middle, or its first."""
+    page = {"file": "sheets/01.webp", "kind": "sheets", "start": 0, "end": 3000, "times": shown, "tokens": 900}
+    assert sheets.stands_for(timeline(SHOTS, pictures=[page])) == best
+
+
 def test_once_all_shots_are_described_nobody_is_sent_to_the_pictures():
     page = {"file": "sheets/01.webp", "kind": "sheets", "start": 0, "end": 3000, "tokens": 900}
     note = lambda target: {"target": target, "start": 0, "end": 900, "from": "", "text": "a cook at a stove"}
@@ -514,10 +528,10 @@ def test_once_all_shots_are_described_nobody_is_sent_to_the_pictures():
 
 def test_notes_reach_the_brief_and_unsupported_ones_do_not(pack, tmp_path):
     lines = tmp_path / "notes.txt"
-    lines.write_text("S01 | sheets/01.webp | A plain grey wall\nS02 | stills/S01.webp | wrong picture\n1.4-2.0 | sheets/01.webp | The bar slides down\n", "utf-8")
+    lines.write_text("S01 | sheets/01.webp | A plain grey wall\nS02 | look/0.48.webp | wrong picture\n1.4-2.0 | sheets/01.webp | The bar slides down\n", "utf-8")
     answer = notes.note(pack, [str(lines)])
     text = (pack.folder / "brief.md").read_text("utf-8")
-    assert answer.startswith("2 saved") and "stills/S01.webp does not show 1.00-3.00" in answer
+    assert answer.startswith("2 saved") and "look/0.48.webp does not show 1.00-3.00" in answer
     assert "  saw: A plain grey wall" in text and "  saw 1.40-2.00: The bar slides down" in text
     assert "wrong picture" not in text
     assert "1 of 2 shots" in text
@@ -1895,7 +1909,7 @@ def test_a_picture_that_is_open_elsewhere_never_costs_the_measurement(pack, vide
     told, shown = [w for w in made["warnings"] if "another program" in w], [p["file"] for p in made["pictures"]]
     assert (file.exists() and file.read_bytes() == b"old") == stays == bool(told) and not (folder / ".new").exists()
     assert not stays or f"{file.relative_to(folder).as_posix()} " in told[0] and f"sheets/{name}" not in shown  # an old page is not told as a new one
-    assert shown and all((folder / file).read_bytes() != b"old" for file in shown) and "stills/S02.webp" in shown
+    assert shown == ["sheets/01.webp"] * (not (stays and name == "01.webp")) and all((folder / file).read_bytes() != b"old" for file in shown)
 
 
 @pytest.mark.parametrize("tries", [3, 10**6])

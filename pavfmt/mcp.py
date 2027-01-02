@@ -212,7 +212,7 @@ TOOLS = {
     "open": Tool(
         "Open pictures and pages",
         "Files of a watched video that an answer names.",
-        {"video": VIDEO, "files": several('Such as "sheets/02.webp", "stills/S04.webp" (shot 4 in full size) or "parts/03.md".')},
+        {"video": VIDEO, "files": several('Such as "sheets/02.webp" or "parts/03.md".')},
         reads=True,
     ),
     "ask": Tool(

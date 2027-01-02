@@ -97,8 +97,7 @@ A folder `reel.mp4.pavfmt` beside the video:
 |---|---|
 | `brief.md` | everything that was measured, shot by shot, short enough to read in one go |
 | `sheets/` | the frames that tell the video, about a page a minute, with their times and the words said meanwhile |
-| `sound/` | the sound as a picture, with frames and words (videos up to a minute) |
-| `stills/` | one full-size frame per shot (up to 60 shots) |
+| `look/` | what `look` and `listen` drew when they were asked: frames in full size, the sound as a picture |
 | `parts/` | a brief for each stretch of a video over ten minutes, or over three when a lot happens |
 | `timeline.json` | every event with start, end, error and source, for programs |
 | `findings.jsonl` | what you or your AI noted about the video. It is nowhere else: who deletes the folder deletes it |

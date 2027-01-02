@@ -724,7 +724,6 @@ class Brief:
         ]
         if self.source.get("picture", True):
             lines += ["Texts were read in some frames only. Their time is that frame: they may come earlier and stay longer, and others may show in between. Where a picture says otherwise, believe the picture."]
-            lines += ["`pavfmt look` and `listen` work now as well."]
         return "\n".join(f"- {line}" for line in lines)
 
     def reading(self) -> str:
@@ -787,7 +786,6 @@ class Brief:
     def files(self) -> str:
         about = {
             "sheets": f"{'the whole video at a glance' if self.overview else 'open for what `saw` leaves open' if len(self.described) == len(self.shots) else 'open those that show your moment' if self.is_part else 'open now, all in one step'}. Above each frame is its time",
-            "stills": "a full-size frame of each shot",
         }
         rows = []
         groups = defaultdict(list)
@@ -799,6 +797,8 @@ class Brief:
             name = first if len(group) == 1 else f"{first} to {last.split('/')[-1]}"
             part = " “part”: only where something is new, enlarged." * any("closer" in p for p in group)
             rows.append(f"- {name}: {about[kind]}.{part} {max(p['tokens'] for p in group):,} tokens{' each' if len(group) > 1 else ''}")
+        if rows and not self.is_part:
+            rows += [f"- Closer: `pavfmt look PACK 6.75` draws that frame in full size{', `pavfmt listen PACK 6-9` the sound as a picture' * self.source['sound']}."]
         from .doubts import offer
 
         rows += [f"- {doubts}"] if not self.is_part and (doubts := offer(self.timeline)) else []

@@ -8,7 +8,7 @@ Work from numbers, then check with your eyes. A copy that looks right usually mo
 
 ## 1. Read little
 
-The brief, its sheets, and `pavfmt at PACK A-B` for each stretch you copy: every box, frame number, colour and curve. Stills and the sound picture repeat them. Open one only for a question that is still open.
+The brief, its sheets, and `pavfmt at PACK A-B` for each stretch you copy: every box, frame number, colour and curve. `look` and `listen` only for a question that is still open.
 
 Then write the plan before any code. One line per shot: start, length, how it joins the last one, what is in frame. One per thing: box, from where to where, when, how long, which curve. One per text: words, box, colour, how it enters and leaves. One per sound: what, when, how loud, and the picture it belongs to.
 

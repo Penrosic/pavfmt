@@ -177,10 +177,11 @@ class Check:
     def private(self, save: bool = False, everything: bool = False) -> None:
         """What a stranger could use, never written out in full, and the command that covers it."""
         found = [*private.shown(self.of("text")), *private.heard(self.of("word"))]
+        self.searched = True
         try:
             found += private.codes(self.pack)
         except SystemExit:  # the video is gone
-            pass
+            self.searched = False
         for sure in (True, False):
             kinds: dict[str, list[private.Private]] = {}
             for one in sorted((p for p in found if p.sure == sure), key=lambda p: p.start):
@@ -329,6 +330,7 @@ class Check:
         rate = lambda well, *names: (done if well else blind).extend(names)
         if seen:
             rate("text" in self.has, "private things on screen")
+            blind += ["codes to scan"] * (not self.searched)
         if heard:
             rate("speech" in self.has, "private things that are said")
         rate(self.luggage, "what else is in the file")

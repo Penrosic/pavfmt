@@ -25,6 +25,7 @@ from .links import POINT
 from .look import against, sound_against
 from .pack import Pack
 from .scan import BLOCK, block_likeness, likeness, tiles
+from .sheets import stands_for
 from .words import tokens
 
 MOST = 12  # faults told in full. More are only counted: fixing the first ones changes the rest
@@ -101,7 +102,7 @@ class Side:
                 media = self.pack.media
             except SystemExit:
                 return None
-            wanted = [int(np.abs(media.times - (s["start"] + s["end"]) / 2).argmin()) for s in shots]
+            wanted = [int(np.abs(media.times - ms).argmin()) for ms in stands_for(self.timeline)]
             got = {f.index: f.image[..., ::-1] for f in media.frames(width=size[0], pick=set(wanted))}
             if not got.keys() >= set(wanted):  # the file is damaged there
                 return None

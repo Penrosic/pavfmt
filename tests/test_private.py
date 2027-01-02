@@ -124,9 +124,8 @@ def test_a_code_that_gives_something_away(tmp_path):
     page = np.full((720, 1280), 235, np.uint8)
     for k, content in enumerate(("WIFI:T:WPA;S:Harbour;P:demodemo;;", "https://castell.example/menu")):  # the second one only leads to a page
         page[200:440, 200 + 500 * k :][:, :240] = cv2.resize(cv2.QRCodeEncoder.create().encode(content), (240, 240), interpolation=cv2.INTER_NEAREST)
-    cv2.imwrite(str(tmp_path / "S01.webp"), page)
     media = SimpleNamespace(times=np.arange(50) * 40.0, frames=lambda pick, fmt: [SimpleNamespace(ms=40.0 * i, image=page) for i in pick])
-    pack = SimpleNamespace(folder=tmp_path, media=media, timeline={"pictures": [{"kind": "stills", "file": "S01.webp", "times": [1000]}]})
+    pack = SimpleNamespace(folder=tmp_path, media=media, timeline={"pictures": [], "source": {"duration": 2000}, "events": [{"kind": "shot", "start": 1000, "end": 2000, "data": {}}]})
     (found,) = codes(pack)
     assert (found.kind, found.sure, found.start) == ("a QR code with the password of a network", True, 1000) and "demo" not in found.masked
     assert np.abs(np.array(found.box) - [200, 200, 240, 240]).max() < 35

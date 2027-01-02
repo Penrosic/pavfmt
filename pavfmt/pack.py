@@ -318,7 +318,7 @@ class Pack:
 
     @property
     def gone(self) -> str:
-        return f"The video is gone, or what stands in its place is another one. Put {self.timeline['source']['file']} beside the folder {self.folder.name} and try again."
+        return f"The video is gone, or what stands in its place is another one: nothing more can be drawn from it. Put {self.timeline['source']['file']} beside the folder {self.folder.name} and try again."
 
     @property
     def findings(self) -> list[dict]:
