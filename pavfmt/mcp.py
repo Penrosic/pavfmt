@@ -667,7 +667,7 @@ class Server:
                     self.take(message)
                 except (AttributeError, TypeError) as problem:  # a part of it has the wrong shape
                     self.send(error={"code": -32600, "message": f"This is no request: {problem}"})
-        self.writing.acquire()  # for good: Python aborts when it ends while another thread writes
+        self.writing.acquire(timeout=10)  # for good: Python aborts when it ends while another thread writes. An app that reads no more holds nobody up
 
     def send(self, **message) -> None:
         line = json.dumps({"jsonrpc": "2.0"} | message, ensure_ascii=False).encode("utf-8", "replace") + b"\n"
