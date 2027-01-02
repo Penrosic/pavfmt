@@ -6,6 +6,7 @@ import json
 from concurrent.futures import ThreadPoolExecutor
 from functools import cache
 from itertools import pairwise
+from pathlib import Path
 
 import cv2
 import numpy as np
@@ -14,7 +15,6 @@ from . import models
 from .media import room
 
 RATE = 48000
-ENHANCER = ("Ceva-IP/DPDFNet", "onnx/dpdfnet2_48khz_hr.onnx", "dd6818d00f50c836fed43a6243ebe49116de5964")
 CED = ("mispeech/ced-small", "06bb40c5ec089e96867ebc5246be02441f4a71e4")
 
 
@@ -198,7 +198,7 @@ def over_time(job) -> tuple[np.ndarray, np.ndarray]:
 
 # ---- the voice on its own
 
-SIZE, HOP, LATE = 960, 480, 4  # the enhancer reads 20 ms windows every 10 ms and answers four windows later
+SIZE, HOP = 1536, 768  # windows of 32 ms, every 16 ms
 
 
 def voice(job) -> np.ndarray:
@@ -218,7 +218,7 @@ def voice_alone(sound: np.ndarray, words: list) -> np.ndarray:
             parts.append([a, b])
     if not parts:
         return out
-    run = models.session(models.fetch(*ENHANCER), 1)
+    run = models.session(Path(__file__).parent / "weights" / "voice.onnx", 1)
     with ThreadPoolExecutor(4) as pool:
         for (a, b), voice in zip(parts, pool.map(lambda p: _enhance(run, sound[p[0] : p[1]].reshape(p[1] - p[0], -1).mean(1)), parts)):
             fade = np.minimum(1, np.arange(b - a) / (RATE // 4))  # over the start-up of this part, and out of the one before
@@ -227,17 +227,22 @@ def voice_alone(sound: np.ndarray, words: list) -> np.ndarray:
 
 
 def _enhance(run, mono: np.ndarray) -> np.ndarray:
-    facts = run.get_modelmeta().custom_metadata_map
-    state = np.zeros(int(facts["state_size"]), np.float32)
-    begin = np.array([float(x) for key in ("erb_norm_init", "spec_norm_init") for x in facts[key].split(",")], np.float32)
-    state[: len(begin)] = begin
-    window = np.sin(np.pi / 2 * np.sin(np.pi * (np.arange(SIZE) + 0.5) / SIZE) ** 2).astype(np.float32)
-    padded = np.pad(np.pad(mono, HOP, mode="reflect"), (0, (LATE + 1) * HOP))
-    rows = np.fft.rfft(np.lib.stride_tricks.sliding_window_view(padded, SIZE)[::HOP] * window, axis=1)
-    out = np.zeros(len(padded) + SIZE, np.float32)
-    for i, row in enumerate(rows):
-        clean, state = run.run(None, {"spec": np.stack([row.real, row.imag], -1)[None, None].astype(np.float32), "state_in": state})
-        if i >= LATE:
-            at = (i - LATE) * HOP
-            out[at : at + SIZE] += np.fft.irfft(clean[0, 0, :, 0] + 1j * clean[0, 0, :, 1]) * window
-    return out[HOP : HOP + len(mono)]
+    """The voice in mono sound. The model hears it at 16 kHz and says what of each band is voice: that share is taken of the same windows at 48 kHz.
+    Above 8 kHz it is the share from 6 to 8."""
+
+    def spectra(sound: np.ndarray, size: int) -> tuple[np.ndarray, np.ndarray]:
+        window = np.sqrt(np.hanning(size + 1)[:-1]).astype(np.float32)
+        return np.fft.rfft(np.lib.stride_tricks.sliding_window_view(np.pad(sound, (size // 2, size)), size)[:: size // 2] * window, axis=1), window
+
+    low, _ = spectra(resample(mono, 1, 3), SIZE // 3)
+    kept = run.run(None, {"spec": np.stack([low.real, low.imag], -1).transpose(1, 0, 2)[None].astype(np.float32)})[0][0]
+    share = (kept[..., 0] + 1j * kept[..., 1]).T * low.conj() / (np.square(np.abs(low)) + 1e-9)
+    share /= np.maximum(np.abs(share), 1)
+    rows, window = spectra(mono, SIZE)
+    count = min(len(rows), len(share))
+    top = np.abs(share[:count, 190:250]).mean(1, keepdims=True)
+    parts = np.fft.irfft(rows[:count] * np.concatenate([share[:count], np.repeat(top, rows.shape[1] - share.shape[1], 1)], 1), SIZE) * window
+    out = np.zeros((count + 1, HOP), np.float32)
+    out[:count] += parts[:, :HOP]
+    out[1:] += parts[:, HOP:]
+    return out.ravel()[HOP : HOP + len(mono)]

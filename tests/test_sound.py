@@ -244,30 +244,27 @@ def test_a_song_that_fades_under_an_effect_is_heard_from_where_it_starts():
 
 
 class Echo:
-    """Stands in for the enhancer: gives back what it is given, four windows later."""
-
-    def __init__(self):
-        self.held = [np.zeros((1, 1, 481, 2), np.float32)] * 4
-
-    def get_modelmeta(self):
-        return SimpleNamespace(custom_metadata_map={"state_size": "8", "erb_norm_init": "0,0", "spec_norm_init": "0,0"})
+    """Stands in for the enhancer: takes everything for the voice."""
 
     def run(self, _, given):
-        self.held.append(given["spec"])
-        return self.held.pop(0), given["state_in"]
+        return [given["spec"]]
 
 
 def test_the_voice_estimate_stays_on_the_clock(monkeypatch):
-    monkeypatch.setattr(hearing.models, "fetch", lambda *_: None)
-    monkeypatch.setattr(hearing.models, "session", lambda *_: None)
-    enhance = hearing._enhance
-    monkeypatch.setattr(hearing, "_enhance", lambda _, part: enhance(Echo(), part))
+    monkeypatch.setattr(hearing.models, "session", lambda *_: Echo())
     x = np.random.default_rng(5).standard_normal(6 * RATE).astype(np.float32)
     voice = hearing.voice_alone(x, [SimpleNamespace(start=2000, end=2400), SimpleNamespace(start=4000, end=4500)])
     for a, b in ((1.9, 2.5), (3.9, 4.6)):
         part = slice(int(a * RATE), int(b * RATE))
         assert np.abs(voice[part] - x[part]).max() < 1e-3
     assert not voice[: RATE].any() and not voice[int(5.5 * RATE) :].any()
+
+
+def test_the_model_for_the_voice_comes_with_the_package_and_leaves_a_tone_alone():
+    t = np.arange(4 * RATE) / RATE
+    tone = (0.1 * np.sin(2 * np.pi * 3000 * t)).astype(np.float32)
+    voice = hearing.voice_alone(tone, [SimpleNamespace(start=1000, end=3000)])
+    assert np.square(voice[RATE : 3 * RATE]).mean() < 0.1 * np.square(tone).mean()
 
 
 def test_a_chime_under_a_voice_is_found(monkeypatch):

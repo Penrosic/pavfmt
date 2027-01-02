@@ -54,6 +54,33 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
+## voice.onnx
+
+GTCRN, checkpoint `model_trained_on_dns3`, converted to ONNX for any length of sound without changing any value.
+Source: https://github.com/Xiaobin-Rong/gtcrn
+
+MIT License
+
+Copyright (c) 2024 Rong Xiaobin
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
 # Model files fetched on first use
 
 These are downloaded from Hugging Face. Their files stay as they are. On your computer a second copy of the two largest recognisers is written in which slow steps are put in a faster form.
@@ -67,7 +94,6 @@ The melody of the voice is measured with SwiftF0 (MIT, by Lars Nieradzik), which
 | times of Hindi words | OpenVoiceOS-Model-Exports/ai4bharat-indicconformer-hi-onnx | MIT | AI4Bharat |
 | speaker turns | onnx-community/Nemotron-3-Diarization-ONNX | OpenMDW-1.1, below | NVIDIA |
 | voice fingerprints | onnx-community/wespeaker-voxceleb-resnet34-LM | CC-BY-4.0 | WeSpeaker, https://github.com/wenet-e2e/wespeaker |
-| the voice on its own, to hear what plays under it | Ceva-IP/DPDFNet | Apache-2.0 | Ceva |
 | names for sounds | mispeech/ced-small | Apache-2.0 | Xiaomi |
 | words on screen | PaddlePaddle/PP-OCRv6_tiny_det_onnx, PP-OCRv6_tiny_rec_onnx, PP-OCRv6_small_rec_onnx, devanagari_PP-OCRv5_mobile_rec_onnx | Apache-2.0 | PaddlePaddle |
 | where faces are | opencv/face_detection_yunet | MIT | Shiqi Yu |
