@@ -58,7 +58,15 @@ class Part:
         from .sound import loudness
 
         a, b = (ms - self.offset for ms in self.part)
-        inside = lambda e: a <= e.start < b or e.start < a < e.end or e.kind == "name"  # a plate just before tells who is in it
+        for e in job.events:
+            if row := e.data.get("strokes"):
+                here = [ms for ms in row if a <= ms < b]
+                by = here[0] - row[0] if here else 0
+                e.start, e.end = e.start + by, (here or row)[-1] + e.end - row[-1]
+                e.data |= {"strokes": here, "count": len(here)} | {k: e.data[k] + by for k in ("onset", "peak") if k in e.data}
+                if len(here) == 1:
+                    e.data = {k: v for k, v in e.data.items() if k not in ("strokes", "count", "every")}
+        inside = lambda e: (a <= e.start < b or e.start < a < e.end or e.kind == "name") and e.data.get("strokes") != []  # a plate just before tells who is in it
         said = [(e.start - 1, e.end, e.data.get("speaker")) for e in job.events if e.kind == "speech" and inside(e)]
         in_sentence = lambda e: e.kind == "word" and any(low <= e.start < high and who == e.data.get("speaker") for low, high, who in said)
         job.events = [e for e in job.events if (inside(e) or in_sentence(e)) and (e.kind != "ending" or self.to_the_end)]
@@ -77,8 +85,8 @@ class Part:
         a, b = (ms - self.offset for ms in self.part)
         for e in events:
             if e.kind not in ("speech", "word", "name"):
-                if e.kind in ("camera", "move") and e.data.get("move") != "shake" and (e.start < a or e.end > b):  # these are of the whole move, not of the piece that lies in the part
-                    e.data = {k: v for k, v in e.data.items() if k not in ("amount", "scale", "ease", "curve", "peak", "overshoot")}
+                if e.kind in ("camera", "move", "change") and e.data.get("move") != "shake" and (e.start < a or e.end > b):  # these are of the whole move, not of the piece that lies in the part
+                    e.data = {k: v for k, v in e.data.items() if k not in ("amount", "scale", "ease", "curve", "peak", "overshoot", "times", "every")}
                 if e.start < a:
                     e.start, e.data = a, without(e.data, "enter", "enter_ms", label="intro") | {"from_before": True}
                 if e.end > b:

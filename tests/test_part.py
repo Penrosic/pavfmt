@@ -138,6 +138,20 @@ def test_every_time_an_event_names_is_moved():
     assert named - LENGTHS <= TIMES | {"light", "path", "stays"}, "on which clock is it?"
 
 
+def test_of_a_row_of_strokes_only_those_in_the_part_are_told(video, tmp_path):
+    row = lambda *at: Event("sound", "effect", at[0], at[-1] + 60, data={"shape": "hit", "onset": at[0], "peak": at[0] + 20, "strokes": list(at), "count": len(at), "every": 500})
+    job = Job(video, tmp_path, part=(12_000, 14_000))
+    job.events = [row(*range(3000, 9500, 500)), row(*range(1000, 4500, 500)), row(*range(3000, 5500, 500))]  # the part is from 5000 to 7000 on this clock
+    job.events.append(Event("picture", "move", 3000, 9000, data={"times": 12, "every": 500, "colour": "#ff0000"}))
+    job.media.keep(job)
+    job.media.settle(job.events)
+    one, last, to_and_fro = job.events
+    assert "strokes" not in last.data and (last.start, last.data["onset"]) == (12_000, 12_000)
+    assert to_and_fro.data == {"colour": "#ff0000", "from_before": True, "goes_on": True}
+    assert one.data["strokes"] == [12_000, 12_500, 13_000, 13_500] and one.data["count"] == 4
+    assert (one.start, one.end, one.data["onset"], one.data["peak"]) == (12_000, 13_560, 12_000, 12_020)
+
+
 def test_numbers_that_are_no_times_stay():
     data = {"counts": {"from": "1", "to": "9", "stays": [[3, 100, 200]]}, "box": [1, 2, 3, 4], "signs": [{"sign": "plate", "at": 50}], "seen": [1, 2], "path": [[5, 30, 40]], "labels": [["Bell", 0.5]], "tempo": 90}
     assert later(data, 1000) == data | {"counts": {"from": "1", "to": "9", "stays": [[3, 1100, 1200]]}, "signs": [{"sign": "plate", "at": 1050}], "seen": [1001, 1002], "path": [[1005, 30, 40]]}
