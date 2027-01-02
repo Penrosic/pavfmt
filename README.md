@@ -37,14 +37,16 @@ On disk all this takes 2.2 GB, and up to 3.4 GB with such a language. The progra
 
 ## An example
 
-From the brief of the 30 second reel in the picture. Times are seconds:
+From the brief of the 30 second reel in the picture. Times are seconds, and one long line is broken here:
 
 ```
 - music, part by part: 15.49 builds up, -11 dB · 19.36 at full force · 27.10 outro, -13 dB
 …
 S06 18.40-19.37 · cut, on a beat
   picture: nothing moves · camera still
-  sound: 18.44-19.34 riser, loudest at 19.32, may begin up to 1.9 s earlier, 10 dB over the rest, ends 27 ms before the cut to S07 · 19.35-19.70 impact, 12 dB over the rest, 14 ms before the cut to S07
+  sound: 18.44-19.34 riser, loudest at 19.32, may begin up to 1.9 s earlier, 10 dB over the
+    rest, ends 27 ms before the cut to S07 · 19.35-19.70 impact, 12 dB over the rest, 14 ms
+    before the cut to S07
 S07 19.37-20.33 · cut, on a first beat of a bar
   picture: nothing moves
 …
@@ -59,7 +61,7 @@ Claude Opus 5.6 said this, word for word, with the skill and the video.
 
 ## Give it to your AI
 
-| | |
+| Your AI | What to do |
 |---|---|
 | Claude Code | `/plugin install pavfmt --marketplace Penrosic/pavfmt` |
 | Codex | `codex plugin marketplace add Penrosic/pavfmt`, then `codex plugin add pavfmt@penrosic` |
@@ -73,7 +75,7 @@ The first three need git. Without it, put the skill where the fourth row says; f
 
 Then talk to it as you would to an editor who has seen the video:
 
-| | |
+| To | Say |
 |---|---|
 | **Understand** | "What happens in party.mp4?" · "What is said at 0:12?" · "Translate what they say." · "Why does this reel work?" · "What do these five videos have in common?" |
 | **Find** | "When do they talk about the budget?" · "Which of my clips has the red car?" |
@@ -86,7 +88,7 @@ Your AI runs these for you. They work just as well by hand.
 
 ```
 pavfmt reel.mp4                        measure a video and print its brief. Sound alone works too: talk.mp3
-pavfmt ask reel.mp4 "when is the price said?"   only the lines that bear on a question
+pavfmt ask reel.mp4 "how many cuts?"   only the lines that bear on a question
 pavfmt look reel.mp4 6.4-7.1 --every   every frame of a stretch
 pavfmt find videos/ "blue kettles"     the moment, in one video or in a whole folder
 pavfmt check reel.mp4                  faults and private things, before you publish
@@ -148,7 +150,7 @@ pavfmt render reel.mp4.pavfmt/build/html   that page as an mp4
 
 A folder `reel.mp4.pavfmt` beside the video. Every later command reads it, so the video is measured only once.
 
-| | |
+| File | What it holds |
 |---|---|
 | `brief.md` | what was measured, shot by shot, short enough to read in one go |
 | `sheets/` | the frames that tell the video, each with its time, about a page a minute. In `signs.webp`, small and doubtful lettering enlarged |
