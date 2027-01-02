@@ -400,6 +400,13 @@ def test_a_cut_says_whether_its_step_stands_alone(tmp_path):
     assert cuts[3] is None  # too close to the beginning to say
 
 
+def test_cuts_that_bring_hardly_anything_new_do_not_vouch_for_each_other(tmp_path, monkeypatch):
+    a, b, c = (view(textured(k)) for k in (190, 191, 192))
+    for new, alone in ((0.9, True), (0.05, False)):
+        monkeypatch.setattr(shots, "witnessed", lambda scan, cuts, *_, new=new: {t: (conf, data | {"new": new}) for t, (conf, data) in cuts.items()})
+        assert [e.data["alone"] for e in told(tmp_path / f"{new}.mp4", [a] * 20 + [b] * 4 + [c] * 20).events if e.kind == "cut"] == [alone] * 2
+
+
 def test_every_cut_of_a_quick_montage_is_found(tmp_path):
     frames = [_picture(k + 40, 640, 480) for k in range(14) for _ in range(3)]
     assert [e[1] for e in found(tmp_path / "a.mp4", [frames[0]] * 20 + frames + [frames[-1]] * 20, 60)[0] if e[0] == "cut"] == list(range(23, 62, 3))

@@ -43,7 +43,7 @@ def run(job: Job) -> None:
     joins = [(a, b, min(conf, 0.55) if data["type"] in GUESSED else conf, data) for a, b, conf, data in joins]
     film.dress(cuts, joins + flashes)
     for t, (_, data) in cuts.items():
-        alone = film.lone(t, cuts.keys() - {t})
+        alone = film.lone(t, {k for k, (_, other) in cuts.items() if k != t and other.get("new", NEW) >= NEW})
         data |= {"alone": alone} if alone is not None else {}
     found = [film.event("flash", a, b, conf, **data) for a, b, conf, data in flashes]
     found += [film.event("transition", a, b, conf, **data) for a, b, conf, data in joins]
