@@ -444,7 +444,7 @@ def save(pack: Pack, kind: str | None, fixes: list[str] = [], out: Path | None =
     if twice := [f"{on_clock(words[s.first]['start'] // 1000 * 1000)} {words[s.first]['data']['text'].strip(',')}" for s in slips(words) if s.kind == "stutter" and not words[s.first]["data"].get("sung")]:
         told.append(f"Word for word, repeats too. Said twice: {', '.join(twice[:12])}{f' and {len(twice) - 12} more' if len(twice) > 12 else ''}.")
     if kind != "txt" and sum(e["kind"] == "text" and e["data"].get("role") == "caption" for e in events) > 2:
-        told.append("The picture shows captions already, which cannot be taken out: burnt in, these would be there twice.")
+        told.append("The picture shows captions already. With these as well, viewers read them twice. They are part of the picture: pavfmt cannot switch them off, take them out or cover them, so offer nothing of the kind.")
     elif kind == "ass" and (under := covered(events, cues, size, look, place)):
         at = list(dict.fromkeys(on_clock(e["start"] // 1000 * 1000) for e in under))
         told.append(f"They lie over text of the picture at {', '.join(at[:8])}{' and later' if len(at) > 8 else ''}: look there, and take another --place, or tell the user.")
