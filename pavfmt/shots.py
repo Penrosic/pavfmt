@@ -7,7 +7,9 @@ from collections.abc import Iterable
 
 import cv2
 import numpy as np
+from av.codec.codec import UnknownCodecError
 
+from . import news
 from .brief import colour
 from .core import Event, Job
 from .joins import hurried
@@ -18,6 +20,7 @@ INSERT = 5  # frames
 RESTS = 500  # ms: a frame that stands this long, and much longer than the others, is a picture of its own, as a slide in a talk
 SLIDES = 2000  # ms: nobody shows a moving view one picture at a time this slowly
 PAGE = 0.25  # share of the picture that must be plain for it to be a page with things on it
+NEW = 0.15  # how much more of the picture is new at a cut than in the steps beside it, or it is unsure. 8 of 14 false ones on film lie under it, and 6 of 349 true ones
 CHUNK = 500  # frames worked on at once, so memory does not grow with the video
 
 
@@ -27,7 +30,7 @@ def run(job: Job) -> None:
     joins = film.fades(flashes)
     joins += film.rushes(flashes + joins)
     joins += hurried(film, flashes + joins)
-    cuts = film.cuts(flashes + joins)
+    cuts = witnessed(job.scan, film.cuts(flashes + joins))
     joins += film.emptied(flashes + joins, cuts)
     joins += film.blends(sorted(flashes + joins + film.arrivals + [(t, t) for t in cuts], key=lambda j: j[:2]))
     joins.sort(key=lambda j: j[0])
@@ -48,6 +51,17 @@ def run(job: Job) -> None:
     for kind, words in (("cut", "straight cuts: none found, but a jump in the same framing can be missed"), ("transition", "dissolves, wipes, whips and fades between shots: none found, but one in four such videos has some")):
         if kind not in told:
             job.events.append(Event("picture", "gap", 0, job.media.duration_ms, by="shots", data={"what": words}))
+
+
+def witnessed(scan: Scan, cuts: dict[int, tuple[float, dict]]) -> dict[int, tuple[float, dict]]:
+    """A cut is sure only if the picture is new there seen from both sides. Light, smoke or a hand that passes is new from one side only, a small jump hardly at all."""
+    if scan.small is None:
+        return cuts
+    try:
+        share = news.at(scan, list(cuts))
+    except UnknownCodecError:  # this copy of FFmpeg cannot code: nobody else can say it
+        return cuts
+    return {t: (conf if new >= NEW else min(conf, 0.55), data) for (t, (conf, data)), new in zip(cuts.items(), share)}
 
 
 class Film:
