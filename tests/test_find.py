@@ -4,7 +4,8 @@ import re
 import pytest
 from test_pack import SHOTS, event, timeline
 
-from pavfmt import find, notes
+from pavfmt import earned, find, notes
+from pavfmt.brief import render
 from pavfmt.cli import main
 from pavfmt.pack import Pack
 
@@ -252,6 +253,27 @@ def test_a_word_for_a_kind_of_text_finds_first_where_it_stands(tmp_path):
     assert "Kettle 4" in first(pack, "--kind", "label") and "Opening" in first(pack, "red title")  # with its colour, or asked for as a kind
 
 
+def test_a_text_keeps_the_question_mark_it_has_in_the_brief(tmp_path, monkeypatch):
+    """Whether its letters were hard to read, or texts of this sort are often wrong."""
+    monkeypatch.setattr(earned, "CASES", {"text": {"": ((5, 20),), "clear": ((20, 20),)}})
+    texts = [event("text", 1000 * k, 1000 * k + 900 * long, "text", id=f"t{k}", text=text, role="title", box=[40, 40, 90, 20]) | {"conf": conf} for k, text, conf, long in ((1, "Opening hours", 0.99, 2), (4, "pire", 0.9, 1), (6, "Kettlc repairs", 0.5, 2))]
+    pack = packed(tmp_path, "a.mp4", texts)
+    told = find.find([str(pack.folder), "--kind", "text"])
+    assert "“Opening hours”, title" in told and "“pire”?, title" in told and "“Kettlc repairs”?, title" in told, told
+    brief = render(pack.timeline, [])
+    assert "“Opening hours”, top" in brief and "“pire”?, top" in brief, brief
+    assert "“pire”?" in first(pack.folder, "pire") and "??" not in told
+
+
+def test_effects_are_no_silence(tmp_path):
+    bell, still = event("effect", 3600, 3900, "sound", id="e1", shape="tone", level=9.0), event("silence", 9000, 12_000, "sound", id="q1")
+    both, quiet = packed(tmp_path, "a.mp4", [bell, still]).folder, packed(tmp_path, "b.mp4", [still]).folder
+    for word in ("effect", "effects", "sfx"):
+        assert "3.60" in find.find([str(both), "--kind", word]) and "9.00" not in find.find([str(both), "--kind", word])
+        assert "9.00" not in find.find([str(quiet), "--kind", word])
+    assert "9.00" in find.find([str(both), "--kind", "sound"]) and "9.00" in find.find([str(both), "silence"])
+
+
 def test_no_line_leads_behind_the_end_of_a_video(tmp_path):
     bell = event("effect", 3600, 3900, "sound", id="e1", shape="tone", level=9.0, labels=[["Church bell", 0.91]])
     pack = packed(tmp_path, "a.mp4", [*talk("The kettle sings", 1500), bell], length=4000).folder
@@ -259,3 +281,16 @@ def test_no_line_leads_behind_the_end_of_a_video(tmp_path):
         told = find.find([str(pack), asked])
         ends = [float(b) for b in re.findall(r"\d-(\d+\.\d\d)", told)]
         assert ends and max(ends) <= 4.0, told
+
+
+def test_one_thing_and_then_another_within_some_seconds(tmp_path):
+    bell = lambda at: event("effect", at, at + 500, "sound", id=f"b{at}", shape="tone", level=9.0, labels=[["Church bell", 0.91]])
+    pack = packed(tmp_path, "a.mp4", [*talk("Open the door please", 2000), bell(9000), *talk("Open the door again", 20_000), bell(50_000)]).folder
+    told = find.find([str(pack), "door", "--then", "bell", "--within", "10"])
+    assert told.splitlines()[0].startswith("“door”, then “bell” within 10 s: 1 time") and "2.60" in told and "then “bell” 6.4 s later, at 9.00" in told and "20." not in told.splitlines()[1]
+    assert "2 times" in find.find([str(pack), "door", "--then", "bell", "--within", "0:40"]).splitlines()[0]
+    assert "was not found" in find.find([str(pack), "bell", "--then", "door", "--within", "5"])
+
+
+def test_how_much_was_searched_is_told_when_nothing_is_there(shelf):
+    assert "was not found in 3 videos, 3:00 in all" in find.find([str(shelf), "elephant"])

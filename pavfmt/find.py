@@ -19,8 +19,8 @@ from functools import cache
 from itertools import accumulate
 from pathlib import Path
 
-from .brief import FULL, GUESS, NO_SPACES, TRAITS, UNSURE, Brief, called, clock, colour, listed, many, span, tell
-from .library import VIDEO, overview, path, shelf, unseen
+from .brief import FULL, GUESS, NO_SPACES, TRAITS, UNSURE, Brief, called, clock, colour, doubt, listed, many, span, tell
+from .library import VIDEO, lasts, overview, path, shelf, unseen
 from .pack import Pack
 from .times import on_clock, when
 from .words import tokens
@@ -61,7 +61,7 @@ LANES = {  # where things can be found, in the order of equals, and what else th
     "person": "people name names face faces",
     "said": "speech spoken voice word words talk transcript dialogue",
     "shown": "text texts screen onscreen ocr",
-    "sound": "sounds effect effects sfx audio",
+    "sound": "sounds audio",
     "music": "song songs",
     "picture": "pictures visual image motion",
 }
@@ -84,6 +84,7 @@ SKIPPED = {"word", "speech", "text", "beat", "loudness", "pause", "overlap"}  # 
 SOUNDS = str.maketrans("bcqgjdvzxn", "pkkkktfssm", "aeiouhwy")  # letters that are heard as one another, without those that are hardly heard
 CELL = re.compile(f"{NO_SPACES.pattern}|[^{NO_SPACES.pattern[1:]}+")
 USAGE = """pavfmt find PACK_OR_FOLDER "words" ["other words" ...] [--kind said|shown|sound|music|person|note|picture] [--by NAME] [--from TIME] [--to TIME] [--max N]
+       pavfmt find PACK_OR_FOLDER "words" --then "other words" [--within 30]
        pavfmt find PACK_OR_FOLDER --image shot.png"""
 
 
@@ -139,7 +140,7 @@ def things(b: Brief, findings: list[dict]) -> Iterator[Thing]:
     for e in b.of("text"):
         d = e["data"]
         role = f", {d['role']}" if d.get("role") not in (None, "caption") else ""
-        shown = Thing("shown", e["start"], e["end"], d["text"], "shown", f"“{d['text']}”{role}", e.get("conf", 1), {str(d.get("role"))})
+        shown = Thing("shown", e["start"], e["end"], d["text"], "shown", f"“{d['text']}”{doubt(e)}{role}", e.get("conf", 1), {str(d.get("role"))})
         yield shown
         yield Thing("picture", e["start"], e["end"], f"{colour(d.get('colour') or '')} {d.get('role', '')} text", "shown", shown.line, e.get("conf", 1), shown.sorts)
     for e in b.of("effect", "ambience"):
@@ -178,7 +179,7 @@ def sentences(b: Brief) -> Iterator[Thing]:
     told = said_by(b)
     for e in b.whole_sentences():
         who = str(e["data"].get("speaker") or "")
-        yield Thing("said", e["start"], e["end"], e["data"]["text"], told.get(who, "said"), f"“{e['data']['text']}”", by=who)
+        yield Thing("said", e["start"], e["end"], e["data"]["text"], told.get(who, "said"), f"“{e['data']['text']}”{doubt(e)}", by=who)
 
 
 # How words are compared
@@ -435,7 +436,7 @@ class Searched:
     def told(self, hit: Hit) -> str:
         if "video" in hit.thing.sorts:
             return f"the whole video, as a reader saw it: {hit.text}"
-        return f"{span({'start': hit.start, 'end': hit.end})}{on_clock(hit.start)} {hit.thing.how} in {self.shot(hit.start)}: {hit.text}" + ("?" if hit.thing.conf < UNSURE and hit.thing.lane in ("said", "shown") else "")
+        return f"{span({'start': hit.start, 'end': hit.end})}{on_clock(hit.start)} {hit.thing.how} in {self.shot(hit.start)}: {hit.text}" + ("?" if hit.thing.conf < UNSURE and hit.thing.lane == "said" else "")
 
 
 def hits(timeline: dict, findings: list[dict], phrase: str, least: float = FOUND) -> tuple[bool, list[tuple[float, float, str]]]:
@@ -470,6 +471,8 @@ def find(args: list[str]) -> str:
     p.add_argument("--by", "--who", "--speaker", "--person")
     p.add_argument("--from", "--start", "--after", "--since", type=lambda t: when(t)[0], default=0, dest="start")
     p.add_argument("--to", "--end", "--until", "--before", type=lambda t: when(t)[1], default=math.inf, dest="end")
+    p.add_argument("--then")
+    p.add_argument("--within", type=lambda t: when(t)[0], default=30_000)
     p.add_argument("--image", "--picture", "--frame", "--screenshot")
     p.add_argument("--max", "--limit", "--top", "-n", type=int, default=10)
     a = p.parse_intermixed_args(args)
@@ -498,11 +501,13 @@ def find(args: list[str]) -> str:
         whole = " ".join(phrases)
         phrases = [whole] if any(h.sure for h in search(books, wanted, [whole])) else [w for w in phrases if w.lower() not in FILLING] or [whole]
     found = search(books, wanted, phrases) if phrases else everything(books, wanted)
+    if a.then:
+        found = followed(found, search(books, wanted, [a.then]), a.then, a.within)
     meant = [role for role in sorted(ROLES) if any(root(p.lower()) == role for p in phrases) and any(role in t.sorts for book in books for t in book.things)]
     as_kind = [f"All texts that serve as a {role}, whatever is written on them: pavfmt find {path(place)} --kind {role}" for role in meant]
     glimpsed = ["Not all is in there yet: sounds, people and many texts of a video that had only a quick look are missing. `pavfmt VIDEO` measures them."] * any(pack.quick for pack in packs)
     guessed = [f"No place was given, so {many(len(packs), 'video')} in {place.resolve().name or place.resolve()} {'was' if len(packs) == 1 else 'were'} searched. Name a video or folder first: pavfmt find PLACE \"words\"."] * (not here)
-    return "\n".join([report(books, found, phrases, a.max, bare, place), *as_kind, *glimpsed, *guessed])
+    return "\n".join([report(books, found, phrases, a.max, bare, place, f", then “{a.then}” within {a.within / 1000:g} s" if a.then else ""), *as_kind, *glimpsed, *guessed])
 
 
 def where(what: list[str]) -> tuple[list[Path], list[str]]:
@@ -520,7 +525,7 @@ def where(what: list[str]) -> tuple[list[Path], list[str]]:
 
 def kinds(asked: str, books: list[Searched]) -> set[str]:
     """What `--kind` means: lanes by any of their names, or sorts of things such as title, whoosh or cut."""
-    lanes = {name: lane for lane, names in LANES.items() for name in (lane, *names.split())}
+    lanes = {name: lane for lane, names in LANES.items() for name in (lane, *names.split())} | dict.fromkeys(("effect", "effects", "sfx"), "effect")
     there = {sort for book in books for t in book.things for sort in t.sorts} if asked else set()
     found = set()
     for kind in filter(None, re.split(r"[\s,|]+", asked.lower())):
@@ -571,6 +576,17 @@ def search(books: list[Searched], wanted: list, phrases: list[str]) -> list[Hit]
     return list(best.values())
 
 
+def followed(found: list[Hit], later: list[Hit], phrase: str, within: float) -> list[Hit]:
+    """Those after which the other thing comes soon, each with when."""
+    at = [(id(h.pack), start) for h in later if h.sure for start in (h.start, *h.more)]
+    kept = []
+    for hit in (h for h in found if h.sure):
+        if gaps := [start - hit.start for pack, start in at if pack == id(hit.pack) and 0 < start - hit.start <= within]:
+            hit.why = ", ".join(filter(None, [hit.why, f"then “{phrase}” {min(gaps) / 1000:.1f} s later, at {clock(hit.start + min(gaps))}"]))
+            kept.append(hit)
+    return kept
+
+
 def everything(books: list[Searched], wanted: list) -> list[Hit]:
     """All that passes the filters, in the order of time."""
     found = []
@@ -604,8 +620,8 @@ def merged(found: list[Hit]) -> list[Hit]:
     return kept
 
 
-def report(books: list[Searched], found: list[Hit], phrases: list[str], most: int, bare: list[Path], at: Path) -> str:
-    asked = " or ".join(f"“{p}”" for p in phrases)
+def report(books: list[Searched], found: list[Hit], phrases: list[str], most: int, bare: list[Path], at: Path, more: str = "") -> str:
+    asked = " or ".join(f"“{p}”" for p in phrases) + more
     alone = len(books) == 1
     place = {id(book.pack): n for n, book in enumerate(books)}
     sure = [h for h in found if h.sure]
@@ -620,9 +636,11 @@ def report(books: list[Searched], found: list[Hit], phrases: list[str], most: in
         if len(shown) < most and (alone or had[id(h.pack)] <= max(3, most // len(each))):
             shown.append(h)
     times = sum(1 + len(h.more) for h in sure)
-    there = f"in {books[0].pack.timeline['source']['file']}" if alone else f"in {len(each)} of {len(books)} videos"
+    there = f"in {books[0].pack.timeline['source']['file']}"
+    nowhere = there if alone else f"in {len(books)} videos, {lasts(sum(b.pack.timeline['source']['duration'] for b in books))} in all"
+    there = there if alone else f"in {len(each)} of {len(books)} videos"
     order = ", best first" if phrases and times > 1 else ""
-    out = [f"{asked + ': ' if asked else ''}{many(times, 'time')} {there}{order}" if sure else f"{asked or 'Such a thing'} was not found {'in ' + books[0].pack.timeline['source']['file'] if alone else f'in {len(books)} videos'}."]
+    out = [f"{asked + ': ' if asked else ''}{many(times, 'time')} {there}{order}" if sure else f"{asked or 'Such a thing'} was not found {nowhere}."]
     out += [f"{n}. {tell_hit(h, books, alone)}" for n, h in enumerate(shown, 1)]
     if len(shown) < len(sure):
         out.append(f"and {len(sure) - len(shown)} more: --max {len(sure)} shows them all, --from, --to, --by and --kind narrow it down.")

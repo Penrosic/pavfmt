@@ -50,6 +50,7 @@ pavfmt ask PACK "when is the price said?"  only the few lines of the brief that 
 pavfmt find PACK_OR_FOLDER "some words"   the same in one video or in all of a folder, best first, also misheard or misspelt
             [--kind said|shown|sound|music|person|note|picture] [--by NAME] [--from 1:15] [--to 2:30] [--max N]
             [--image shot.png]            instead of words: when does this picture come
+            [--then "bell" --within 30]   only where this comes within so many seconds after it
             without words: a line on each video
 pavfmt FOLDER                             the packs of all videos in it, one after another; may be stopped and started again
             [--all]                       many new ones are first listed, with the time it takes: this measures them
