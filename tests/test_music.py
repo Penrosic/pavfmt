@@ -555,6 +555,16 @@ def test_where_the_bass_is_out_is_told_to_the_moment():
         assert job.of("bass_out") == []
 
 
+@pytest.mark.parametrize("low, told", ((1e-3, False), (1e-5, True)))
+def test_nothing_is_out_where_the_voice_that_was_taken_out_was_as_loud_as_the_strokes(low, told):
+    job, power, centres = plays([(2, "bass pad drums"), (1, "pad"), (3, "bass pad drums")])
+    power[1900:1990] = 1e-9
+    voice = np.zeros_like(power)
+    voice[850:1150, centres < 160] = voice[1890:2000] = low  # a deep voice: with it goes what sounds in the same bands
+    music.add_sections(job, power, voice, centres)
+    assert bool(job.of("bass_out")) == told and bool([e for e in job.of("stop") if e.start > 9000]) == told
+
+
 def test_music_that_sinks_away_and_strikes_again_is_out_for_that_moment():
     _, power, _ = plays([(4, "bass pad drums")])
     power[700:860] *= np.geomspace(1, 1e-4, 160)[:, None]

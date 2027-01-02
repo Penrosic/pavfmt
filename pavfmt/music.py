@@ -631,6 +631,12 @@ def sunk(power: np.ndarray, low: float, high: float) -> list[tuple[float, float]
     return found if len(found) <= (high - low) / 5 else []
 
 
+def hides(voice: np.ndarray, music: np.ndarray, start: float, end: float) -> bool:
+    """Whether the voice from `start` to `end` s was so loud that strokes of the music may have been taken out with it: not when it stays 6 dB under them. `voice`
+    is what was taken out, `music` what is left of the whole song, both as power, a value every 5 ms."""
+    return np.percentile(hearing.db(voice[int(start * 200) : int(end * 200) + 1]), 95) > usual(hearing.db(music)) - 6
+
+
 def repeats(apart: np.ndarray) -> float:
     """The share of the bars that are played again one, two or four bars away, of those that can be compared. Loops and songs do that, the music of a
     film does not."""
@@ -862,7 +868,8 @@ def add_sections(job: Job, power: np.ndarray, voice: np.ndarray, centres: np.nda
         rows = patterns(job, power, centres, low, high, low + tops / 20, change[tops]) or swells(job, power, voice, centres, low, high)
         beats = np.array([e.start / 1000 for e in job.of("beat") if low <= e.start / 1000 < high])
         silent = stops(power, voice, beats, job.of("effect"))
-        silent += [(a, b) for a, b in sunk(power, low, high) if not any(a < d and b > c for c, d in silent)]
+        song, deep = slice(int(low * 200), int(high * 200)), centres < 160
+        silent += [(a, b) for a, b in sunk(power, low, high) if not any(a < d and b > c for c, d in silent) and not hides(voice.sum(1), power[song].sum(1), a, b)]
         for r in rows:  # what begins with a stop begins when the music is back
             r["start"] = next((b for a, b in silent if a - 0.5 < r["start"] < b), r["start"])
         for r, end in zip(rows, [*(r["start"] for r in rows[1:]), high]):
@@ -871,7 +878,7 @@ def add_sections(job: Job, power: np.ndarray, voice: np.ndarray, centres: np.nda
         for a, b in silent:
             job.events.append(Event("music", "stop", a * 1000, b * 1000, 0.8, 60, "level against nearby beats"))
         for a, b in without_bass(power, centres, low, high):
-            if not any(c <= a + 0.1 and b <= d + 0.1 for c, d in silent):
+            if not any(c <= a + 0.1 and b <= d + 0.1 for c, d in silent) and not hides(voice[:, deep].sum(1), power[song][:, deep].sum(1), a, b):
                 job.events.append(Event("music", "bass_out", a * 1000, b * 1000, 0.8, 20, "level under 160 Hz"))
     found = any(e.kind == "section" for e in job.events)
     if spans and talked_over(job):
