@@ -285,6 +285,18 @@ def test_a_folder_given_for_a_video_is_named_as_what_it_is(tmp_path, monkeypatch
         find.find([".", "kettle"])
 
 
+def test_what_was_not_measured_is_no_hit(tmp_path):
+    """Nothing was heard there: the line says that something may have been missed."""
+    gap = event("gap", 0, 9000, "sound", id="g1", what="sound effects under the music: short and soft ones are missed")
+    zoom = event("camera", 2000, 4000, id="c1", move="zoom_in", amount=1.3)
+    pack = packed(tmp_path, "a.mp4", [*talk("The kettle sings", 1500), gap, zoom]).folder
+    for asked in (["the"], ["sound effects"], ["--kind", "sound"]):
+        assert "are missed" not in find.find([str(pack), *asked]), asked
+    the = find.find([str(pack), "the"])
+    assert "1 time in a.mp4" in the and "said" in the and "view" not in the, the  # nor does a word count that only our own line has
+    assert "zoom" in find.find([str(pack), "zoom in"])
+
+
 def test_no_line_leads_behind_the_end_of_a_video(tmp_path):
     bell = event("effect", 3600, 3900, "sound", id="e1", shape="tone", level=9.0, labels=[["Church bell", 0.91]])
     pack = packed(tmp_path, "a.mp4", [*talk("The kettle sings", 1500), bell], length=4000).folder

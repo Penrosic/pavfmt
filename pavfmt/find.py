@@ -80,7 +80,7 @@ ALSO = {  # what things are called besides the words they are told in
     "singing": "singing song",
 }
 ROLES = {"label", "title", "caption"}  # what texts are called here. Asked for by itself it is a word like any other, and may be written somewhere
-SKIPPED = {"word", "speech", "text", "beat", "loudness", "pause", "overlap"}  # told elsewhere, or by nobody looked for
+SKIPPED = {"word", "speech", "text", "beat", "loudness", "pause", "overlap", "gap"}  # told elsewhere, or by nobody looked for
 SOUNDS = str.maketrans("bcqgjdvzxn", "pkkkktfssm", "aeiouhwy")  # letters that are heard as one another, without those that are hardly heard
 CELL = re.compile(f"{NO_SPACES.pattern}|[^{NO_SPACES.pattern[1:]}+")
 USAGE = """pavfmt find PACK_OR_FOLDER "words" ["other words" ...] [--kind said|shown|sound|music|person|note|picture] [--by NAME] [--from TIME] [--to TIME] [--max N]
@@ -406,7 +406,7 @@ class Searched:
                     found.append(self.hit(score, first, last, self.around(row, i, j) if first.lane == "said" else first.line, why))
         named = {root(w) for w in asked.words} <= ROLES | {"text"}
         for words, thing in self.single:
-            if named and thing.lane == "picture" and thing.how == "shown":
+            if named and thing.lane == "picture" and thing.how == "shown" or asked.hollow and thing.lane != "note":  # "the" stands in our own lines, not in the video
                 continue
             if (not asked.meant.keys().isdisjoint(words) or asked.whole in "".join(words)) and wanted(thing):
                 found += [self.hit(score, thing, thing, thing.line, why) for score, *_, why in asked.stretches(words, lambda i, j: False)[:1]]
