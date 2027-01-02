@@ -4,6 +4,16 @@ pavfmt turns a video and its sound into a pack that an AI can read and look at: 
 
 Some AIs take a video themselves by now, but they usually see about one frame a second of it, or only parts. pavfmt goes through every frame and all of the sound, on your own computer, and gives your AI numbers: cuts to the frame, words to about 0.05 s, and how picture and sound line up. Measure the video again and the numbers are the same. They serve just as well an AI that cannot take in video or hear.
 
+A few lines of a brief:
+
+```
+S04 7.50-10.00 · joined by push left 7.50-7.96
+  picture: camera still · 8.10-8.40 something orange moves left → right, slowing down
+  text: 8.42-9.90 “ONE step finer”
+  said: “8.45 Grind 8.71 *one* 8.96 step 9.22 finer” to 9.80
+  sound: 7.54-7.85 whoosh, 14 dB over the rest, loudest exactly in the middle of the push left to S04
+```
+
 ## Install
 
 You need [uv](https://docs.astral.sh/uv/). pavfmt runs on Windows, on Linux (glibc 2.28 or newer, so not on Alpine) and on macOS 15 or newer, without a graphics card. It is made and tested on Windows.
@@ -96,16 +106,6 @@ A folder `reel.mp4.pavfmt` beside the video:
 `look`, `listen`, `steps`, `export`, `build`, `reframe` and `report` put their files into the same folder, unless you name another place.
 
 To remove pavfmt: `uv tool uninstall pavfmt`, then delete the folders ending in `.pavfmt` beside your videos, and its models in `~/.cache/huggingface`, which other programs may share: the folder `pavfmt` there, and those named like the models below in `hub`.
-
-A few lines of a brief:
-
-```
-S04 7.50-10.00 · joined by push left 7.50-7.96
-  picture: camera still · 8.10-8.40 something orange moves left → right, slowing down
-  text: 8.42-9.90 “ONE step finer”
-  said: “8.45 Grind 8.71 *one* 8.96 step 9.22 finer” to 9.80
-  sound: 7.54-7.85 whoosh, 14 dB over the rest, loudest exactly in the middle of the push left to S04
-```
 
 ## Limits
 
