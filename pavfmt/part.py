@@ -15,7 +15,7 @@ from .times import within
 
 AROUND = 5000  # ms before and after the part
 FRAME = 1000  # ms. A picture that stays longer stands still
-TIMES = {"at", "end", "jumps", "largest", "left", "loudest", "onset", "peak", "seen", "start", "swaps"}  # what an event's data names a moment by
+TIMES = {"at", "best", "end", "jumps", "largest", "left", "loudest", "onset", "peak", "seen", "start", "stirs", "strokes", "swaps"}  # what an event's data names a moment by
 
 
 class Part:
@@ -103,6 +103,8 @@ def later(value, by: float, name: str = ""):
         return {k: later(v, by, k) for k, v in value.items()}
     if name == "stays":
         return [[shown, start + by, end + by] for shown, start, end in value]
+    if name == "path":
+        return [[ms + by, x, y] for ms, x, y in value]
     if isinstance(value, list):
         return [later(v, by, "at" if name == "light" else name) for v in value]  # `light` is from when to when, or a ratio
     return value + by if name in TIMES else value

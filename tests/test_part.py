@@ -135,12 +135,12 @@ def test_every_time_an_event_names_is_moved():
     """A new one stands on the page about the timeline in ms. It belongs into `part.TIMES`, or here when it is a length."""
     page = (Path(__file__).parents[1] / "skills/watch-video/references/timeline.md").read_text("utf-8").split("| track |")[1].split("A link joins")[0]
     named = {name for name, about in re.findall(r"`(\w+)`([^`|]*)", page) if re.search(r"\bms\b", about)}
-    assert named - LENGTHS <= TIMES | {"light", "stays"}, "on which clock is it?"
+    assert named - LENGTHS <= TIMES | {"light", "path", "stays"}, "on which clock is it?"
 
 
 def test_numbers_that_are_no_times_stay():
-    data = {"counts": {"from": "1", "to": "9", "stays": [[3, 100, 200]]}, "box": [1, 2, 3, 4], "signs": [{"sign": "plate", "at": 50}], "seen": [1, 2], "labels": [["Bell", 0.5]], "tempo": 90}
-    assert later(data, 1000) == data | {"counts": {"from": "1", "to": "9", "stays": [[3, 1100, 1200]]}, "signs": [{"sign": "plate", "at": 1050}], "seen": [1001, 1002]}
+    data = {"counts": {"from": "1", "to": "9", "stays": [[3, 100, 200]]}, "box": [1, 2, 3, 4], "signs": [{"sign": "plate", "at": 50}], "seen": [1, 2], "path": [[5, 30, 40]], "labels": [["Bell", 0.5]], "tempo": 90}
+    assert later(data, 1000) == data | {"counts": {"from": "1", "to": "9", "stays": [[3, 1100, 1200]]}, "signs": [{"sign": "plate", "at": 1050}], "seen": [1001, 1002], "path": [[1005, 30, 40]]}
 
 
 @pytest.fixture(scope="module")
