@@ -84,7 +84,8 @@ class Scan:
         if not gone.any():
             return 0.0, 0.0, 0.0
         low, top = np.percentile(points[gone], (10, 90), axis=0)
-        return float(gone.mean()), float((top - low)[1] / len(one)), float(gone[((points >= low) & (points <= top)).all(1)].mean())
+        within = ((points >= low) & (points <= top)).all(1)  # none, when the few that are lost lie in opposite corners
+        return float(gone.mean()), float((top - low)[1] / len(one)), float(gone[within].mean()) if within.any() else 0.0
 
     def _stretches(self) -> list[tuple[int, int]]:
         """The video cut at key frames into stretches that can be decoded side by side, as [first, last) frame indexes."""

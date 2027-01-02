@@ -51,7 +51,7 @@ Now talk to it as you would to an editor who has seen the video:
 - "Why does this reel work?", "What do these five videos have in common?", "Rebuild this intro as a web page."
 - "Write an audio description", "Log this footage", "Is this clip fit for children?"
 
-The first run downloads its models, once, and says in its first line how many and how large: 7 models with 97 MB, and 4 more with 713 MB when somebody talks in the video. A language outside the main speech model, such as Hindi or Russian, adds 2 with up to 940 MB. After that it works offline. On disk all this takes 1.8 GB, and up to 2.9 GB with such a language: the program is 0.4 GB, and two models are kept a second time in a form that loads faster. Your video is not uploaded by pavfmt; your agent sends what it reads to its own model.
+The first run downloads its models, once, and says how many and how large before it does: 6 models with 89 MB, and up to 4 more with 713 MB when somebody talks in the video. A language outside the main speech model, such as Hindi or Russian, adds up to 3 with 948 MB. After that it works offline. On disk all this takes 1.8 GB, and up to 2.9 GB with such a language: the program is 0.4 GB, and two models are kept a second time in a form that loads faster. Your video is not uploaded by pavfmt; your agent sends what it reads to its own model.
 
 ## Use it yourself
 

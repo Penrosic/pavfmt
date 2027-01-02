@@ -309,6 +309,7 @@ def chunks(chance: np.ndarray, length: float, least: float = 8, most: float = LO
 
 
 def main_recogniser():
+    models.announce("voice", why="A voice is heard. ", later="talk")
     return languages.recogniser(WORDS, "cohere-transcribe-2", ["encoder-model.int8.onnx", "decoder-model.int8.onnx", "alignment.json"], keep=True)
 
 

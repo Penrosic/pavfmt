@@ -1,9 +1,11 @@
+import re
 import subprocess
 import sys
+from types import SimpleNamespace
 
 import pytest
 
-from pavfmt import models
+from pavfmt import models, speech
 
 
 def test_a_model_on_disk_is_found_without_loading_the_download_library(tmp_path):
@@ -62,35 +64,61 @@ def test_in_a_container_only_its_share_of_the_processor_counts(monkeypatch, tmp_
     assert models.cores() == cores
 
 
-def test_what_has_to_be_downloaded_is_said_in_one_line_before_anything_is(monkeypatch, tmp_path, capsys):
-    import re
-    from types import SimpleNamespace
+@pytest.fixture
+def empty(monkeypatch, tmp_path):
+    """A computer without any model, and with a line. Gives what puts the models of some kinds there."""
+    monkeypatch.setattr(models.constants, "HF_HUB_CACHE", str(tmp_path))
+    monkeypatch.setattr(models, "refused", {})
+    monkeypatch.setattr("socket.create_connection", lambda *_: SimpleNamespace(close=lambda: None))
+    monkeypatch.setattr("huggingface_hub.hf_hub_download", lambda *_, **__: pytest.fail("nothing is fetched yet"))
 
-    from pavfmt import cli
+    def put(*kinds: str) -> None:
+        for repo, revision, file, _ in (row for kind in kinds for row in models.WEIGHTS[kind]):
+            models.kept(repo, file, revision).parent.mkdir(parents=True, exist_ok=True)
+            models.kept(repo, file, revision).write_bytes(b"x")
 
+    return put
+
+
+def test_every_model_has_its_row():
     code = "\n".join(f.read_text("utf-8") for f in models.Path(models.__file__).parent.glob("*.py") if f.name != "models.py")
     pinned = {(repo, revision) for repo, revision in re.findall(r'"([\w.-]+/[\w.-]+)", (?:"[^"]+", )?"([0-9a-f]{40})"', code)}
     table = {(repo, revision) for kind in models.WEIGHTS.values() for repo, revision, *_ in kind}
     assert table == pinned, "a model is new or has another revision: its row in models.WEIGHTS"
 
-    monkeypatch.setattr(models.constants, "HF_HUB_CACHE", str(tmp_path))
-    monkeypatch.setattr("huggingface_hub.hf_hub_download", lambda *_, **__: pytest.fail("nothing is fetched yet"))
-    assert models.to_come(True, True) == "First run: downloading 11 models, 811 MB in all, only this once. 713 MB of it only if somebody talks. About 3 minutes on a line of 50 Mbit a second."
-    assert models.to_come(True, False) == "First run: downloading 6 models, 74 MB in all, only this once. About 1 minute on a line of 50 Mbit a second."
-    for kind in ("picture", "sound"):
-        for repo, revision, file, _ in models.WEIGHTS[kind]:
-            models.kept(repo, file, revision).parent.mkdir(parents=True, exist_ok=True)
-            models.kept(repo, file, revision).write_bytes(b"x")
-    assert models.to_come(True, True) == "First run: downloading 4 models, 713 MB in all, only this once, and only if somebody talks. About 2 minutes on a line of 50 Mbit a second."
-    for repo, revision, file, _ in models.WEIGHTS["voice"]:
-        models.kept(repo, file, revision).parent.mkdir(parents=True, exist_ok=True)
-        models.kept(repo, file, revision).write_bytes(b"x")
-    assert models.to_come(True, True) == ""
+
+def test_only_what_is_surely_downloaded_is_told_and_only_while_it_is_missing(empty, monkeypatch, capsys):
+    def told(*kinds, **how) -> str:
+        models.announce(*kinds, **how)
+        return capsys.readouterr().err
+
+    assert told("picture", "sound") == "Downloading 4 models with 50 MB, only this once: about 1 minute on a line of 50 Mbit a second.\n"
+    empty("picture", "sound")
+    assert told("picture", "sound") == ""  # also when nobody has ever talked in a video, and the models for that are missing
+    voice = lambda: told("voice", why="A voice is heard. ", later="talk")
+    assert voice() == "A voice is heard. Downloading 1 model with 489 MB, only this once: about 2 minutes on a line of 50 Mbit a second. Up to 3 more models with 224 MB may follow.\n"
+    empty("voice")
+    assert voice() == ""  # what only some videos need is told when one of them does
+    monkeypatch.setattr("socket.create_connection", lambda *_: (_ for _ in ()).throw(OSError("no route to host")))
+    assert told("faces") == "" and models.refused == {"": "no route to host"}
+
+
+@pytest.mark.parametrize("quick, asked", [(False, ("picture", "faces", "sound")), (True, ("picture", "sound"))])
+def test_it_is_told_before_anything_is_measured(monkeypatch, tmp_path, quick, asked):
+    from pavfmt import cli
 
     order = []
-    monkeypatch.setattr(models, "to_come", lambda picture, sound: order.append((picture, sound)) or "12 models")
+    monkeypatch.setattr(models, "announce", lambda *kinds: order.append(kinds))
     monkeypatch.setattr(cli, "measure", lambda *_: order.append("measured") or (_ for _ in ()).throw(SystemExit))
-    monkeypatch.setattr("pavfmt.core.Job", lambda *_: SimpleNamespace(media=SimpleNamespace(has_picture=True, has_audio=False, duration_ms=1000, whole=SimpleNamespace(path=tmp_path / "a.mp4")), warnings=[], once=lambda work: {}))
+    monkeypatch.setattr("pavfmt.core.Job", lambda *_: SimpleNamespace(media=SimpleNamespace(has_picture=True, has_audio=True, duration_ms=1000, whole=SimpleNamespace(path=tmp_path / "a.mp4")), warnings=[], once=lambda work: {}))
     with pytest.raises(SystemExit):
-        cli.fresh(tmp_path / "a.mp4", tmp_path / "a.mp4.pavfmt", False, None, None, None, False)
-    assert order == [(True, False), "measured"] and capsys.readouterr().err.startswith("12 models\n")
+        cli.fresh(tmp_path / "a.mp4", tmp_path / "a.mp4.pavfmt", False, None, None, None, quick)
+    assert order == [asked, "measured"]
+
+
+def test_the_model_for_speech_is_told_when_it_is_opened(monkeypatch):
+    order = []
+    monkeypatch.setattr(models, "announce", lambda *kinds, **how: order.append(kinds))
+    monkeypatch.setattr(speech.languages, "recogniser", lambda *_, **__: order.append("opened"))
+    speech.main_recogniser()
+    assert order == [("voice",), "opened"]

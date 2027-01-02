@@ -553,8 +553,8 @@ def fresh(video: Path, folder: Path, again: bool, track: int | None, part: tuple
         job = Job(video, folder, track, part)
     except (ValueError, OSError) as problem:
         raise SystemExit(f"{video.name} cannot be read as a video: {problem}") from None
-    if to_come := models.to_come(job.media.has_picture, job.media.has_audio):
-        say(to_come)
+    surely = {"picture": job.media.has_picture, "faces": job.media.has_picture and not quick, "sound": job.media.has_audio}
+    models.announce(*(kind for kind, loads in surely.items() if loads))
     folder.mkdir(parents=True, exist_ok=True)
     said = put_aside(folder, job)
     if words:

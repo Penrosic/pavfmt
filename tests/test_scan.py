@@ -1,8 +1,13 @@
+import warnings
+from fractions import Fraction
+from types import SimpleNamespace
+
 import av
 import cv2
 import numpy as np
 import pytest
 
+from pavfmt.film import film
 from pavfmt.media import Media
 from pavfmt.scan import Scan
 
@@ -126,3 +131,22 @@ def test_a_picture_of_a_few_pixels_is_refused_and_a_small_one_is_not(tmp_path):
     with pytest.raises(ValueError, match="2x2 pixels are too few"):
         Scan(save(tmp_path / "a.mp4", [np.full((2, 2), k, np.uint8) for k in range(3)]))
     assert Scan(save(tmp_path / "b.mp4", [np.full((10, 12), 20 * k, np.uint8) for k in range(3)])).change[1] > 10
+
+
+def test_two_corners_lost_far_apart_leave_no_hole_to_measure(monkeypatch):
+    points = np.float32([[0, 0], [100, 100], *([k, 95] for k in range(1, 7))])  # none of the others lies between the two
+    found = np.uint8([[0], [0], *[[1]] * 6])
+    monkeypatch.setattr("pavfmt.scan._View", lambda image, size: SimpleNamespace(points=points))
+    monkeypatch.setattr(cv2, "calcOpticalFlowPyrLK", lambda *_, **__: (points, found, None))
+    frame = np.zeros((200, 200), np.uint8)
+    seen = SimpleNamespace(ms=np.arange(3) * 40.0, luma=np.zeros((3, 20, 20), np.uint8), window=lambda *_: (None, None, [frame, frame]))
+    with warnings.catch_warnings(action="error"):
+        assert Scan.lost(seen, 1) == pytest.approx((0.25, 0.4, 0))
+
+
+@pytest.mark.parametrize("name", ["new.mp4", "new.mov", "new.mkv"])
+def test_a_new_video_is_written_without_a_warning(tmp_path, name):
+    media = save(tmp_path / "a.mp4", [view(textured(1))] * 12)
+    with warnings.catch_warnings(action="error"):
+        film(media, Fraction(30), [(0, 12)], iter([None]), tmp_path / name)
+    assert len(Media(tmp_path / name).times) == 12

@@ -41,7 +41,8 @@ WEIGHTS = {
         ("PaddlePaddle/PP-OCRv6_tiny_det_onnx", "2ba1506c0380b8f0b03dd142459aac66d4421f6c", "inference.onnx", 1.8),
         ("PaddlePaddle/PP-OCRv6_tiny_rec_onnx", "2612ab37152ae0a677521bae4e1e3d4fb4cf7c30", "inference.onnx", 4.5),
         ("PaddlePaddle/PP-OCRv6_small_rec_onnx", "b8f84f0b80c529de40b4fbb3544b84fa7233a513", "inference.onnx", 21.3),
-        ("PaddlePaddle/devanagari_PP-OCRv5_mobile_rec_onnx", "251aec19e36739540d35e2cc943f6aa7503b98e5", "inference.onnx", 7.9),
+    ),
+    "faces": (
         ("opencv/face_detection_yunet", "3cc26e7f1014a5ee5d74a42acee58bafc9d0a310", "face_detection_yunet_2023mar.onnx", 0.2),
         ("opencv/face_recognition_sface", "3d7082438a6e4551e840c9b2bb60b71e8da4b524", "face_recognition_sface_2021dec.onnx", 38.7),
     ),
@@ -50,11 +51,14 @@ WEIGHTS = {
     ),
     "voice": (
         ("istupakov/cohere-transcribe-2.0-nano-onnx", "973ca64d832712b3f731cf6c3aa6e36235400fe4", "encoder-model.int8.onnx", 489.4),
+    ),
+    "talk": (
         ("onnx-community/whisper-base", "27a07b4b52b3a4c5886134bb4320e93e1a4bbc7c", "onnx/decoder_model_quantized.onnx", 76.5),
         ("onnx-community/Nemotron-3-Diarization-ONNX", "353b6f8ad2cac3580e982d7fbdf0a010786b0406", "onnx/model_quantized.onnx_data", 121.0),
         ("onnx-community/wespeaker-voxceleb-resnet34-LM", "6a61a1833ff2583aabeba044f5c8221f00b67ceb", "onnx/model.onnx", 26.5),
     ),
     "another language": (
+        ("PaddlePaddle/devanagari_PP-OCRv5_mobile_rec_onnx", "251aec19e36739540d35e2cc943f6aa7503b98e5", "inference.onnx", 7.9),
         ("istupakov/qwen3-asr-0.6b-onnx", "03725e0c15add5ec3431d837ddb72394cab1e9b9", "decoder-model.int8.onnx", 802.0),
         ("OpenVoiceOS-Model-Exports/ai4bharat-indicconformer-hi-onnx", "8960b8611af5b8c375d442d52907360176410c8b", "model.int8.onnx", 137.7),
     ),
@@ -68,15 +72,15 @@ class Missing(OSError):
     """A model that is not on this computer and cannot be fetched."""
 
 
-def to_come(picture: bool, sound: bool) -> str:
-    """One line on what a video with these tracks has to wait for the first time. Nothing when all of it is there."""
+def announce(*kinds: str, why: str = "", later: str = "") -> None:
+    """Says how much is to be downloaded, when models are missing that are needed now whatever the video holds. `later`: those that only some videos need after them."""
     lacks = lambda kind: [mb for repo, revision, file, mb in WEIGHTS[kind] if not kept(repo, file, revision).is_file()]
-    now, talk = lacks("picture") * picture + lacks("sound") * sound, lacks("voice") * sound
-    if not now and not talk:
-        return ""
-    all_of_it, minutes = sum(now + talk), ceil(sum(now + talk) * 8 / 50 / 60)
-    only = ("" if not talk else f". {sum(talk):.0f} MB of it only if somebody talks" if now else ", and only if somebody talks")
-    return f"First run: downloading {len(now + talk)} models, {all_of_it:,.0f} MB in all, only this once{only}. About {minutes} minute{'s' * (minutes > 1)} on a line of 50 Mbit a second."
+    amount = lambda sizes, more="": f"{len(sizes)}{more} model{'s' * (len(sizes) > 1)} with {sum(sizes):.0f} MB"
+    if not (now := [mb for kind in kinds for mb in lacks(kind)]) or offline():
+        return
+    minutes, rest = ceil(sum(now) * 8 / 50 / 60), lacks(later) if later else []
+    text = f"{why}Downloading {amount(now)}, only this once: about {minutes} minute{'s' * (minutes > 1)} on a line of 50 Mbit a second."
+    print(text + f" Up to {amount(rest, ' more')} may follow." * bool(rest), file=sys.stderr, flush=True)
 
 
 def unless_missing(warnings: list[str], lost: str, work: Callable[[], Any]) -> Any:
@@ -92,22 +96,27 @@ def kept(repo: str, file: str, revision: str) -> Path:
     return Path(constants.HF_HUB_CACHE, f"models--{repo.replace('/', '--')}", "snapshots", revision, file)
 
 
-def fetch(repo: str, file: str, revision: str) -> Path:
-    if (here := kept(repo, file, revision)).is_file():
-        return here
+def offline() -> bool:
+    """Whether there is no line to huggingface.co. The download library would try for most of a minute, for each model."""
     import socket
     from urllib.parse import urlsplit
     from urllib.request import getproxies
 
-    name = repo.split("/")[1]
     with asking:  # several stages want their first model at the same time
-        if not refused.keys() & {name, ""} and not getproxies():  # the download library would try for most of a minute, for each model
+        if "" not in refused and not getproxies():
             try:
                 place = urlsplit(constants.ENDPOINT)
                 socket.create_connection((place.hostname, place.port or 443), 5).close()
             except OSError as problem:
                 refused[""] = str(problem)
-    if "" in refused:
+        return "" in refused
+
+
+def fetch(repo: str, file: str, revision: str) -> Path:
+    if (here := kept(repo, file, revision)).is_file():
+        return here
+    name = repo.split("/")[1]
+    if name not in refused and offline():
         raise Missing(f"the model {name} could not be fetched from huggingface.co ({refused['']})")
     if name in refused:
         raise Missing(refused[name])

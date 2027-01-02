@@ -107,7 +107,7 @@ def film(media: Media, rate: Fraction, parts: Iterable[tuple[int, int]], sound: 
     high, wide = coming.image.shape
     high = high * 2 // 3
     graph = drawing(captions, wide, high, rate) if captions else None
-    with av.open(str(path), "w", options={"movflags": "+faststart"}) as box:
+    with av.open(str(path), "w", options={} if path.suffix.lower() == ".mkv" else {"movflags": "+faststart"}) as box:
         picture = box.add_stream("libx264", rate, options={"crf": "18", "preset": "veryfast"}, pix_fmt="yuv420p", width=wide, height=high)
         code = picture.codec_context
         code.colorspace = code.color_primaries = code.color_trc = code.color_range = 1  # BT.709, 16 to 235
