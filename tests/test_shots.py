@@ -73,6 +73,22 @@ def test_a_wipe_has_an_edge_that_travels():
         assert shots.Film.sweep(film, inside, np.full(rows * cols, 50.0), np.full(rows * cols, 200.0)) == way
 
 
+def test_a_zoom_through_a_blur_and_a_spin_are_joins_and_no_cuts(tmp_path):
+    a, b = view(textured(41)), view(textured(42))
+
+    def turned(picture, grow, angle):
+        rows, cols = picture.shape
+        looks = [cv2.warpAffine(picture, cv2.getRotationMatrix2D((cols / 2, rows / 2), angle * (1 + 0.15 * n), 1 + grow * (1 + 0.15 * n)), (cols, rows), borderMode=cv2.BORDER_REFLECT) for n in range(6)]
+        return np.mean(looks, 0).astype(np.uint8)
+
+    zoom = [turned(a, g, 0) for g in (0.15, 0.5, 1.1)] + [turned(b, g, 0) for g in (1.1, 0.5, 0.15)]
+    spin = [turned(b, 0, w) for w in (10, 35, 70)] + [turned(a, 0, w) for w in (-70, -35, -10)]
+    events, _ = found(tmp_path / "a.mp4", [a] * 20 + zoom + [b] * 20 + spin + [a] * 20)
+    joins = [e for e in events if e[0] in ("cut", "transition")]
+    assert [e[0] for e in joins] == ["transition", "transition"] and joins[0][3]["type"] == "zoom"
+    assert all(abs(e[1] - at) <= 1 and abs(e[2] - at - 6) <= 1 for e, at in zip(joins, (20, 46)))
+
+
 def test_a_dissolve_is_found_while_both_pictures_move(tmp_path):
     a, b = (lambda k: view(textured(12), 1.2, dx=5 * k - 80)), (lambda k: view(textured(13), 1.2, dy=60 - 4 * k))
     mix = [cv2.addWeighted(a(k), 1 - (k - 19) / 16, b(k), (k - 19) / 16, 0) for k in range(20, 35)]
@@ -148,6 +164,55 @@ def test_pictures_swapped_in_a_frame_that_stays_are_cuts(tmp_path):
         page[:420, 40:440] = cv2.resize(np.random.default_rng(k).integers(0, 255, (14, 14), np.uint8), (400, 420), interpolation=cv2.INTER_CUBIC)
         frames += [page.copy()] * 4
     assert [e[1] for e in found(tmp_path / "a.mp4", frames)[0] if e[0] == "cut"] == list(range(4, 48, 4))
+
+
+def _picture(k, high, wide):
+    """A soft picture that has nothing to do with another one, nor its brightness."""
+    return np.uint8(cv2.resize(np.random.default_rng(k).integers(0, 150, (14, 14), np.uint8), (wide, high), interpolation=cv2.INTER_LINEAR) + 25 * (k % 4))
+
+
+def _film(path, frames):
+    return shots.Film(Scan(save(path, frames)))
+
+
+def test_bright_pictures_in_a_dark_border_are_told_apart_though_the_border_looks_alike(tmp_path):
+    frames = []
+    for k in range(5):
+        page = np.zeros((640, 480), np.uint8)
+        page[85:553, 39:442] = 30 + _picture(k + 20, 468, 403)
+        frames += [page] * 15
+    assert [e[1] for e in found(tmp_path / "a.mp4", frames)[0] if e[0] == "cut"] == [15, 30, 45, 60]
+
+
+def test_quick_pictures_in_a_frame_are_no_stop_motion_and_a_crowd_is(tmp_path):
+    steps, page, crowd = np.arange(4, 40, 4), np.full((640, 480), 235, np.uint8), []
+    for k in range(10):
+        page[:440] = _picture(k, 440, 480)
+        street = _picture(99, 640, 480)
+        for n, (y, x) in enumerate(((40, 20), (170, 300), (300, 90), (420, 260))):  # people all over it, each somewhere else every time
+            street[y + 17 * (k * (n + 1) % 5) :][:110, x + 23 * (k * (n + 2) % 4) :][:, :90] = _picture(7 * n + k, 110, 90)
+        crowd.append((page.copy(), street))
+    assert _film(tmp_path / "a.mp4", [p for p, _ in crowd for _ in range(4)]).framed(steps)
+    assert not _film(tmp_path / "b.mp4", [p for _, p in crowd for _ in range(4)]).framed(steps)
+
+
+def test_every_cut_of_a_quick_montage_is_found(tmp_path):
+    frames = [_picture(k + 40, 640, 480) for k in range(14) for _ in range(3)]
+    assert [e[1] for e in found(tmp_path / "a.mp4", [frames[0]] * 20 + frames + [frames[-1]] * 20, 60)[0] if e[0] == "cut"] == list(range(23, 62, 3))
+
+
+def test_cuts_beside_a_cut_are_no_picture_that_goes_on(tmp_path):
+    frame, frames = np.zeros((640, 480), np.uint8), []
+    for k in range(16):  # the upper and the lower half are exchanged in turn, every other frame
+        frame[slice(0, 290) if k % 2 else slice(290, 640)] = _picture(k, 290 if k % 2 else 350, 480)
+        frames += [frame.copy()] * 2
+    film = _film(tmp_path / "a.mp4", frames)
+    assert not any(film.goes_on_beside(t) for t in range(6, 28, 2))
+    under = textured(90)
+    over = [view(under, 1.2, dx=1.2 * k - 40) for k in range(30)]
+    for k, picture in enumerate(over):
+        picture[330:600, 30:450] = _picture(k // 15, 270, 420)
+    assert _film(tmp_path / "b.mp4", over).goes_on_beside(15)
 
 
 def test_frames_taken_out_before_a_still_camera_are_a_jump_cut_and_quick_hands_are_none(tmp_path):

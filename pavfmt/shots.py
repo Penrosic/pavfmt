@@ -10,6 +10,7 @@ import numpy as np
 
 from .brief import colour
 from .core import Event, Job
+from .joins import hurried
 from .scan import BLOCK, Scan, block_likeness, chain, likeness, lit, tiles, warp
 
 LAGS = (1600, 1000, 530, 270, 130)  # ms between frames compared for slow changes. Longest first, to see each change whole
@@ -25,6 +26,7 @@ def run(job: Job) -> None:
     flashes = film.flashes()
     joins = film.fades(flashes)
     joins += film.rushes(flashes + joins)
+    joins += hurried(film, flashes + joins)
     cuts = film.cuts(flashes + joins)
     joins += film.emptied(flashes + joins, cuts)
     joins += film.blends(sorted(flashes + joins + film.arrivals + [(t, t) for t in cuts], key=lambda j: j[:2]))
@@ -197,7 +199,7 @@ class Film:
             group = times[a : b + 1]
             stays = np.array([kept(self.scan.luma[t - 1], self.scan.luma[t]) for t in group])
             steps = self.series(group)
-            if len(group) > 2 and np.median(stays) > 0.2 and self.in_place(steps) > 0.36:
+            if len(group) > 2 and np.median(stays) > 0.2 and self.in_place(steps) > 0.36 and not self.framed(steps):
                 stays[1:-1] = 1  # in the middle of the series
                 out |= {t for t, much in zip(group, stays) if much > 0.1} | set(steps[1:-1].tolist())
         return out
@@ -208,6 +210,25 @@ class Film:
         steps = np.flatnonzero((diff > 0.5 * np.median(diff[cuts])) & (np.maximum(np.roll(diff, 1), np.roll(diff, -1)) < 0.5 * diff))
         parts = np.split(steps, np.flatnonzero(np.diff(steps) * self.frame_ms >= 350) + 1)
         return np.unique(np.concatenate([cuts, *(part for part in parts if len(part) and part[0] <= cuts[-1] and part[-1] >= cuts[0])]).astype(int))
+
+    def framed(self, steps: np.ndarray) -> bool:
+        """What changes in these steps is one filled window, and around it whole rows or columns at the edge of the picture stand dead still: pictures in a frame, a page or above a logo."""
+        luma = self.scan.luma
+        quiet = np.zeros(luma.shape[1:])
+        for t in steps:
+            quiet += np.abs(luma[t].astype(np.int16) - luma[t - 1]) <= 3
+        moves = quiet < 0.97 * len(steps)
+        rows, cols = (np.flatnonzero(moves.mean(axis) > 0.3) for axis in (1, 0))
+        if not len(steps) or not len(rows) or not len(cols):
+            return False
+        high, wide = rows[-1] + 1 - rows[0], cols[-1] + 1 - cols[0]
+        share = high * wide / moves.size
+        return bool(0.35 < share < 0.95 and moves[rows[0] : rows[-1] + 1, cols[0] : cols[-1] + 1].mean() > 0.9 and moves.sum() < 1.1 * high * wide)
+
+    def in_a_frame(self, t: int) -> bool:
+        """Whether frame t exchanges a picture in a frame: then it is another picture, and no jump within one scene."""
+        near = np.arange(max(1, t - round(500 / self.frame_ms)), min(self.n, t + round(500 / self.frame_ms) + 1))
+        return self.framed(np.array([t])) or self.framed(near[self.scan.diff[near] > 3])
 
     def in_place(self, steps: np.ndarray) -> float:
         """How much of what changes in a series stays just where it is from step to step: much in stop motion, little where pictures are swapped in a frame."""
@@ -413,7 +434,7 @@ class Film:
     def swapped(self, t: int) -> float:
         """How surely everything that changes at all here is another picture from frame t on, all at once and to stay, 0 to 1."""
         diff = self.scan.diff
-        if self.swap[t] < 0.5 or self.part[t].mean() < 0.35 or self.jump[t] - self.alien[t] > 0.3 or diff[t] < 4:
+        if self.part[t].mean() < 0.35 or self.jump[t] - self.alien[t] > 0.3 or diff[t] < 4:
             return 0  # too little of the picture, or the camera moved
         new = np.flatnonzero(~self.scan.repeat[max(0, t - 30) : t + 31]) + max(0, t - 30)
         at = int(np.searchsorted(new, t))
@@ -424,19 +445,39 @@ class Film:
             return 0  # shots may last a few frames each, so not every frame beside it is calm
         if self.recoloured(t - 1, t) < 3 and np.abs(self.tint[t] - self.tint[t - 1]).mean() < 1.5 and diff[t] < 11:
             return 0  # the same mix of light and colour in another order: a pattern that is drawn anew
-        if self.returns(t) or self.goes_on_beside(t):
+        if self.swap[t] < 0.5 and self.swap_in_pixels(t) < 0.55 or self.returns(t) or self.goes_on_beside(t):
             return 0
         return 0.9 if diff[t] > 4 * usual else 0.55
 
+    def swap_in_pixels(self, t: int) -> float:
+        """As `swap`, from the pixels that change near frame t alone: where the edge of a frame runs through a block, its two halves make any two pictures alike."""
+        near = max(3, round(500 / self.frame_ms))
+        beside = np.unique(np.linspace(max(0, t - near), min(self.n - 1, t + near), 24).astype(int))
+        one, two = self.scan.luma[t - 1], self.scan.luma[t]
+        changes = np.ptp(np.concatenate([self.scan.luma[beside], one[None], two[None]]), axis=0) > 6
+        a, b, use = (tiles(image[None])[0] for image in (one, two, changes))
+        many = use.sum(1, keepdims=True)
+        a, b, use, many = (rows[many[:, 0] > 0.3 * BLOCK**2] for rows in (a, b, use, many))
+        if len(a) < 6:
+            return 0
+        a, b = ((rows - (rows * use).sum(1, keepdims=True) / many) * use for rows in (a, b))
+        both, rough = 2 * (a * b).sum(1) / many[:, 0] + 1, ((a * a).sum(1) + (b * b).sum(1)) / many[:, 0] + 1
+        alike = (both / rough)[rough > 10]
+        return float(1 - np.clip(np.median(alike), 0, 1)) if len(alike) > 5 else 0
+
     def goes_on_beside(self, t: int) -> bool:
         """Most of the picture stays at frame t and moves on as before: something large on it was exchanged, a panel or a caption. A frame around pictures stands still."""
-        rows = tiles(self.scan.luma[[max(0, t - 3), t - 1, t, min(t + 2, self.n - 1)]])
         alike = block_likeness(self.scan.luma[t - 1 : t], self.scan.luma[t : t + 1])[0]
         rest = np.where(np.isnan(alike), np.abs(self.tone[t] - self.tone[t - 1]) < 6, alike > 0.5)
-        return bool(rest.mean() > 0.5) and min(np.abs(rows[a] - rows[b])[rest].mean() for a, b in ((0, 1), (2, 3))) > 1
+        if rest.mean() < 0.5:
+            return False
+        first = max(0, t - 4)
+        steps = np.median(np.abs(np.diff(tiles(self.scan.luma[first : t + 4]), axis=0)).mean(2)[:, rest], 1)  # from one frame to the next, as the frames beside it may be cuts themselves
+        now, usual = steps[t - 1 - first], np.median(np.delete(steps, t - 1 - first)) if len(steps) > 1 else 0
+        return bool(usual > 0.5 and now < 2.5 * usual)
 
-    def returns(self, t: int) -> bool:
-        """The picture before frame t is there again within 0.4 s, or that of frame t was there just before: a flash, a glitch, a light."""
+    def returns(self, t: int, scene: bool = False) -> bool:
+        """The picture before frame t is there again within 0.4 s, or that of frame t was there just before: a flash, a glitch, a light. `scene`: it is the same scene anyway, so only the pixels tell."""
         soon = np.arange(1, max(2, round(400 / self.frame_ms)) + 1)
         after, before = t + soon[t + soon < self.n], t - 1 - soon[t - 1 - soon >= 0]
         one, two = np.append(np.full(len(after), t - 1), before), np.append(after, np.full(len(before), t))
@@ -445,7 +486,7 @@ class Film:
         far = lambda a, b: np.abs(self.scan.luma[a].astype(np.int16) - self.scan.luma[b]).mean((1, 2))
         if far(one, two).min() < 0.47 * far([t - 1], [t])[0]:
             return True
-        return self.unlike_in(one, two, np.broadcast_to(self.part[t], (len(one), self.part.shape[1]))).min() < 0.12  # the same picture in another light
+        return not scene and self.unlike_in(one, two, np.broadcast_to(self.part[t], (len(one), self.part.shape[1]))).min() < 0.12  # the same picture in another light
 
     def cuts(self, taken: list[tuple]) -> dict[int, tuple[float, dict]]:
         free = np.ones(self.n, bool)
@@ -458,7 +499,8 @@ class Film:
         for t in np.flatnonzero(free & (np.maximum(self.jump, self.swap) > 0.1)):
             t = int(t)
             if sure := self.swapped(t):
-                found[t] = sure, {}
+                jump = 0 if self.swap[t] >= 0.5 or self.in_a_frame(t) else self.jumped(t)
+                found[t] = (max(jump, sure), {"jump_cut": True}) if jump > 0.5 else (sure, {})
                 continue
             around = [k for k in range(max(1, t - 5), min(self.n, t + 6)) if k != t]
             moving = [k for k in around if not self.scan.repeat[k] and not self.rests[k]]
@@ -483,7 +525,7 @@ class Film:
         for t in np.flatnonzero(free & (self.scan.diff > 0.7)):
             if not any(k in found or k in leaps for k in range(t - 2, t + 3)) and (sure := self.jumped(int(t))):
                 if sure > 0.5:
-                    found[int(t)] = sure, {"jump_cut": True}
+                    found[int(t)] = sure, {} if self.in_a_frame(int(t)) else {"jump_cut": True}
                 else:
                     self.doubts.append(int(t))
         return found
@@ -501,7 +543,7 @@ class Film:
         gone, high, full = self.scan.lost(t)
         if gone - np.percentile([self.scan.lost(int(k))[0] for k in beside], 75) < 0.15 or high < 0.45 or full > 0.92:
             return 0  # a dropped frame or a sharper key frame changes as much, but everything is still there. A caption is less high, and nothing of what it covers is left
-        if self.returns(t):
+        if self.returns(t, scene=True):
             return 0
         return 0.7 if diff[t] > max(12, 4.5 * usual) else 0.55 if diff[t] > max(12, 3 * usual) else 0.5
 
@@ -514,7 +556,7 @@ class Film:
         churn[list(found)] = True
         quick = sorted(t for t in found if not self.rests[t])
         for a, b in runs(np.diff(quick) * self.frame_ms < 85):
-            if b - a > 1:  # three and more, each on the heels of the last: steps of one change
+            if b - a > 1 and self.same(quick[a] - 1, quick[b]):  # three and more, each on the heels of the last, and the same scene after them: steps of one change, no quick montage
                 churn[quick[a] : quick[b] + 1] = True
         for t in list(found):
             if t + 2 in found:  # calmer in between: a picture shown for two frames
