@@ -25,6 +25,6 @@ text = (pack / "brief.md").read_text("utf-8") + "\n\nWhat happens in this video?
 reply = OpenAI().responses.create(model="gpt-6.3-astra", input=[{"role": "user", "content": [*pictures, {"type": "input_text", "text": text}]}])
 ```
 
-- Send the sheets in full size: made smaller, their small print is lost. One costs about 3,000 tokens, a brief about 2,500.
-- Let the model look closer: give it `at`, `look`, `listen`, `find` and `open` of `pavfmt mcp` as its tools. That brings more right answers than any other step, small models included. A server that takes only text as the answer of a tool gets the pictures in a message after it.
-- A model that takes no pictures gets the brief alone. Tell it so: "You cannot see the video. Who and what is to be seen is not in this text." Else it guesses at length.
+- Send the sheets in full size: made smaller, their small print is lost. The brief says beside each what it costs.
+- Let the model look again by itself: `pavfmt help mcp` shows how. In tests with four models each of them, small ones too, answered more questions right that way.
+- A model that takes no pictures gets the brief alone, and a low reasoning effort: else it tries for a long time to work out what it cannot see.
