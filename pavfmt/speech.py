@@ -148,7 +148,9 @@ def settle(job: Job, talk: Talk, chance: np.ndarray, words: list[Word], unknown:
         job.warnings.append(f"Someone speaks {name} at {at(spans)}. A quick look cannot read it, the full run can.")
     for a, b in [*unworded(words, chance, [s for v in (*unknown.values(), *later.values()) for s in v]), *lost]:
         if b - a >= 0.5:
-            job.events.append(event("gap", back(a), back(a) + b - a, 1, 50, {"what": "a voice, its words not made out"}))
+            once = (a, b) in lost and b - a < 1.5  # one look of the sound names, and they take knocks and a crowd for a voice too
+            what = "perhaps a voice, no words made out" if once else "a voice, its words not made out"
+            job.events.append(event("gap", back(a), back(a) + b - a, 1, 50, {"what": what}))
     return words
 
 

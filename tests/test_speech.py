@@ -417,6 +417,14 @@ def test_singing_without_words_is_a_maybe():
     assert list(speech.singing(starts, scores, words(("la", 6, 7, 1), ("le", 10, 11, 1)))) == []
 
 
+@pytest.mark.parametrize(("end", "what"), [(12, "perhaps a voice, no words made out"), (14, "a voice, its words not made out")], ids=["one window", "three in a row"])
+def test_what_the_sound_names_alone_take_for_a_voice_is_sure_only_when_they_say_so_twice(end, what):
+    sound, chance = np.zeros(20 * RATE, np.float32), voiced(20)
+    job = SimpleNamespace(events=[], warnings=[], absent=[], media=SimpleNamespace(offset=0))
+    assert speech.settle(job, speech.Talk(sound, chance, more=[(11, end)]), chance, [], {}) == []
+    assert [(e.start, e.end, e.data["what"]) for e in job.events] == [(11000, end * 1000, what)]
+
+
 def test_a_shout_in_the_shortest_sound_that_is_listened_to_at_all_is_read(monkeypatch):
     monkeypatch.setattr(hearing, "names", lambda: ["Shout"])
     monkeypatch.setattr(hearing, "name_sounds", lambda clips: np.ones((len(clips), 1)))
