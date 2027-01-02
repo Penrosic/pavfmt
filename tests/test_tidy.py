@@ -114,6 +114,21 @@ def test_a_slip_beside_something_that_happens_goes_alone(talk):
     assert 8440 <= start <= 8640 and 8880 <= end <= 9080
 
 
+@pytest.mark.parametrize(("also", "start", "end"), [("8.6-8.9", (8440, 8640), (8880, 9080)), ("8.2-9.3", (8120, 8240), (9240, 9360))])
+def test_what_is_asked_for_beside_something_that_happens_takes_no_more_than_that(talk, also, start, end):
+    plan = Tidy(made(talk, event("appear", 9150, 9250)), also=[also])
+    (cut,) = [c for c in plan.cuts if "filler" in c.kinds or 8000 < c.start < 9000]
+    assert start[0] <= cut.start <= start[1] and end[0] <= cut.end <= end[1] and cut.sure
+
+
+def test_the_answer_to_a_question_takes_what_was_asked_about(talk):
+    busy = [event("text", 8200 + 50 * k, 8230 + 50 * k, "text", text="x") for k in range(6)]
+    asked = [c for c in Tidy(made(talk, *busy, event("text", 8700, 8750, "text", text="x"))).cuts if not c.sure and c.kinds == ("filler",)]
+    (c,) = asked
+    (done,) = [d for d in Tidy(made(talk, *busy, event("text", 8700, 8750, "text", text="x")), also=[f"{(c.start + c.end) / 2000:.2f}"]).cuts if d.kinds == ("filler",)]
+    assert done.sure and (done.start, done.end) == (c.start, c.end)
+
+
 def test_the_sentences_of_the_new_video_hold_only_what_is_still_said(talk):
     assert [e["data"]["text"] for e in Tidy(made(talk)).after()["events"] if e["kind"] == "speech"] == ["Today I want to bake.", "It is, easy."]
 

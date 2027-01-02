@@ -262,14 +262,18 @@ class Tidy:
                 continue
             start, end, clean = found
             own = [s for s in self.slips if before < s.first < after and s.first in self.gone]
-            parts, asked = self.tell(before, after, own), any(a < end and b > start for a, b in self.wanted)
+            parts, asked = self.tell(before, after, own), [(a, b) for a, b in self.wanted if a < end and b > start]
             cut = Cut(start, end, tuple(dict.fromkeys(kind for kind, _ in parts)) or ("silence",), "", True, before, after)
             if not inner and not asked and (end - start < SAVES or "silence" not in self.kinds or any(cut.touches(a, b) for a, b in self.left)):
                 continue
-            doubt = "" if asked else self.doubt(cut, clean)
+            doubt = self.doubt(cut, clean) if inner or not asked else ""
             if doubt == PICTURE and inner:  # the silence beside a slip may be the useful part
                 a, b, clean = min(found, self.place(before, after, bare=True) or found, key=lambda f: f[1] - f[0])
                 cut, doubt = cut._replace(start=a, end=b), self.doubt(cut._replace(start=a, end=b), clean, SHOWN)
+                for a, b in asked:  # all of a stretch that was asked for, and no more
+                    low, high = self.words[before]["end"] if before >= 0 else 0.0, self.words[after]["start"] if after < len(self.words) else self.length
+                    cut = cut._replace(start=min(cut.start, self.calm(max(a, low), max(a, low) + BREATH, a)), end=max(cut.end, self.calm(min(b, high) - BREATH, min(b, high), b)))
+            doubt = "" if asked else doubt
             yield cut._replace(why=" · ".join(filter(None, [*(text for _, text in parts), doubt])), sure=not doubt)
         for s in self.slips:
             if not s.sure and s.first not in self.gone:
