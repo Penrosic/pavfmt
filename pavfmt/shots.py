@@ -19,6 +19,7 @@ LAGS = (1600, 1000, 530, 270, 130)  # ms between frames compared for slow change
 INSERT = 5  # frames
 RESTS = 500  # ms: a frame that stands this long, and much longer than the others, is a picture of its own, as a slide in a talk
 SLIDES = 2000  # ms: nobody shows a moving view one picture at a time this slowly
+STILL = 0.5  # levels from frame to frame: a screen or a drawn page that stands
 PAGE = 0.25  # share of the picture that must be plain for it to be a page with things on it
 NEW = 0.15  # how much more of the picture is new at a cut than in the steps beside it, or it is unsure. 8 of 14 false ones on film lie under it, and 6 of 349 true ones
 CHUNK = 500  # frames worked on at once, so memory does not grow with the video
@@ -33,7 +34,7 @@ def run(job: Job) -> None:
     cuts = witnessed(job.scan, film.cuts(flashes + joins))
     joins += film.emptied(flashes + joins, cuts)
     joins += film.blends(sorted(flashes + joins + film.arrivals + [(t, t) for t in cuts], key=lambda j: j[:2]))
-    joins.sort(key=lambda j: j[0])
+    joins = sorted((j for j in joins if "fade" in j[3]["type"] or not film.moved_inside(max(0, j[0] - 1), min(j[1], film.n - 1))), key=lambda j: j[0])
     film.dress(cuts, joins + flashes)
     found = [film.event("flash", a, b, conf, **data) for a, b, conf, data in flashes]
     found += [film.event("transition", a, b, conf, **data) for a, b, conf, data in joins]
@@ -207,13 +208,23 @@ class Film:
         there = max(found_again(one, two), found_again(two, one))
         return there > 0.6 and there > 0.2 + found_again(one, two[::-1])  # upside down shows how much is found by luck
 
+    def moved_inside(self, a: int, b: int) -> bool:
+        """From frame a to b what a window shows is only moved, or drawn larger or smaller: points all over it agree on one shift and one size, and bars, menus or panels around it stay. Only on screens and drawn pages, which stand quite still before such a step: film never does."""
+        luma = self.scan.luma
+        stays = (np.abs(luma[b].astype(np.int16) - luma[a]) <= 2).mean()
+        rest = max((stop - start for start, stop in runs(self.scan.diff[max(1, a - 11) : a + 1] <= STILL)), default=0)
+        if not 0.25 < stays < 0.87 or rest < 4:
+            return False
+        pictures = self.scan.window(self.scan.ms[a], self.scan.ms[b] + 1)[2]
+        return carried_over(pictures[0], pictures[b - a]) > 0.5
+
     def leaps(self, found: dict[int, tuple[float, dict]]) -> set[int]:
         """Cuts that are none: things that leap on a page, and the steps of stop motion or a time lapse, taken from one spot and shown quickly.
 
         What may be either, as pictures swapped on a page or a table full of things, keeps its place in `found` as a doubt.
         """
         times = sorted(t for t in found if "jump_cut" not in found[t][1])
-        out = {t for t in found if "punch_in" not in found[t][1] and not self.slide[t] and self.goes_on(t - 1, t)}
+        out = {t for t in found if not self.slide[t] and ("punch_in" not in found[t][1] and self.goes_on(t - 1, t) or self.moved_inside(t - 1, t))}
         quick = {t: times[a : b + 1] for a, b in runs(np.diff(times) * self.frame_ms < 350) for t in times[a : b + 1]}
         seen: set[int] = set()
         for t in times:
@@ -580,7 +591,7 @@ class Film:
         leaps = self.leaps(found)
         found = self.settled({t: how for t, how in found.items() if t not in leaps})
         for t in np.flatnonzero(free & (self.scan.diff > 0.7)):
-            if not any(k in found or k in leaps for k in range(t - 2, t + 3)) and (sure := self.jumped(int(t))):
+            if not any(k in found or k in leaps for k in range(t - 2, t + 3)) and (sure := self.jumped(int(t))) and not self.moved_inside(int(t) - 1, int(t)):
                 if sure > 0.5:
                     found[int(t)] = sure, {} if self.in_a_frame(int(t)) else {"jump_cut": True}
                 else:
@@ -815,6 +826,30 @@ def hue(y: float, u: float, v: float) -> str:
     turn = 2 * int(cv2.cvtColor(rgb, cv2.COLOR_RGB2HSV)[0, 0, 0])
     ends = ((20, "red"), (45, "orange"), (70, "yellow"), (165, "green"), (200, "cyan"), (255, "blue"), (290, "purple"), (335, "pink"), (361, "red"))
     return next(name for end, name in ends if turn < end)
+
+
+def carried_over(one: np.ndarray, two: np.ndarray, side: int = 16) -> float:
+    """Of all that changed between two pictures and was in view before, the share that is the first one shifted and scaled, as most of its points agree. 0 if nothing with detail stays where it was."""
+    finder = cv2.SIFT_create(800)
+    (at, old), (to, new) = (finder.detectAndCompute(picture, None) for picture in (one, two))
+    if old is None or new is None or len(old) < 12:
+        return 0.0
+    pairs = [best for best, next_best in cv2.BFMatcher(cv2.NORM_L2).knnMatch(new, old, k=2) if best.distance < 0.8 * next_best.distance]
+    now, then = (np.float32([points[i].pt for i in which]).reshape(-1, 2) for points, which in ((to, [p.queryIdx for p in pairs]), (at, [p.trainIdx for p in pairs])))
+    went = np.hypot(*(now - then).T) > 2
+    way, agree = cv2.estimateAffinePartial2D(then[went], now[went], ransacReprojThreshold=2, maxIters=500) if went.sum() > 7 else (None, None)
+    if way is None or agree.sum() < 8 or not 0.2 < np.hypot(*way[:, 0]) < 5:
+        return 0.0
+    shape = two.shape[::-1]
+    rows, cols = two.shape[0] // side, two.shape[1] // side
+    cells = lambda image: image[: rows * side, : cols * side].reshape(rows, side, cols, side).swapaxes(1, 2).reshape(rows * cols, -1).astype(np.float32)
+    before, after, laid, seen = (cells(image) for image in (one, two, cv2.warpAffine(one, way, shape), cv2.warpAffine(np.ones_like(one), way, shape, flags=cv2.INTER_NEAREST)))
+    change = np.abs(after - before).mean(1)
+    if ((np.minimum(before.std(1), after.std(1)) > 6) & (change < 1.5)).sum() < 12:
+        return 0.0
+    use = (after.std(1) > 6) & (change > 2) & (seen.min(1) > 0)
+    a, b = (part[use] - part[use].mean(1, keepdims=True) for part in (laid, after))
+    return float(((2 * (a * b).mean(1) + 20) / ((a**2).mean(1) + (b**2).mean(1) + 20) > 0.7).mean()) if use.sum() > 7 else 0.0
 
 
 def found_again(one: np.ndarray, two: np.ndarray) -> float:

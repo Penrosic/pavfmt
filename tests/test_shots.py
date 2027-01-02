@@ -166,6 +166,66 @@ def test_a_page_that_turns_dark_is_the_same_page(tmp_path):
     assert not [e for e in found(tmp_path / "a.mp4", [light] * 20 + [255 - light] * 20)[0] if e[0] != "shot"]
 
 
+def _website(seed):
+    """A long page of cards that are all built alike, each with other words."""
+    rng, sheet = np.random.default_rng(seed), np.full((1500, 640), 150, np.uint8)
+    for top in range(20, 1500, 190):
+        sheet[top : top + 170, 150:490] = 250
+        cv2.circle(sheet, (180, top + 28), 15, int(rng.integers(20, 200)), -1)
+        for line in range(7):
+            words = "".join(rng.choice(list("aeiou nrst lmdk"), 30 if line else 12))
+            cv2.putText(sheet, words, (210 if line < 2 else 165, top + 30 + 20 * line), cv2.FONT_HERSHEY_SIMPLEX, 0.45 if line else 0.7, 40, 1, cv2.LINE_AA)
+    return sheet
+
+
+def test_a_page_that_is_scrolled_in_steps_is_one_shot_and_another_page_is_a_new_one(tmp_path):
+    def shown(sheet, top):
+        frame = sheet[top : top + 360].copy()
+        frame[:26] = 235
+        cv2.putText(frame, "garden.example/tools    search    help    sign in    basket", (20, 18), cv2.FONT_HERSHEY_SIMPLEX, 0.5, 60, 1, cv2.LINE_AA)
+        return frame
+
+    long = _film(tmp_path / "b.mp4", [shown(_website(n), top) for n, top in ((1, 0), (1, 90), (2, 200)) for _ in range(8)])
+    long.scan.small = None  # too long to keep more than thumbs
+    assert long.moved_inside(7, 8) and not long.moved_inside(15, 16)
+    long.scan.ms[9] = long.scan.ms[8] + 0.5  # some files hold two frames at nearly the same time
+    assert long.moved_inside(7, 8)
+    tops = (0, 90, 210, 235, 400, 330, 170, 10)
+    frames = [shown(_website(1), top) for top in tops for _ in range(8)] + [shown(_website(2), 100) for _ in range(20)]
+    assert [e[:2] for e in found(tmp_path / "a.mp4", frames)[0] if e[0] != "shot"] == [("cut", 64)]
+
+
+def test_a_drawing_that_is_moved_and_enlarged_in_its_window_is_one_shot(tmp_path):
+    plan = np.full((1400, 1400), 245, np.uint8)
+    rng = np.random.default_rng(7)
+    for _ in range(260):
+        (x, y), (w, h) = rng.integers(0, 1300, 2).tolist(), rng.integers(15, 90, 2).tolist()
+        cv2.rectangle(plan, (x, y), (x + w, y + h), int(rng.integers(20, 180)), int(rng.integers(1, 4)))
+    frames = []
+    for left, top, size in ((300, 300, 1), (380, 350, 1), (340, 420, 1), (340, 420, 1.3), (340, 420, 0.8), (260, 300, 0.8)):
+        frame = np.full((480, 640), 205, np.uint8)
+        frame[40:440, 120:620] = cv2.warpAffine(plan, np.float32([[size, 0, -left * size + 60], [0, size, -top * size + 60]]), (500, 400), flags=cv2.INTER_AREA, borderValue=245)
+        for row, word in enumerate(("layers", "walls", "doors", "text", "wires", "pipes", "view", "help")):
+            cv2.putText(frame, word, (10, 70 + 44 * row), cv2.FONT_HERSHEY_SIMPLEX, 0.7, 30, 2, cv2.LINE_AA)
+        frames += [frame] * 12
+    assert [e[0] for e in found(tmp_path / "a.mp4", frames)[0]] == ["shot"]
+
+
+def test_a_filmed_talk_shown_closer_before_a_still_wall_is_a_cut(tmp_path):
+    """The wall is plain and stays as it is, but this is film: grain, and somebody who moves."""
+    head, rng = view(textured(160)), np.random.default_rng(8)
+
+    def talks(k, size):
+        frame = np.full((640, 480), 150, np.uint8)
+        high, wide = round(260 * size), round(190 * size)
+        top, left = 200 + round(4 * np.sin(k / 4)), 240 - wide // 2 + round(5 * np.cos(k / 5))
+        frame[top : top + high, left : left + wide] = cv2.resize(head[150:410, 120:310], (wide, high), interpolation=cv2.INTER_AREA)
+        return np.clip(frame + rng.normal(0, 2.5, frame.shape), 0, 255).astype(np.uint8)
+
+    events, _ = found(tmp_path / "a.mp4", [talks(k, 1) for k in range(25)] + [talks(k, 1.4) for k in range(25, 50)])
+    assert [e[:2] for e in events if e[0] != "shot"] == [("cut", 25)]
+
+
 def test_pictures_taken_from_one_spot_and_shown_quickly_are_one_shot(tmp_path):
     def crowd(k):
         frame = view(textured(30))
