@@ -475,6 +475,45 @@ def test_stretches_read_side_by_side_give_what_one_reading_gives(monkeypatch):
     assert said[0] == said[1] == [("ONE", True), ("WIDE", False)]
 
 
+@pytest.mark.parametrize("pause, noticed", [(1, True), (30, True), (1, False), (30, False)])
+def test_a_line_that_is_typed_is_read_to_its_last_letter(pause, noticed):
+    """Each look finds one letter more, or the whole rest at once. Small letters are often not noticed as a change, while something else on the screen is."""
+    words = "A STURDY BOAT FOR THE HARBOUR"
+    screen = Screen("", lambda ink, i: ink)
+    screen.small[:] = 90
+    screen.small[:, :4, :4] = screen.small[:, -4:, -4:] = 240  # no bars
+    shown = [len(words) if i >= 50 else min(len(words), 12 + (i // 3 if pause == 1 else 0)) for i in range(60)]
+    for image, n in zip(screen.small, shown):
+        cv2.putText(image, words[:n], (60, 118), cv2.FONT_HERSHEY_DUPLEX, 0.6, 240, 1, cv2.LINE_AA)
+
+    class Eyes(text.Reader):
+        net = finder = None
+
+        def find(self, bgr, ratio):
+            ink = bgr[..., 0] > 150
+            ink[:4, :4] = ink[-4:, -4:] = False
+            if not ink.any():
+                return []
+            (top, left), (low, right) = np.argwhere(ink).min(0), np.argwhere(ink).max(0)
+            return [np.float32([[left - 3, top - 4], [right + 4, top - 4], [right + 4, low + 5], [left - 3, low + 5]])]
+
+        def read(self, crops, model):
+            wide = [cv2.getTextSize(words[:n], cv2.FONT_HERSHEY_DUPLEX, 0.6, 1)[0][0] for n in range(len(words) + 1)]
+            found = [words[: int(np.argmin(np.abs(np.array(wide) - c.shape[1] + 7)))] for c in crops]
+            return [(t, 0.97, (np.arange(len(t)) + 0.5) / len(t)) for t in found]
+
+    screen.luma, screen.duration_ms = screen.small, 2000
+    screen.frames = lambda pick: iter([Frame(i, screen.times[i], cv2.cvtColor(screen.small[i], cv2.COLOR_GRAY2RGB)) for i in sorted(pick)])
+    places = np.zeros((60, 30, 53), bool)
+    places[1:, 11:14, 6:50] = noticed
+    places[1:, 27:29, 20:22] = True
+    looks = [4, 10, 16, 22, 28, 34, 40, 46, 58]
+    seen = text.look(screen, Eyes(), looks, places)
+    assert seen[58][0].text == words
+    for i in looks:
+        assert abs(len(seen[i][0].text) - shown[i]) <= 1
+
+
 def test_how_small_print_left_is_not_asked(monkeypatch):
     asked = []
     monkeypatch.setattr(text.Follower, "strengths", lambda self, box: asked.append(1) or {})

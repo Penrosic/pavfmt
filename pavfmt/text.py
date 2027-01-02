@@ -402,11 +402,14 @@ def look(job: Job, reader: Reader, moments: list[int], places: np.ndarray, start
         bgr = frame.image[..., ::-1]
         steps = job.scan.step[asked + 1 : frame.index + 1]
         changed = places[asked + 1 - start : frame.index + 1 - start]
-        if page := _carried(known, outside, steps, bgr) if _drawn(job.scan, frame.index) else None:
+        drawn = _drawn(job.scan, frame.index)
+        if page := _carried(known, outside, steps, bgr) if drawn else None:
             known, outside, lost = page
             areas = [_whole_lines(a, known, bgr.shape) for a in lost] + _areas(_places_now(changed, steps, bgr.shape), known, bgr.shape)
         else:
             areas = _areas(changed.any(0), known, bgr.shape)
+            longer = [_went_on(job, k, asked, frame.index) for k in known if drawn and asked >= start]
+            areas += [_whole_lines(box, known, bgr.shape) for box in longer if box is not None and not any(_covered(box, a) > 0.99 for a in areas)]
         areas += [_whole_lines(k.box, [k], bgr.shape) for k in known if _ran_on(k, bgr) and not any(_touch(k.box, a) for a in areas)]
         share = sum(np.prod(a[2:] - a[:2]) for a in areas) / np.prod(picture[2:] - picture[:2])
         patience = 4000 if areas else 1900  # a still picture is looked at whole once, in case a part was read half faded
@@ -548,6 +551,23 @@ def _labelled(lines: list[Line], before: list[Line]) -> list[Line]:
     return lines
 
 
+def _went_on(job: Job, line: Line, before: int, now: int) -> np.ndarray | None:
+    """The place of a line with all that is new right behind it since an earlier frame. A small letter that is typed is too little to show up as a
+    change of strokes."""
+    small = job.scan.small
+    if small is None or abs(line.tilt) >= 4:
+        return None
+    scale = small.shape[2] / job.media.width
+    x0, y0, y1 = (line.box[[2, 1, 3]] * scale).clip(0).astype(int)
+    gap = cv2.absdiff(small[before, y0 : y1 + 1, x0:], small[now, y0 : y1 + 1, x0:])
+    new = np.flatnonzero(cv2.blur(gap, (3, 3)).max(0) > 12) if gap.size else []
+    near = 3 * (line.box[3] - line.box[1]) * scale
+    if not len(new) or new[0] > near:
+        return None
+    last = new[np.append(np.diff(new) > near, True).argmax()]
+    return np.array([*line.box[:2], (x0 + last + 1) / scale, line.box[3]])
+
+
 def _ran_on(line: Line, bgr: np.ndarray) -> bool:
     """Whether a number became another one. In small print that is too little to show up as a change of strokes."""
     if abs(line.tilt) >= 4 or not NUMBER.search(line.text):
@@ -572,8 +592,13 @@ def _worth_reading(found: list[np.ndarray], short: int) -> list[np.ndarray]:
     return [found[i] for i in sorted(order[: min(CROWD, max(level, 8))])]
 
 
+def _as_long(old: np.ndarray, new: np.ndarray) -> bool:
+    """Whether two boxes hold one line from its first to its last letter: while somebody types, each look finds a letter more."""
+    return _overlap(old, new) > 0.6 and np.abs(old - new)[[0, 2]].max() < 0.4 * (new[3] - new[1])
+
+
 def _seen_before(ink: np.ndarray, box: np.ndarray, known: list[Line], read: dict[int, deque[Line]]) -> Line | None:
-    here = next((k for k in known if _overlap(k.found, box) > 0.6 and _alike(k.ink, ink) > 0.9), None)
+    here = next((k for k in known if _as_long(k.found, box) and _alike(k.ink, ink) > 0.9), None)
     if here:
         return here
     slot, sign = ink.shape[1] // 8, _sign(ink)
