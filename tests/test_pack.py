@@ -334,6 +334,11 @@ def test_large_frames_take_two_by_two_places_and_the_rest_fills_up():
     assert sheets.arrange([1, 2, 1, 1], 3) == [(0, 0), (1, 0), (0, 1), (0, 2)]
 
 
+@pytest.mark.parametrize(("sizes", "rows", "cols"), [([1], 9, 1), ([1] * 2, 9, 2), ([1] * 10, 9, 5), ([1] * 7, 9, 4), ([1] * 36, 9, 6), ([2, 1], 9, 3), ([1] * 10, 1, 6)])
+def test_a_page_with_few_frames_has_no_empty_half(sizes, rows, cols):
+    assert sheets.columns(sizes, 6, rows) == cols
+
+
 def test_small_print_is_shown_large_once():
     sign = lambda a, b, height, role="title": event("text", a, b, "text", id=f"t{a}{height}", text="ATTEMPT 3 OF 6", role=role, height=height)
     shown = np.array([0, 1000, 2000, 3000.0])

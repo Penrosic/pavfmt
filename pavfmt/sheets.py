@@ -166,6 +166,13 @@ def arrange(sizes: list[int], cols: int) -> list[tuple[int, int]]:
     return found
 
 
+def columns(sizes: list[int], cols: int, rows: int) -> int:
+    """How many columns leave the fewest places of a page empty, of at most `cols`: an empty one costs as much as a frame."""
+    places = sum(size * size for size in sizes)
+    high = {c: max(r + size for (_, r), size in zip(arrange(sizes, c), sizes)) for c in range(max(0, *sizes, ceil(places**0.5)), cols + 1)}
+    return min((c for c in high if high[c] <= rows), key=lambda c: (c * high[c], -c), default=cols)
+
+
 def sheet(cells: list[Cell | None], w: int, h: int, cols: int) -> Image.Image:
     """Frames in reading order, above each its time."""
     width, height, tall = w, h, h + TILE
@@ -540,8 +547,9 @@ def draw(timeline: dict, job: Job, folder: Path, samples: np.ndarray, rate: int)
             if held >= 5000 and distance(looks[i : frame_at(media, times[j] + held - 1)], looks[i]).max(initial=0) < 2:
                 note = f"held {held / 1000:.0f} s"
             cells.append(Cell(float(times[j]), filling[n].pop(i), names[k], fresh, ", ".join(["part"] * ((n, i) in closer) + [note] * bool(note)), sizes[i]))
-        store("sheets", file, start, stop, lambda: sheet(cells, w, h, cols), times, part)
-        index[-1]["places"] = [[*spot, c.size] for spot, c in zip(arrange([c.size for c in cells], cols), cells)]
+        wide = columns([c.size for c in cells], cols, rows)
+        store("sheets", file, start, stop, lambda: sheet(cells, w, h, wide), times, part)
+        index[-1]["places"] = [[*spot, c.size] for spot, c in zip(arrange([c.size for c in cells], wide), cells)]
         if boxes := [[round(float(media.times[i]), 1), *closer[n, i]] for i in frames if (n, i) in closer]:
             index[-1]["closer"] = boxes
 
