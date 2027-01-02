@@ -3,7 +3,7 @@ import numpy as np
 import pytest
 from test_motion import H, W, ease_out, moved, textured, view
 
-from pavfmt import motion
+from pavfmt import ground, motion
 
 WALL = cv2.GaussianBlur(textured(81)[:H, :W], (0, 0), 3) // 3 + 90  # little to hold on to
 
@@ -61,3 +61,20 @@ def test_a_camera_that_follows_somebody_pans_though_he_stays_in_the_middle(tmp_p
         return picture
 
     assert told(moved(tmp_path / "a.mp4", [frame(k) for k in range(40)])) == ["pan_right"]
+
+
+def test_a_card_that_lies_on_a_picture_has_no_vote_on_where_the_picture_goes():
+    def frame(size):
+        picture = view(textured(88), size)
+        picture[110:530, 60:420] = 235
+        for row in range(9):
+            cv2.putText(picture, f"Setting {row} is on", (80, 150 + 42 * row), cv2.FONT_HERSHEY_DUPLEX, 1, 40, 2)
+        return cv2.resize(picture, (270, 360), interpolation=cv2.INTER_AREA)
+
+    box, grows = (0, 360, 0, 270), np.array([0, 0, np.log(1.04), 0])
+    one, two = frame(1.0), frame(1.04)
+    step, goes, held, *_, depth, _ = ground.look(one, two, ground.corners(one, box), grows, box)
+    assert np.abs(step[:2]).max() < 0.3 and step[2] == pytest.approx(grows[2], abs=0.002)
+    assert goes > 0.7 and held == 0 and depth < 0.1  # 0.5 when the card votes too
+    step, goes, held, *_ = ground.look(one, one, ground.corners(one, box), grows, box)
+    assert np.abs(step[:2]).max() < 0.1 and abs(step[2]) < 0.001  # nothing moves, whatever is said

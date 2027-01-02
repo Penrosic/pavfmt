@@ -103,6 +103,12 @@ def look(one: np.ndarray, two: np.ndarray, points: np.ndarray, guess: np.ndarray
         along = np.linalg.norm(way - due, axis=1) < np.maximum(OFF, 0.1 * size)
         return share(along, seen), m, along, rests & (size > 2.5 * OFF)
 
+    def sides(along: np.ndarray, stays: np.ndarray) -> tuple[int, int]:
+        """How many of the four corners go along, and how many stand still although they should."""
+        went, stayed = (np.bincount(part, which, minlength=ROWS * COLS) > count / 2 for which in (along & ~stays, stays))
+        ahead = [int(went[c].sum()) - int(stayed[c].sum()) for c in CORNERS]
+        return sum(n > 0 for n in ahead), sum(n < 0 for n in ahead)
+
     rated = [rate(m) for m in (matrix(guess, middle), *fit(edge | True), *fit(edge)) if m is not None]
     goes, m, along, stays = max(rated, key=lambda r: r[0])
     framed = 0.0
@@ -116,15 +122,17 @@ def look(one: np.ndarray, two: np.ndarray, points: np.ndarray, guess: np.ndarray
             if (seen.reshape(ROWS, COLS) & ~moving)[box].sum() < 2 and moving[box].size < moving.size:
                 framed = moving[box].size / moving.size
                 goes, m, along, stays = other
+        if not framed and sides(*other[2:]) >= (3, 0) and sides(*other[2:])[1] == 0:  # the corners go, the middle stands: a card lies on a picture that moves
+            _, m, along, stays = other
+            goes = share(along, moving.ravel())
     step = np.array([*(m[:, :2] @ middle + m[:, 2] - middle), np.log(np.hypot(m[0, 0], m[1, 0])), np.arctan2(m[1, 0], m[0, 0])])
-    went, stayed = (np.bincount(part, which, minlength=ROWS * COLS) > count / 2 for which in (along & ~stays, stays))
-    held = np.mean([stayed[c].sum() > went[c].sum() for c in CORNERS])
-    return step, goes, float(held), share(rests, seen), float(seen.mean()), framed, _depth(go(m) - points, way), np.column_stack([points, way])
+    held = sides(along, stays)[1] / 4
+    return step, goes, held, share(rests, seen), float(seen.mean()), framed, _depth(go(m) - points, way), np.column_stack([points, way])
 
 
 def _depth(due: np.ndarray, way: np.ndarray) -> float:
     size = np.linalg.norm(due, axis=1)
-    far = size > 3
+    far = (size > 3) & (np.linalg.norm(way, axis=1) > OFF)  # what stands still is laid over the picture, not far away
     return float(np.ptp(np.percentile((way * due).sum(1)[far] / size[far] ** 2, (25, 75)))) if far.sum() > 14 else 0.0
 
 
