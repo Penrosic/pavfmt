@@ -360,6 +360,16 @@ def test_a_smaller_picture_lies_on_its_blurred_copy_or_on_a_colour(clip, tmp_pat
         reframe.painted("blak")
 
 
+def test_a_shot_that_a_reader_split_off_is_planned_and_asked_for_by_its_name(clip, tmp_path):
+    parts = (("S01", 0, 200), ("S01b", 200, 300), ("S02", 300, 400))
+    shots = [{"id": name, "kind": "shot", "start": a, "end": b, "data": {"n": int(name[1:3])}} for name, a, b in parts]
+    assert wishes(["s01b=crop"], shots, {}, 320) == {"S01b": "crop"}
+    assert wishes(["S01b-s02=fit", "S01=120"], shots, {}, 320) == {"S01": "120", "S01b": "fit", "S02": "fit"}
+    ways = [decide(Shot(s, [], Seen(np.array([0.0, 100, 200, 300]), np.zeros((0, 16)), np.zeros((4, 18, 32), np.uint8)), (320, 180), (108, 192)), (108, 192)) for s in shots]
+    (line,) = reframe.sheets(ways, clip, tmp_path / "9x16")
+    assert (tmp_path / "9x16.webp").is_file() and "tokens" in line
+
+
 def test_the_command_says_what_it_keeps_and_remembers_what_was_asked(clip, tmp_path, monkeypatch, capsys):
     monkeypatch.setattr(reframe, "watch", lambda *_: Seen(np.array([0.0, 100, 200, 300]), np.zeros((0, 16)), np.zeros((4, 18, 32), np.uint8)))
     cut = [{"id": f"S0{n + 1}", "track": "picture", "kind": "shot", "start": a, "end": b, "conf": 1, "err": 0, "by": "", "data": {"n": n + 1}} for n, (a, b) in enumerate(((0, 200), (200, 400)))]

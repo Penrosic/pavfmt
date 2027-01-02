@@ -140,11 +140,24 @@ def test_a_click_that_is_heard_gets_its_place_and_what_came_of_it():
 
 
 def test_what_looks_like_a_pointer_in_a_drawing_is_none_and_clicks_nothing():
-    for heard in ([], [sound(1500)], [sound(1500), sound(2500)]):  # what is heard there decides nothing
+    for heard in ([], [sound(800)], [sound(800), sound(3000)]):  # what is heard while it is on its way decides nothing
         job = clicked().job(text("Terra", 0, 4000, [300, 300, 300, 90], role="title"), text("An old stone", 1500, 3000, [800, 600, 200, 30]), *heard)
         assert job.of("pointer")
         pointer.clicks(job)
         assert not job.of("pointer", "click")
+
+
+@pytest.mark.parametrize("names", [(), ("Harbour", "Old Mill", "River Lane")])
+def test_a_click_is_told_on_a_screen_with_few_words_too(names):
+    signs = [text(name, 0, 4000, [300 * k + 60, 640, 90, 22], role="mark") for k, name in enumerate(names)]
+    painted = LIST.copy()
+    cv2.circle(painted, (920, 190), 60, 40, -1)
+    draws = lambda: Film((15, LIST, None), (20, LIST, (920, 190)), (15, LIST, None), (30, painted, None), (20, painted, (500, 620)), (15, painted, None))
+    for heard in ([], [sound(1630)]):  # it is heard, or what lies under it answers
+        job = draws().job(*signs, *heard)
+        pointer.clicks(job)
+        (click,) = job.of("click")
+        assert abs(click.start - 1650) < 60 and click.conf >= 0.9 and len(job.of("pointer")) == 3  # also where it only rests
 
 
 def test_what_comes_late_belongs_to_the_click_before_and_is_no_click():

@@ -10,6 +10,7 @@ from concurrent.futures import ThreadPoolExecutor
 from copy import copy
 from fractions import Fraction
 from pathlib import Path
+from string import ascii_lowercase
 from threading import local
 from typing import NamedTuple
 
@@ -942,10 +943,11 @@ WAYS = "auto", "crop", "fit", "whole", "halves", "words", "talks"
 def wishes(given: list[str], shots: list[dict], before: dict[str, str], length: int) -> dict[str, str]:
     """What was asked for, by shot: S03=fit, S01-S06=whole, all=crop, S04=1240. `before` is what an earlier call asked for, `length` that of the side along which a crop goes."""
     names = [s["id"] for s in shots]
+    exact = {name.upper(): name for name in names}
     asked = dict(before)
     for wish in filter(None, ",".join(given).split(",")):
         which, _, way = wish.partition("=")
-        first, _, last = which.upper().partition("-")
+        first, last = (exact.get(name, name) for name in which.upper().partition("-")[::2])
         way = way.lower()
         if last in names and first in names[names.index(last) :]:
             first, last = last, first
@@ -1060,7 +1062,8 @@ def sheets(ways: list[Way], media: Media, file: Path, new: bool = False) -> list
                 right, low = (min(round(a + s * scale), side) for a, s, side in zip((x, y), p.size, image.shape[1::-1]))
                 image[y:low, x:right] = frame.image[y:low, x:right]
                 cv2.rectangle(image, (x, y), (right - 1, low - 1), CUT, 2)
-        cells.append(Cell(frame.ms, image, int(way.shot.id[1:]), False, {"fit": "smaller"}.get(way.way, way.way) + " ?" * unsure(way)))
+        name = way.shot.id.rstrip(ascii_lowercase)  # S01b is a part of S01 that a reader split off
+        cells.append(Cell(frame.ms, image, int(name[1:]), False, f"{way.shot.id} " * (name != way.shot.id) + {"fit": "smaller"}.get(way.way, way.way) + " ?" * unsure(way)))
     lines = []
     for n in range(0, len(cells), MOST):
         name = file.with_name(f"{file.name}{f'-{n // MOST + 1}' if len(cells) > MOST else ''}.webp")

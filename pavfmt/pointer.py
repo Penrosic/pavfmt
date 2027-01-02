@@ -459,8 +459,8 @@ def clicks(job: Job) -> None:
     """What was clicked: where a click is heard while the pointer rests, or where the picture answers it. And what came of it."""
     texts = [e for e in job.of("text") if e.data.get("role") != "scene"]
     page = [e for e in texts if e.data.get("role") == "ui"]
-    rests = [r for r in job.of("pointer") if len(page) >= WRITING and any(e.start < r.end and e.end > r.start for e in page)]  # a drawing has strokes like an arrow too
-    job.events[:] = [e for e in job.events if e.kind != "pointer" or any(e is r for r in rests)]
+    page = page if len(page) >= WRITING else []
+    rests, sure = job.of("pointer"), []  # sure: those of a real pointer, for a drawing has strokes like an arrow too
     typed = [(e.start - 300, e.start + e.data.get("enter_ms", 0) + 300) for e in texts if e.data.get("enter") == "type"]
     cleared = [e.end for e in texts if e.data.get("enter") == "type"]  # a typed line that goes was deleted or sent with a key
     runs = [(s["at"] - 400, s["at"] + 400) for rest in rests for s in rest.data.get("stirs", []) if s["scrolls"]]
@@ -470,7 +470,7 @@ def clicks(job: Job) -> None:
     links = [e.start for e in texts if re.match(r"(https?://|www\.)", e.data["text"]) and "box" in e.data and e.data["box"][1] > 0.95 * job.media.height]  # a browser tells at its foot where a link leads
     found = []
     for rest in rests:
-        stirs = rest.data.pop("stirs", [])
+        stirs, on_page = rest.data.pop("stirs", []), any(e.start < rest.end and e.end > rest.start for e in page)
         beats = blinking(stirs)
         mine = [t for t in heard if rest.start - 2 * STEP < t < rest.end + 2 * STEP]
         made = [(t, True, 0.95) for t in mine]
@@ -480,7 +480,7 @@ def clicks(job: Job) -> None:
                 continue  # the answer to a click that is known, or to none
             hand, fresh = rest.data.get("shape") == "hand", t - rest.start < 4000
             conf = 0.9 if s["under"] and s["share"] < 0.15 else 0.8 if hand else 0.5 if fresh else 0
-            if len(heard) > 1 and conf < 0.9:  # where clicks can be heard, a silent one is none
+            if conf < 0.9 and (len(heard) > 1 or not on_page):  # where clicks can be heard, a silent one is none. Without a page only what answers under the pointer counts
                 continue
             if before := [b for b in stirs if b["at"] < t and any(abs(b["at"] - other) < 50 for other, *_ in made)]:
                 if not same_box(before[-1]["box"], s["box"]):
@@ -488,6 +488,8 @@ def clicks(job: Job) -> None:
                 conf = min(conf, 0.5)  # the same again
             if conf:
                 made.append((t, False, conf))
+        if on_page or made:
+            sure.append(rest)
         for t, loud, conf in sorted(made):
             if found and loud and found[-1].data["heard"] and t - found[-1].start < 400 and found[-1].data["place"] == rest.data["place"]:
                 found[-1].data["double"] = True
@@ -495,6 +497,8 @@ def clicks(job: Job) -> None:
             found.append(Event("picture", "click", t, t, conf, 20 if loud else STEP, "pointer", {"place": rest.data["place"], "heard": loud, "stirs": stirs}))
             if rest.conf < UNSURE:
                 found[-1].data["about"] = True
+    rests = sure if page or not sure else rests  # what clicked once on a map is the pointer all the time
+    job.events[:] = [e for e in job.events if e.kind != "pointer" or any(e is r for r in rests)]
     for click, after in zip(found, [*found[1:], None]):
         click.data |= target(click.data["place"], [e for e in texts if e.start - 50 <= click.start < e.end + 50])
         click.data |= outcome(job, click.start, after.start if after else job.media.duration_ms, click.data.pop("stirs"))
