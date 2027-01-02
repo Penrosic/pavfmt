@@ -337,27 +337,40 @@ def entries(file: str, line: int) -> list[Cue]:
     return sorted(cues, key=lambda c: c.start)
 
 
-def save(pack: Pack, kind: str, fixes: list[str] = [], out: Path | None = None, look: str | None = None, place: str = "bottom", named: bool = False, part: tuple[float, float] | None = None, own: Path | None = None, track: bool = False) -> str:
-    """Writes the captions as a file, and into a new video if `out` is the name of one: drawn, or as a `track`. `part`: only those of this stretch, from 0 on. `own`: a file with captions, in place of what was heard."""
+def save(pack: Pack, kind: str | None, fixes: list[str] = [], out: Path | None = None, look: str | None = None, place: str = "bottom", named: bool = False, part: tuple[float, float] | None = None, own: Path | None = None, track: bool = False) -> str:
+    """Writes the captions as a file, and into a new video if `out` is the name of one: drawn, or as a `track`. `kind` is that of the file, if it was named. `part`: only those of this stretch, from 0 on. `own`: a file with captions, in place of what was heard.
+
+    What does not go together is refused before anything is written."""
     source, name = pack.timeline["source"], Path(pack.timeline["source"]["file"]).stem
-    size, film = (source["width"], source["height"]), out
+    size, ending = (source["width"], source["height"]), out.suffix.lower()[1:] if out else ""
+    film = out if ending not in KINDS else None
+    if track and not film:
+        raise SystemExit("--track puts captions into a copy of the video: add --save NEW.mp4.")
+    if film and part:
+        here, half = typed(next(iter(pack.places), Path(source["file"]))), "-".join(f"{at / 1000:g}" for at in part)
+        raise SystemExit(f"--part writes a file of captions, not a video. Cut the part out first: pavfmt trim {here} {half} --save PART.mp4, then pavfmt captions {here} --part {half} --save PART.srt, then pavfmt captions PART.mp4 --from PART.srt --save NEW.mp4{' --track' * track}")
+    if film and kind and (track or kind != "ass"):
+        raise SystemExit(f"--as {kind} writes a file, and {film.name} is a video: leave --as out, or give --save a name that ends in .{kind}.")
+    if out and not film and kind not in (None, ending):
+        raise SystemExit(f"{out.name} ends in .{ending}, and --as says {kind}: leave one of them out.")
     if own:
         if not own.is_file():
             raise SystemExit(f"There is no file {own}.")
         if fixes or part or named or kind == "txt":
             raise SystemExit("--from takes the file as it is: --fix, --part, --names and --as txt are for what was heard.")
         if own.suffix.lower() == ".ass":
-            if not film or film.suffix.lower()[1:] in KINDS or look or place != "bottom":
+            if not film or track or look or place != "bottom":
                 raise SystemExit(f"{own.name} is drawn as it is, with its own looks and places: pavfmt captions VIDEO --from {typed(own)} --save NEW.mp4")
             burn(pack, own, film)
             return f"{film} has {own.name} in the picture, drawn as it is. {source['file']} is as it was."
         if look in ("lit", "words"):
             raise SystemExit(f"--look {look} needs the time of every word, which a file of captions does not have. Take plain or box.")
         name = own.stem
-    if track and (not film or film.suffix.lower()[1:] in KINDS):
-        raise SystemExit("--track puts captions into a copy of the video: add --save NEW.mp4.")
     if track and (look or place != "bottom"):
         raise SystemExit("With --track nothing is drawn: how captions look is for the player to say. Leave --look and --place out.")
+    kind = "srt" if track else "ass" if film else ending or kind or ("ass" if own else "srt")
+    if kind != "ass" and (look or place != "bottom"):
+        raise SystemExit("--look and --place are for captions that are drawn into the picture: add --save NEW.mp4, or --as ass for the file alone.")
     look = look or ("plain" if own else "lit")
     if kind == "ass" and not size[0]:
         raise SystemExit(f"{source['file']} has no picture to burn captions into. Take --as srt.")
@@ -365,12 +378,8 @@ def save(pack: Pack, kind: str, fixes: list[str] = [], out: Path | None = None, 
     if part:
         part = within(*part, length)
         length, name = part[1] - part[0], f"{name}.{part[0] / 1000:g}-{part[1] / 1000:g}"
-        if kind == "ass" and out and out.suffix.lower()[1:] not in KINDS:
-            raise SystemExit("--part writes a file of captions, not a video. Cut the part out first, then give that video.")
-    path = pack.folder / "export" / f"{name}.{kind}"
-    if out and out.suffix.lower()[1:] in KINDS:
-        path, kind, film = out, out.suffix.lower()[1:], None
-    if own and path.resolve() == own.resolve():
+    path = out if out and not film else own if own and track else pack.folder / "export" / f"{name}.{kind}"
+    if own and not track and path.resolve() == own.resolve():
         raise SystemExit(f"{own} is that file already. Give the new one another name with --save.")
     mended = mend(pack, fixes)
     events = pack.timeline["events"]
@@ -391,7 +400,9 @@ def save(pack: Pack, kind: str, fixes: list[str] = [], out: Path | None = None, 
     from .film import new, put, stays
 
     asked = path
-    if path == out:
+    if own and track:
+        pass  # they come from there, and nobody asked for another file
+    elif path == out:
         with new(path, (path.suffix.lower(),), pack.folder) as half:
             half.write_text(made, "utf-8", newline="\n")
     else:

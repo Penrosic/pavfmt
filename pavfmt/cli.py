@@ -771,7 +771,7 @@ def spoken(args: list[str]) -> str:
 
         at_work.add(f"writing {a.save or 'captions'}")
         with signs_of_life():
-            return save(Pack.open(a.video, measure=not a.own), "srt" if a.track else "ass" if a.save or a.own and not a.kind else a.kind or "srt", a.fix, a.save, a.look, a.place, a.names, when(a.part) if a.part else None, a.own, a.track)
+            return save(Pack.open(a.video, measure=not a.own), a.kind, a.fix, a.save, a.look, a.place, a.names, when(a.part) if a.part else None, a.own, a.track)
     if args[0] == "trim":
         from .trim import trim
 

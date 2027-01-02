@@ -1,4 +1,5 @@
 import re
+from pathlib import Path
 
 import numpy as np
 import pytest
@@ -178,6 +179,110 @@ def test_captions_of_your_own_are_burnt_in(tmp_path, capsys):
     own.write_text("1\n00:01:00,500 --> 00:01:01,500\nWir warten hier.\n", "utf-8")
     with pytest.raises(SystemExit, match="after the end"):
         main(["captions", video, "--from", str(own)])
+
+
+@pytest.mark.parametrize(
+    ("asked", "says"),
+    [
+        ("--part 0-1 --track --save n.mp4", "Cut the part out first"),
+        ("--part 0-1 --save n.mp4", "Cut the part out first"),
+        ("--part 0-1 --as srt --save n.mp4", "Cut the part out first"),
+        ("--part 0-1 --from own.srt", "as it is"),
+        ("--track", "add --save NEW"),
+        ("--track --save n.srt", "add --save NEW"),
+        ("--track --as vtt --save n.mp4", "--as vtt writes a file"),
+        ("--track --look box --save n.mp4", "nothing is drawn"),
+        ("--track --place top --save n.mp4", "nothing is drawn"),
+        ("--track --from own.ass --save n.mp4", "is drawn as it is"),
+        ("--as srt --save n.mp4", "--as srt writes a file"),
+        ("--as txt --save n.mp4", "--as txt writes a file"),
+        ("--as vtt --save n.srt", "ends in .srt, and --as says vtt"),
+        ("--as txt --save n.srt", "ends in .srt, and --as says txt"),
+        ("--look box", "--look and --place are for captions that are drawn"),
+        ("--place top --as vtt", "--look and --place are for captions that are drawn"),
+        ("--look plain --save n.srt", "--look and --place are for captions that are drawn"),
+        ("--from own.srt --as vtt --look box", "--look and --place are for captions that are drawn"),
+        ("--from own.ass --as vtt", "is drawn as it is"),
+        ("--from own.ass", "is drawn as it is"),
+        ("--from own.srt --save own.srt", "is that file already"),
+        ("--from own.srt --names", "as it is"),
+    ],
+)
+def test_what_does_not_go_together_is_refused_and_nothing_is_written(tmp_path, monkeypatch, asked, says):
+    talked(tmp_path, monkeypatch)
+    before = {p: p.read_bytes() for p in tmp_path.rglob("*") if p.is_file()}
+    with pytest.raises(SystemExit, match=says):
+        main(["captions", "a.mp4", *asked.split()])
+    assert {p: p.read_bytes() for p in tmp_path.rglob("*") if p.is_file()} == before
+
+
+@pytest.mark.parametrize(
+    ("asked", "drawn", "track", "written"),
+    [
+        ("", 0, "", "export/a.srt: We wait"),
+        ("--as vtt", 0, "", "export/a.vtt: We wait"),
+        ("--as txt --save n.txt", 0, "", "n.txt: We wait"),
+        ("--as ass --look box --place top", 0, "", "export/a.ass: We wait"),
+        ("--part 0-1 --save n.srt", 0, "", "n.srt: We wait"),
+        ("--part 0-1 --as ass --look plain", 0, "", "export/a.0-1.ass: We wait"),
+        ("--save n.mp4", 1, "", "export/a.ass: We"),
+        ("--as ass --look plain --save n.mp4", 1, "", "export/a.ass: We wait"),
+        ("--track --save n.mp4", 0, "We wait here.", ""),
+        ("--track --names --save n.mp4", 0, "V1: We wait here.", ""),
+        ("--from own.srt", 0, "", "export/own.ass: Mine"),
+        ("--from own.srt --as vtt", 0, "", "export/own.vtt: Mine"),
+        ("--from own.srt --save n.mp4 --look box", 1, "", "export/own.ass: Mine"),
+        ("--from own.srt --track --save n.mp4", 0, "Mine now.", ""),
+        ("--from a.mp4.pavfmt/export/a.srt --track --save n.mp4", 0, "Put right.", ""),
+        ("--from a.mp4.pavfmt/export/a.srt --save n.mp4", 1, "", "export/a.ass: Put right"),
+        ("--from own.ass --save n.mp4", 1, "", ""),
+    ],
+)
+def test_what_goes_together_does_what_was_asked(tmp_path, monkeypatch, asked, drawn, track, written):
+    import av
+
+    talked(tmp_path, monkeypatch, corrected="a.mp4.pavfmt" in asked)
+    main(["captions", "a.mp4", *asked.split()])
+    if "n.mp4" in asked:
+        with av.open("n.mp4") as new:
+            told = [bytes(p)[2:].decode("utf-8") for s in new.streams.subtitles for p in new.demux(s) if p.size > 2]
+        plain, made = (np.stack([f.image for f in Media(tmp_path / name).frames(width=32)][:6]).astype(int) for name in ("a.mp4", "n.mp4"))
+        assert " ".join(told) == track and (np.abs(plain - made).max() > 12) == bool(drawn)
+    if "own.srt" in asked:
+        assert Path("own.srt").read_text("utf-8").endswith("Mine now.\n")
+    if "a.mp4.pavfmt" in asked:
+        assert Path("a.mp4.pavfmt/export/a.srt").read_text("utf-8").endswith("Put right.\n") and not Path("a.mp4.pavfmt/export/a-2.srt").exists()
+    if written:
+        name, words = written.split(": ")
+        assert words in re.sub(r"\{[^}]*\}", "", Path(name.replace("export", "a.mp4.pavfmt/export")).read_text("utf-8"))
+
+
+@pytest.mark.parametrize("more", ["", " --track"])
+def test_the_way_to_a_part_with_its_captions_is_told_and_works(tmp_path, monkeypatch, more):
+    import shlex
+
+    import av
+
+    talked(tmp_path, monkeypatch)
+    with pytest.raises(SystemExit) as said:
+        main(["captions", "a.mp4", "--part", "0.4-2", *more.split(), "--save", "n.mp4"])
+    for line in re.findall(r"pavfmt (.+?)(?:, then|$)", str(said.value)):
+        main(shlex.split(line))
+    with av.open("NEW.mp4") as new:
+        assert new.duration / av.time_base == pytest.approx(1.6, abs=0.09) and len(new.streams.subtitles) == bool(more)
+    assert "here." in Path("PART.srt").read_text("utf-8") and not Path("n.mp4").exists()
+
+
+def talked(tmp_path, monkeypatch, corrected=False):
+    """A video of two seconds in which somebody talks, two files with captions of the user's own, and maybe one of ours that was put right."""
+    pack = pack_of(film(tmp_path / "a.mp4", 25, seconds=2), said("We wait here.", 0), "a.mp4.pavfmt")
+    monkeypatch.chdir(tmp_path)
+    own = "1\n00:00:00,000 --> 00:00:01,500\n{}\n"
+    Path("own.srt").write_text(own.format("Mine now."), "utf-8")
+    Path("own.ass").write_text(subtitles.ass(subtitles.entries(own.format("Mine now."), WIDE), (32, 32), "plain"), "utf-8")
+    if corrected:
+        (pack.folder / "export").mkdir()
+        (pack.folder / "export/a.srt").write_text(own.format("Put right."), "utf-8")
 
 
 def test_another_colour_and_size_by_changing_the_file_that_is_drawn(tmp_path, capsys):
