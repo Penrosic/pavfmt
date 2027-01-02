@@ -35,6 +35,7 @@ READ = "PaddlePaddle/PP-OCRv6_small_rec_onnx", "b8f84f0b80c529de40b4fbb3544b84fa
 READ_HINDI = "PaddlePaddle/devanagari_PP-OCRv5_mobile_rec_onnx", "251aec19e36739540d35e2cc943f6aa7503b98e5"
 KEPT = 120_000  # ms, in longer videos what was read is kept as it comes: a run that is cut off need not read it again
 PARTS = 3  # stretches of a video read side by side
+HELD = 200_000_000  # bytes of whole frames kept at once
 THREADS = 2  # four are a third faster and cost a third more CPU
 SIDE = 960  # longest side the line finder sees, or half size if that is more
 SMALL = 0.018  # of the short side: how letters no taller than this came and went is not worth a close look
@@ -1307,6 +1308,7 @@ def _passes_by(job: Job, track: Track, tracks: list[Track]) -> bool:
     line, short, small = track.lines[0], 1000 / job.media.frame_ms, job.scan.small
     beside = sum(t.lines[0].frame <= line.frame < t.after for t in tracks)
     alone = len(_around(line.text)) < 3 and len(re.sub(r"\D", "", line.text)) > 1 and track.after - line.frame < short and beside < 5
+    alone &= 8 * line.tall < min(job.media.width, job.media.height)  # else the field it is looked for in is the whole picture, and it has nowhere to go
     if not alone or small is None:
         return alone
     # A label that comes and goes is still in between. What runs, or is held in a hand, is not.
@@ -1320,15 +1322,20 @@ def _pursued(job: Job, reader: Reader, track: Track) -> list[tuple[int, str, np.
     media, step, around = job.media, max(1, round(100 / job.media.frame_ms)), _around(track.lines[0].text)
     cuts = [0, *(int(np.searchsorted(media.times, e.start - 1)) for e in job.of("cut")), len(media.times)]
     found = []
-    for way, line in ((-1, track.lines[0]), (1, track.lines[-1])):
-        low, high = max(c for c in cuts if c <= line.frame), min(c for c in cuts if c > line.frame)
+    ends = [(way, line, max(c for c in cuts if c <= line.frame), min(c for c in cuts if c > line.frame)) for way, line in ((-1, track.lines[0]), (1, track.lines[-1]))]
+    further = lambda last, way, low, high, many: sorted({min(max(last + way * k * step, low), high - 1) for k in range(1, many + 1)}, reverse=way < 0)
+    # every fetch is decoded from a key frame on: so half a second on both sides is one, and then, going back, as much as memory takes
+    fetched = {i for way, line, *shot in ends for i in further(line.frame, way, *shot, 5)}
+    held = {f.index: f for f in media.frames(pick=fetched)}
+    for way, line, low, high in ends:
         middle, last, missed, same = line.middle, line.frame, 0, 0
         while missed < 15 and same < 15 and low <= last + way < high and (found or not missed):
-            many = 5 if not found else 10 if way < 0 else 100  # half a second first. Forward, one decode does it all
-            ahead = sorted({min(max(last + way * k * step, low), high - 1) for k in range(1, many + 1)}, reverse=way < 0)
+            ahead = further(last, way, low, high, 5 if not found else 10 if way < 0 else 100)  # half a second first. Forward, one decode does it all
+            if way < 0 and not fetched.issuperset(ahead):
+                fetched = set(further(last, way, low, high, max(10, HELD // (media.width * media.height * 3))))
+                held = {f.index: f for f in media.frames(pick=fetched)}
             last, missed = ahead[-1], missed + 1  # also when none of them can be decoded
-            frames = media.frames(pick=set(ahead))
-            for frame in frames if way > 0 else sorted(frames, key=lambda f: -f.index):
+            for frame in [held[i] for i in ahead if i in held] if fetched.issuperset(ahead) else early(media.frames(pick=set(ahead))):
                 missed += 1
                 x0, y0 = np.maximum(middle - (5 * line.tall, 4 * line.tall), 0).astype(int)
                 x1, y1 = (middle + (5 * line.tall, 4 * line.tall)).astype(int)
@@ -1425,7 +1432,7 @@ def _counted(job: Job, chain: list[Track], more: list[tuple[int, str, np.ndarray
         kept = [k for k in range(len(said)) if k not in odd]
         steps = _first_seen(said, kept)
         stays = list(range(len(steps)))
-    if not kept or len({_value(said[k]) for k in steps}) < 3:
+    if not kept or len({_value(said[k]) for k in steps}) < 3:  # 0, 00 and 000 are one number, read three times
         return None
     ends = [replace(line, frame=seen[k][0], text=seen[k][1]) for line, k in ((lines[0], kept[0]), (lines[-1], kept[-1]))]
     ends = [replace(x, box=where[x.frame], found=where[x.frame], mask=None) if x.frame in where else x for x in ends]

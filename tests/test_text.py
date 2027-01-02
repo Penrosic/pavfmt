@@ -117,7 +117,8 @@ def test_a_small_number_that_ran_on_is_looked_at_again():
     assert not text._ran_on(clock, frame("59:59"))
 
 
-def test_a_number_in_a_moving_hand_is_followed_from_the_one_time_it_was_read():
+@pytest.mark.parametrize("held, fetches", [(1, 2), (200_000_000, 1)])
+def test_a_number_in_a_moving_hand_is_followed_from_the_one_time_it_was_read(monkeypatch, held, fetches):
     class Eyes:  # a number is a patch as bright as its value
         def find(self, bgr, ratio):
             y, x = np.nonzero(bgr[..., 0])
@@ -137,8 +138,11 @@ def test_a_number_in_a_moving_hand_is_followed_from_the_one_time_it_was_read():
     once.found = once.box
     still, screen.small = screen.small, np.zeros((120, 270, 480), np.uint8)
     assert not text._passes_by(screen, Track([once], before=55, after=68), [])
-    screen.small, screen.frames = 5 * still[..., 0], lambda pick: (Frame(i, screen.times[i], still[i]) for i in sorted(pick))
+    asked = []
+    screen.small, screen.frames = 5 * still[..., 0], lambda pick: asked.append(pick) or (Frame(i, screen.times[i], still[i]) for i in sorted(pick))
+    monkeypatch.setattr(text, "HELD", held)
     (one,) = text.count(screen, Eyes(), [Track([once], before=55, after=68)])
+    assert sum(max(pick) < 60 for pick in asked) == fetches  # beside the one that takes in both sides. Each is decoded from a key frame on
     assert (one.counts["from"], one.counts["to"]) == ("47", "39") and one.counts["per_second"] == pytest.approx(-3, rel=0.1)
     assert one.lines[0].frame <= 14 and one.lines[-1].frame >= 96 and abs(one.lines[-1].box[0] - place[one.lines[-1].frame][0]) < 3
     before = [Track([line(str(48 - k // 10), place[35], k)], before=k - 5, after=k + 5) for k in (25, 35, 45)]  # part of its way, read by itself
@@ -192,6 +196,13 @@ def test_two_numbers_with_none_between_cost_no_more_reading():
     pair = [numbered("1659", 100), numbered("1675", 130)]
     pair[0].before, pair[1].after = 40, 220
     assert len(text.count(screen, blind, pair)) == 2 and sum(asked) < 12
+
+
+def test_a_number_that_fills_the_picture_has_nowhere_to_go_and_is_not_chased():
+    screen = Screen("", lambda ink, i: ink)
+    screen.small = np.random.default_rng(3).integers(0, 255, (60, 270, 480), np.uint8)
+    passes = lambda box: text._passes_by(screen, Track([line("42", box, 20)], before=15, after=28), [])
+    assert passes((200, 100, 240, 130)) and not passes((20, 60, 460, 200))
 
 
 def test_a_number_in_a_stretch_that_cannot_be_decoded_is_given_up():
@@ -1495,6 +1506,7 @@ def numbered(says: str, frame: int, frames: int = 30) -> Track:
         (["2", "3", "45"], 15, None),
         (["Tip 1", "Tip 2", "Tip 3"], 90, None),
         (["6", "64", "640"], 5, None),
+        (["0", "00", "0000", "000"], 15, None),  # one number, whatever its length
         (["Exporting 3 files", "Exporting 4 files"], 30, None),
     ],
 )
