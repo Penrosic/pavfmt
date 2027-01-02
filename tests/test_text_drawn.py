@@ -80,7 +80,7 @@ class Drawn(text.Reader):
         return words[:end], min(0.995, sure + 0.03), np.array(at[:end])
 
 
-def film(draw, frames=75, size=(180, 320)):
+def film(draw, frames=75, size=(180, 320), steps=None):
     """What the stage needs to know of a video, for pictures drawn by `draw(image, frame)`."""
     small = np.full((frames, *size), 40, np.uint8)
     for i, image in enumerate(small):
@@ -88,7 +88,7 @@ def film(draw, frames=75, size=(180, 320)):
         draw(image, i)
     times = np.arange(frames) * 40.0
     change = np.array([0.0] + [cv2.resize(cv2.absdiff(a, b).astype(np.float32), (32, 18), interpolation=cv2.INTER_AREA).max() for a, b in zip(small, small[1:])])
-    job = SimpleNamespace(small=small, luma=small, change=change, diff=np.zeros(frames), step=np.zeros((frames, 4)), times=times, keys=times[::25], frame_ms=40.0, width=size[1], height=size[0])
+    job = SimpleNamespace(small=small, luma=small, change=change, diff=np.zeros(frames), step=np.zeros((frames, 4)) if steps is None else steps, times=times, keys=times[::25], frame_ms=40.0, width=size[1], height=size[0])
     job.duration_ms, job.events, job.absent, job.warnings, job.alone = frames * 40.0, [], [], [], True
     job.media = job.scan = job
     job.of = lambda *kinds: [e for e in job.events if e.kind in kinds]
@@ -226,3 +226,17 @@ def test_large_lettering_that_cannot_be_read_is_named_and_not_told_as_digits(typ
     assert line.data["text"] == "HARBOUR NEWS" and "not read" in gap.data["what"]
     x, y, w, h = gap.data["box"]
     assert 800 <= gap.start <= 1200 and 2360 <= gap.end <= 2480 and abs(x - 60) < 8 and abs(y - 90) < 8 and abs(w - 138) < 16 and gap.start <= gap.data["best"] < gap.end
+
+
+def test_labels_that_appear_one_by_one_on_a_page_that_moves_begin_when_they_appear():
+    """The page goes down and to the right, so no line of it ever rests."""
+    rows = [("HARBOUR NEWS", 0), ("FERRY STRIKE", 0), ("VELODROME", 15), ("COUNCIL SELLS", 30), ("DAY 12", 45)]
+
+    def draw(image, i):
+        for k, (words, since) in enumerate(rows):
+            if i >= since:
+                put(image, words, 20 + i, 10 + 24 * k + i // 2)
+
+    steps = np.zeros((75, 4))
+    steps[1:, 0], steps[2::2, 1] = 1, 1
+    assert {words: start for words, start, *_ in told(draw, steps=steps)} == {words: 40.0 * since for words, since in rows}

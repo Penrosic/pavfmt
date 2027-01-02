@@ -428,6 +428,10 @@ def test_what_drifts_about_is_one_text_however_often_it_was_lost():
     told = text.one_sign([logo("WIKIQUOTE", 8700, 11000, **drift), logo("IKIQUO", 9200, 15000, **drift), logo("WIKIQUOTE", 15100, 16200, **drift), logo("N", 9000, 12000, **drift), logo("TIDEBOOK", 9000, 9900)], [])
     assert [(e.data["text"], e.start, e.end) for e in told] == [("WIKIQUOTE", 8700, 16200), ("TIDEBOOK", 9000, 9900)]
     assert len(text.one_sign([logo("MEDIA", 0, 5000, **drift), logo("MEDIA", 100, 5000, **drift)], [])) == 2
+    label, line = logo("Harbour", 2000, 8000, box=[720, 110, 96, 20], **drift), logo("The harbour closes early", 6500, 7300, box=[580, 175, 120, 30], **drift)
+    assert [(e.data["text"], e.start) for e in text.one_sign([label, line], [])] == [("Harbour", 2000), ("The harbour closes early", 6500)]  # not a piece of it: it stands elsewhere at the same time
+    bit = logo("arbour", 2000, 8000, box=[720, 110, 96, 20], **drift)
+    assert [(e.data["text"], e.start) for e in text.one_sign([bit, line], [])] == [("The harbour closes early", 2000)]
 
 
 def test_nothing_read_is_not_nothing_there():
@@ -697,9 +701,17 @@ def test_the_lines_of_a_card_that_grows_came_together():
 
     card, later, still, glimpse = [row(k, f, adrift=True) for k, f in enumerate((31, 54, 47))], row(12, 85, adrift=True), row(3, 60), row(5, 40)
     card[0].words = [("some", 31), ("words", 52)]
-    text._one_card([*card, later, still, glimpse], {id(still): True}, [0, 30, 95, 200], 45)
+    small = np.zeros((100, 480, 640), np.uint8)
+    for k in range(13):
+        small[:, 102 + 30 * k : 118 + 30 * k, 104:296:5] = 200  # every line stands in every frame
+    job = SimpleNamespace(scan=SimpleNamespace(small=small, step=np.zeros((100, 4))), media=SimpleNamespace(width=640))
+    text._one_card(job, [*card, later, still, glimpse], {id(still): True}, [0, 30, 95, 200], 45)
     assert [t.first for t in (*card, later, still, glimpse)] == [31, 31, 31, 85, 60, 31]
     assert card[0].words == [("some", 31), ("words", 31)] and glimpse.adrift and not still.adrift
+    small[:45, 160:180] = 0  # but one
+    card = [row(k, f, adrift=True) for k, f in enumerate((31, 54, 47))]
+    text._one_card(job, card, {}, [0, 30, 95, 200], 45)
+    assert [t.first for t in card] == [31, 31, 45]
 
 
 def test_what_nobody_could_read_is_no_caption():

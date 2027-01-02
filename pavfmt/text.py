@@ -1827,7 +1827,7 @@ def lay(job: Job, tracks: list[Track]) -> list[Track]:
             track.words = [(w, track.first) for w, _ in track.words]
             track.adrift = False
     _keep_to_shots(tracks, stands, small, ratio, cuts, drift)
-    _one_card(tracks, stands, [0, *cuts, len(small)], round(1500 / job.media.frame_ms))
+    _one_card(job, tracks, stands, [0, *cuts, len(small)], round(1500 / job.media.frame_ms))
     tracks = _fixed(tracks, stands, small, ratio, cuts, drift, round(8000 / job.media.frame_ms))
     return _carried_on(tracks, stands, small, ratio, cuts, drift, round(2500 / job.media.frame_ms))
 
@@ -1968,19 +1968,40 @@ def _keep_to_shots(tracks: list[Track], stands: dict, small: np.ndarray, ratio: 
         track.words = [(w, max(f, track.first)) for w, f in track.words]
 
 
-def _one_card(tracks: list[Track], stands: dict, edges: list[int], wait: int) -> None:
-    """The lines of a page or a card that moves or grows as a whole came and went with it, whenever each could be read."""
+def _one_card(job: Job, tracks: list[Track], stands: dict, edges: list[int], wait: int) -> None:
+    """The lines of a page or a card that moves or grows as a whole came and went with it, whenever each could be read. On one that is drawn a line
+    can also appear later: then its place is seen without it."""
     for a, b in zip(edges, edges[1:]):
         loose = sorted((t for t in tracks if not stands.get(id(t)) and not t.rolls and not t.counts and t.enter == "cut" and a <= t.first and t.last <= b), key=lambda t: t.first)
         while loose:
             card = [t for t in loose if t.first - loose[0].first <= wait and min(t.last, loose[0].last) > t.first]
             loose = [t for t in loose if not any(t is c for c in card)]
             if sum(t.adrift or t.filmed for t in card) > 2:
-                last = max(t.last for t in card)
+                last, drawn = max(t.last for t in card), _drawn(job.scan, card[-1].first)
                 for t in card:
-                    t.words = [(w, card[0].first) for w, _ in t.words]
-                    t.first, t.last = card[0].first, last if last - t.last <= wait else t.last
+                    t.first = max(card[0].first, _after_bare(job, t, card[0].first) if drawn else 0)
+                    t.words, t.last = [(w, t.first) for w, _ in t.words], last if last - t.last <= wait else t.last
                     t.adrift = not t.filmed  # also one that was there too short to tell
+
+
+def _after_bare(job: Job, track: Track, first: int) -> int:
+    """The frame after the last one, of those between `first` and where the line seemed to begin, in which its place, as the camera steps carry it, is
+    empty. 0 when none is."""
+    small, line = job.scan.small, track.lines[0]
+    ratio = job.media.width / small.shape[2]
+    follower = Follower(track, line, {line.frame: small[line.frame]}, ratio, [], np.zeros(len(small)))
+    x0, y0, x1, y1 = follower.box
+    off = np.array([x0 + x1 - small.shape[2], y0 + y1 - small.shape[1]]) / 2  # of its middle from that of the picture
+    shift, scale = np.zeros(2), 1.0
+    for i in range(line.frame, first, -1):
+        *way, zoom, _ = job.scan.step[i]
+        scale, shift = scale / np.exp(zoom), (off + shift - np.divide(way, ratio)) / np.exp(zoom) - off
+        like, strength, place = follower.find(small[i - 1], follower.box, shift, 3, scale)
+        if like > 0.6:
+            shift = place
+        elif strength < 0.3 and i <= track.first:
+            return i
+    return 0
 
 
 def _told_by_longer(track: Track, first: int, last: int, others: list[Track]) -> bool:
@@ -3080,6 +3101,11 @@ def _again(said: str, e: Event, old: Event, cuts: list[float]) -> bool:
     bit = len(said) < len(whole) and sum(m.size for m in parts.get_matching_blocks() if m.size > 1) > 0.8 * len(said)
     if both > 0.5 * (e.end - e.start) and not bit and e.data["role"] != "scene":
         return False  # the same word in two places at once
+    (x, y, w, h), (a, b, c, d) = e.data["box"], old.data["box"]
+    apart = max(max(x, a) - min(x + w, a + c), max(y, b) - min(y + h, b + d)) > h  # more than its height between them
+    words, others = (set(map(_plain, WORD.findall(o.data["text"]))) for o in (e, old))
+    if bit and apart and words <= others and both > 0.5 * min(e.end - e.start, old.end - old.start) and e.data["role"] != "scene":
+        return False  # a label, and a sentence elsewhere that has its word
     return both > -3000 and (bit or parts.ratio() > 0.75)
 
 
