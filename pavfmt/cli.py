@@ -422,7 +422,7 @@ def finish(timeline: dict, job: Job, folder: Path) -> dict:
         if not any(why in w for w in timeline["warnings"]):  # what could not be read cannot be drawn, and that has been said
             timeline["warnings"].append(f"The pictures could not be drawn: {why}")
     try:
-        timeline["hangs"] = hangs(job.scan, brief.shots_of(timeline))
+        timeline["hangs"] = hangs(job.scan, brief.shots_of(timeline), [e for e in timeline["events"] if e["kind"] == "flash"])
         timeline["flicker"] = flicker(job.scan)
     except Exception as problem:  # `check` says that nobody looked for them
         remember(folder / ".work")

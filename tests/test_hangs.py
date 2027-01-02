@@ -48,6 +48,12 @@ def test_a_hang_is_told_to_the_frame_with_its_length_and_how_it_goes_on(long):
     assert [(round(ms), how) for ms, _, how in late] == [(1000, "same")] and abs(late[0][1] - 1000 * long) < 34
 
 
+def test_a_picture_held_between_flashes_is_flicker_and_no_hang():
+    flickers, far = [{"start": 1000 + 17 * held, "end": 1040 + 17 * held} for held in (-3, 6)], [{"start": 200, "end": 240}]
+    for flashes, lost in ((flickers[:1], []), (flickers[1:], []), (far, [1000])):
+        assert [round(ms) for ms, *_ in hangs(film(lambda t: wall(200 * held(t, 1, 0.1))), SHOT, flashes)] == lost
+
+
 def test_a_hang_in_a_file_that_leaves_the_frames_out():
     times = [t for t in np.arange(120) * 1000 / 60 if not 1001 < t < 1149]
     assert [ms for ms, *_ in hangs(film(lambda t: wall(200 * t), times=times), SHOT)] == [1000]

@@ -19,13 +19,13 @@ MEANT, LONGEST = 600, 3000  # ms from which a stop is a freeze somebody wanted: 
 LK = {"winSize": (15, 15), "maxLevel": 3, "criteria": (cv2.TERM_CRITERIA_EPS | cv2.TERM_CRITERIA_COUNT, 20, 0.02)}
 
 
-def hangs(scan: Scan, shots: list[dict]) -> list[list]:
+def hangs(scan: Scan, shots: list[dict], flashes: list[dict] = ()) -> list[list]:
     """Each hang as [ms, for how many ms the picture stands, how it goes on].
 
     That is "ahead" when it jumps to where it would be by now, "same" when it goes on where it stopped, "" when that cannot be told.
 
     Not a rest that is meant: that one begins or ends gently, turns back, or something else moves after it. Nor pictures held at a steady pace,
-    such as film in a file with more frames and animation drawn on twos.
+    such as film in a file with more frames and animation drawn on twos. Nor one that begins or ends with a flash: that is flicker.
     """
     found = []
     views: list[list[dict]] = []
@@ -44,6 +44,8 @@ def hangs(scan: Scan, shots: list[dict]) -> list[list]:
             pace = max(np.median(held[max(0, k - 5) : k]), np.median(held[k + 1 : k + 6]))
             long = max(2.6 * pace, pace + 28)  # one picture shown twice is nothing anybody sees
             if not long < held[k] < LONGEST or max(held[k - 1], held[k + 1]) > long or held[k] < 2.5 * pace and _steady(begins[np.abs(begins - ms[k]) < 1500], scan.media.frame_ms):
+                continue
+            if any(f["start"] <= ms[k + 1] + scan.media.frame_ms and f["end"] >= ms[k] - scan.media.frame_ms for f in flashes):
                 continue
             how = _goes_on(scan, new, k, pace, held[k]) or _in_film(scan, new, k, held) if _stands(scan, new, k) else None
             if how is not None:
