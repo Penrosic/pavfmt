@@ -478,6 +478,27 @@ class Turns(Film):
                 yield SimpleNamespace(index=i, ms=self.times[i], image=np.random.default_rng(int(np.searchsorted(ends, self.times[i], "right"))).integers(0, 255, (32, 18, 3), np.uint8).repeat(10, 0).repeat(10, 1))
 
 
+class Logo(Turns):
+    """The same film with a mark in the corner. What it lies over changes its colour."""
+
+    def frames(self, *args, **asked):
+        for f in super().frames(*args, **asked):
+            f.image[250:300, 120:160] = 0.8 * np.uint8([250, 250, 250]) + 0.2 * f.image[250:300, 120:160]
+            yield f
+
+
+def test_a_mark_over_the_whole_film_is_one_fault_and_proves_no_other(pack):
+    pan = event("picture", "camera", 2500, 4000, 20, move="pan_right", amount=60)
+    a, b = pack("a", TURNS, [*THINGS, pan]), pack("b", TURNS)
+    a.media, b.media = Turns(), Logo()
+    for p in (a, b):
+        p.timeline["pictures"] = [{"file": "sheets/01.webp", "kind": "sheets", "start": 0, "end": 12000, "times": [e["start"] + 200.0 for e in p.timeline["events"] if e["kind"] == "shot"]}]
+    told = compare(a, b)
+    assert len(faults(told)) == 1 and "looks different at" in told and "The same for" in told, told
+    b.media = Turns()
+    assert "same. All" in compare(a, b)
+
+
 def test_a_cut_seen_in_one_of_two_same_films_is_no_fault(pack):
     """A camera that turns fast looks like a cut in one file, and not in the other."""
     a, b = pack("a"), pack("b", TURNS)

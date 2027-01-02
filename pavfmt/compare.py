@@ -641,7 +641,9 @@ class Check:
             was, now = ("#%02x%02x%02x" % tuple(np.median(side[clear], 0).astype(int)[::-1]) for side in (one, two))
             known = tuple(f for start, end, where, f in self.told if start < shot["end"] and end > shot["start"] and _covers(where, place))
             text = f"{name} looks different at {box(place)}: yours is {colour(now)} ({now}), the original {colour(was)} ({was})."
-            found = self.judge(("shots", name), float(patch.mean()), 0.0005, 6, f"part {box([v / 50 for v in place])}", self.b.starts[j], text, where=(*self.where(shot)[:1], place, None), always=True, because=known)
+            there = next((f for f in self.faults if f.kind.startswith("part") and f.thing != ("shots", name) and _covers(f.where[1], place)), None)  # a mark over the whole film has another colour over every shot
+            kind, amount = (there.kind, there.amount) if there else (f"part {box([v / 50 for v in place])}", 0)
+            found = self.judge(("shots", name), float(patch.mean()), 0.0005, 6, kind, self.b.starts[j], text, amount=amount, where=(*self.where(shot)[:1], place, None), always=True, because=known)
             if found and not known:
                 self.told.append((shot["start"] - 100, shot["end"] + 100, place, found))
 
@@ -1165,6 +1167,10 @@ class Check:
         """That part of a frame, as large in both videos: letters up to two blocks high, other things up to fifteen blocks long."""
         h, w = image.shape[:2]
         fx, fy = w / self.a.source["width"], h / self.a.source["height"]
+        if not place:  # a mark in the corner does not make another picture of the frame
+            image, edge = image.copy(), 0.05 * self.short
+            for x, y, wide, high in (f.where[1] for f in self.faults if f.kind.startswith("part")):
+                image[max(0, round((y - edge) * fy)) : round((y + high + edge) * fy), max(0, round((x - edge) * fx)) : round((x + wide + edge) * fx)] = 0
         x, y, wide, high = place or (0, 0, self.a.source["width"], self.a.source["height"])
         part = image[max(0, round(y * fy)) : max(1, round((y + high) * fy)), max(0, round(x * fx)) : max(1, round((x + wide) * fx))]
         scale = min(2 * BLOCK / (tall or max(wide, high) / 7.5), 1, self.b.source["width"] / self.a.source["width"])  # never larger than it was filmed
