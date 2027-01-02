@@ -1,3 +1,5 @@
+from types import SimpleNamespace
+
 import cv2
 import numpy as np
 import pytest
@@ -78,3 +80,39 @@ def test_a_card_that_lies_on_a_picture_has_no_vote_on_where_the_picture_goes():
     assert goes > 0.7 and held == 0 and depth < 0.1  # 0.5 when the card votes too
     step, goes, held, *_ = ground.look(one, one, ground.corners(one, box), grows, box)
     assert np.abs(step[:2]).max() < 0.1 and abs(step[2]) < 0.001  # nothing moves, whatever is said
+
+
+def street(k: int) -> np.ndarray:
+    """A camera that turns to the right and down while it walks: the houses far away go by slowly, the stalls near it fast, nothing stands still."""
+    far, mid, close = (np.hstack([textured(seed), textured(seed + 1)]) for seed in (93, 95, 97))
+    picture, way = np.empty((H, W), np.uint8), 7 * k
+    for rows, strip, speed in ((slice(0, 210), far, 0.45), (slice(210, 430), mid, 0.7), (slice(430, H), close, 1)):
+        x = round(way * speed)
+        picture[rows] = strip[rows.start + x * 7 // 10 : rows.stop + x * 7 // 10, x : x + W]
+    return picture
+
+
+def test_a_turn_past_near_and_far_things_is_told_as_a_guess_and_never_vanishes(tmp_path):
+    job = moved(tmp_path / "a.mp4", [street(k) for k in range(40)])
+    told = {e.data["move"]: e for e in job.of("camera")}
+    assert {"pan_right", "tilt_down"} <= told.keys() and all(e.conf < 0.6 and e.start < 300 and e.end > 1000 for e in told.values())
+
+
+def test_two_witnesses_make_a_move_sure_and_one_alone_does_not():
+    event = lambda move, a, b, conf: motion._event("camera", a, b, conf, 50, move=move, amount=200.0)
+    s = SimpleNamespace(ms=np.arange(60) * 40.0, looks=[], size=(1920, 1080), w=480, h=270, ratio=4.0)
+    path = np.column_stack([np.arange(60.0), np.zeros(60)])
+    both, alone, seen_first = event("pan_right", 0, 1000, 0.7), event("tilt_up", 1200, 1800, 0.9), event("pan_left", 1900, 2300, 0.5)
+    told = motion._agreed(s, [event("pan_right", 60, 1100, 0.5), seen_first], [both, alone], path)
+    assert [(e.data["move"], e.conf >= 0.6) for e in told] == [("pan_right", True), ("tilt_up", False), ("pan_left", False)]
+
+
+def test_what_the_ground_saw_standing_is_not_brought_back_by_the_first_witness():
+    s = SimpleNamespace(ms=np.arange(60) * 40.0, size=(1920, 1080), w=480, h=270, ratio=4.0)
+    path = np.column_stack([np.arange(60.0), np.zeros(60)])
+    look = lambda rests: ground.Look(0, 59, 2360.0, np.zeros(4), 0.6, 0.0, rests, 1.0, 0.0, 0.0, np.zeros((0, 4)))
+    passes = [motion._event("camera", 0, 1000, 0.5, 50, move="pan_left", amount=300.0)]
+    for rests, told in ((0.6, 0), (0.0, 1)):
+        s.looks = [look(rests)]
+        s.looks[0].step = np.array([40.0, 0, 0, 0])
+        assert len(motion._agreed(s, list(passes), [], path)) == told

@@ -1670,9 +1670,8 @@ def _speeds(s: Stretch, pace: np.ndarray, diff: np.ndarray) -> list[Event]:
     return out
 
 
-def _camera(s: Stretch, job: Job) -> tuple[list[Event], bool]:
-    """Pans, zooms, turns and shakes that a viewer would notice, and whether the picture sways as if hand-held."""
-    centre = s.middle
+def _lines(s: Stretch, job: Job) -> tuple:
+    """Where the path goes along each line, rough and smoothed, how far it swings, the least that is a move, and whether it shakes or sways."""
     steps, short = s.steps(), min(s.w, s.h)
     unit = {"x": 1, "y": 1, "zoom": short / 2, "turn": short / 2}  # every line in px, so one slack and one curve fit serve all
     least = {"x": 0.02 * s.w, "y": 0.02 * s.w, "zoom": np.log(1.015) * unit["zoom"], "turn": np.radians(2) * unit["turn"]}
@@ -1686,18 +1685,76 @@ def _camera(s: Stretch, job: Job) -> tuple[list[Event], bool]:
     sways = not rigid and (bool(shakes) or sum(len(v) - 1 for v in swings.values()) > 3)
     if sways:
         least = {k: v * (1.5 if k == "zoom" else 2.5) for k, v in least.items()}
+    return lines, calm, swings, least, unit, shakes, wild, sways
 
+
+def _ways(s: Stretch, k: str, line: np.ndarray, swings: np.ndarray, least: float, wild: bool, sways: bool) -> list[tuple[int, int]]:
+    """The stretches in which a line goes one way, far enough and not as part of a swaying hand."""
+    if wild:
+        found = [(0, len(s) - 1)] if abs(line[-1] - line[0]) > 2 * least else []
+    else:
+        found = _strokes(line, s.ms, 0.25 * least, least, 0, len(s) - 1)
+    others = np.sort(swings)[:-1]
+    far = lambda a, b: abs(float(line[b] - line[a]))
+    return [(a, b) for a, b in found if not (sways and len(others) > 2 and far(a, b) < 2.5 * np.percentile(others, 75) or k in "xy" and s.moved(a, b) < 0.3 * far(a, b))]
+
+
+def _first_sight(s: Stretch, job: Job) -> list[Event]:
+    """What seems to move from frame to frame, before the ground is asked: the first of two witnesses. It follows whatever has most detail."""
+    lines, calm, swings, least, unit, _, wild, sways = _lines(s, job)
+    out = []
+    for k, line in calm.items():
+        for a, b in _ways(s, k, line, swings[k], least[k], wild, sways):
+            travel = float(line[b] - line[a])
+            part = np.abs(line[a : b + 1] - line[a]) / abs(travel)
+            a, b = a + max(int(np.argmax(part > 0.02)) - 1, 0), a + int(np.argmax(part > 0.98))  # without the rest at both ends
+            rim, one = _carries(s, a, b), _as_one(s, a, b, k)
+            move, amount = NAMES[k][travel < 0], np.exp(abs(travel) / unit["zoom"]) if k == "zoom" else np.degrees(travel / unit["turn"]) if k == "turn" else abs(travel) * s.ratio
+            if k == "turn" and (rim < 1 or (one or 0) < 0.5) or rim < 1 and (one is None if k == "zoom" else (one or 0) < 0.35):
+                continue  # a card glides over the page, or somebody large ducks
+            if k == "zoom" and amount < 1.03 and (sways or s.ms[b] - s.ms[a] < 1000):
+                continue
+            if k == "zoom" and amount > 1.15 and one is not None and one < 0.35:
+                move = {"zoom_in": "forward", "zoom_out": "back"}[move]
+            out.append(_event("camera", s.ms[a], s.ms[b], 0.5, 200, move=move, **({} if move in ("forward", "back") else {"amount": round(float(amount), 3)}), made_by="unknown", evidence="seen from frame to frame only"))
+    return out
+
+
+ALIKE = ({"zoom_in", "forward"}, {"zoom_out", "back"}, {"pan_left", "left"}, {"pan_right", "right"}, {"tilt_up", "up"}, {"tilt_down", "down"})
+
+
+def _agreed(s: Stretch, first: list[Event], ground: list[Event], path: np.ndarray) -> list[Event]:
+    """Both witnesses say the same: sure. One says it alone: a guess. Where the ground is seen to stand, something in front moved, and that is said of the shot."""
+    shared = lambda e, o: min(e.end, o.end) - max(e.start, o.start)
+    begins = lambda e, o: shared(e, o) > 0.4 * max(e.end - e.start, o.end - o.start) or shared(e, o) > 0 and abs(e.start - o.start) < 300
+    alike = lambda e, o: begins(e, o) and (e.data["move"] == o.data["move"] or any({e.data["move"], o.data["move"]} == x for x in ALIKE))
+    for e in ground:
+        if e.data["move"] != "shake" and "part" not in e.data:
+            split = e.data["move"].startswith("zoom") and e.data["made_by"] == "unknown"  # near and far go different ways: it may be travel, and the first witness cannot tell
+            e.conf = max(e.conf, 0.8) if not split and "or" not in e.data and any(alike(e, o) for o in first) else min(e.conf, 0.55)
+    out = list(ground)
+    gone = np.cumsum([0, *np.abs(np.diff(path, axis=0)).sum(1)])
+    for o in first:
+        a, b = (int(np.searchsorted(s.ms, at - 0.01)) for at in (o.start, o.end))
+        parts = [(abs(gone[min(x.b, b)] - gone[max(x.a, a)]), x) for x in s.looks if min(x.b, b) > max(x.a, a)]
+        stands = sum(n for n, x in parts if x.still or x.held >= HELD or x.rests >= 0.3) >= 0.5 * max(sum(n for n, _ in parts), 1e-6)
+        if not stands and not any(alike(o, e) for e in ground):
+            out.append(o)
+    lone, sized = out[len(ground) :], [e for e in out if "amount" in e.data and e.data["move"] != "shake"]
+    zooms, short = [e for e in sized if e.data["move"].startswith("zoom")], min(s.w, s.h) * s.ratio
+    aside = lambda o: "amount" in o.data and (_beside(o, sized, s.size[0]) or any(_shifts(z, o, short) for z in zooms if z is not o))
+    return ground + [o for o in lone if not aside(o)]
+
+
+def _camera(s: Stretch, job: Job) -> tuple[list[Event], bool]:
+    """Pans, zooms, turns and shakes that a viewer would notice, and whether the picture sways as if hand-held."""
+    centre, short = s.middle, min(s.w, s.h)
+    lines, calm, swings, least, unit, shakes, wild, sways = _lines(s, job)
     events, deep, stood, walks = [], [], [], set()
     for k, line in calm.items():
-        if wild:
-            strokes = [(0, len(s) - 1)] if abs(line[-1] - line[0]) > 2 * least[k] else []
-        else:
-            strokes = _strokes(line, s.ms, 0.25 * least[k], least[k], 0, len(s) - 1)
         last = None  # the move before on this line, and where it ended
-        for a, b in strokes:
-            travel, others = float(line[b] - line[a]), np.sort(swings[k])[:-1]
-            if sways and len(others) > 2 and abs(travel) < 2.5 * np.percentile(others, 75) or k in "xy" and s.moved(a, b) < 0.3 * abs(travel):
-                continue
+        for a, b in _ways(s, k, line, swings[k], least[k], wild, sways):
+            travel = float(line[b] - line[a])
             goes, held, seen, _ = votes(s.looks, line, a, b) or (_as_one(s, a, b, k) or 0 if _carries(s, a, b) >= 2 else 0, 0, 1, None)
             if seen < 0.5:
                 stood.append((a, b))  # a card on a plain page
@@ -1992,8 +2049,10 @@ def _stretch(job: Job, a: float, b: float) -> tuple[list[Event], dict]:
     panels = _panels(s)
     for _, when, _ in panels:
         s.hold(when.start - 1, when.stop - 1)
+    first, before = _first_sight(s, job), (s.path @ s.middle)[:, :2]
     s.settle()
     camera, sways = _camera(s, job)
+    camera = _agreed(s, first, camera, before)
     active = _activity(s)  # after the camera, which may turn out to have stood still
     for _, when, place in panels:
         active[when][(slice(None), *place)] = 0
