@@ -109,6 +109,7 @@ def test_a_zoom_through_a_blur_and_a_spin_are_joins_and_no_cuts(tmp_path):
         ((20, 26, 30, 28, 24, 18), (0.6, 0.8, 0.9, 0.9, 0.8, 0.6), 0, [(20, 26)]),  # a whip: nothing of it can be followed
         ((70, 26, 24, 22, 16, 12), (1, 0.7, 0.6, 0.3, 0.2, 0.1), 0, []),  # a cut into a picture that still swings: one frame alone parts the two
         ((30, 30, 31, 30, 32, 31, 33, 32, 40), (0.1, 0.1, 0.1, 0.2, 0.2, 0.3, 0.3, 0.6, 1), 0.05, []),  # the camera hurries in, which can be followed, and then there is a cut
+        ((100, 6, 6, 5, 5), (1, 0.2, 0.2, 0.1, 0.1), 0, []),  # a cut into a picture in which things change and the camera stands
     ],
 )
 def test_only_what_hides_the_join_for_some_frames_is_a_whip(steps, lost, grow, told):
@@ -116,8 +117,9 @@ def test_only_what_hides_the_join_for_some_frames_is_a_whip(steps, lost, grow, t
     step, part = np.zeros((50, 4)), slice(20, 20 + len(steps))
     diff[part], gone[part], sharp[part], wild[part], step[part, 2] = steps, lost, 1.0, 0.7, grow
     scan = SimpleNamespace(diff=diff, sharp=sharp, step=step, lost=lambda k: (gone[k], 0.6, 0.6))
-    film = SimpleNamespace(n=50, frame_ms=33.3, jump=wild, swap=wild, alien=gone, scan=scan, page=lambda a, b: 0, same=lambda a, b: False, unlike=lambda a, b: np.ones(1))
+    film = SimpleNamespace(n=50, frame_ms=33.3, jump=wild, swap=wild, alien=gone, leap=np.abs(step[:, 2]), turns=[], same_hurried=lambda t, way: False, scan=scan, page=lambda a, b: 0, same=lambda a, b: False, unlike=lambda a, b: np.ones(1))
     assert [join[:2] for join in joins.hurried(film, [])] == told
+    assert bool(film.turns) == (grow > 0)
 
 
 def test_a_dissolve_is_found_while_both_pictures_move(tmp_path):
@@ -299,6 +301,58 @@ def test_things_that_wander_over_a_table_before_a_still_wall_are_no_sure_cuts(tm
             cv2.ellipse(now, (int(rng.integers(0, now.shape[1])), int(rng.integers(230, now.shape[0] - 20))), (62, 70), 0, 0, 360, 20 + 25 * n, -1)
         frames += [np.clip(now + rng.normal(0, 3, now.shape), 0, 255).astype(np.uint8) for _ in range(5)]
     assert max((e.conf for e in told(tmp_path / "a.mp4", frames).events if e.kind in ("cut", "transition")), default=0) <= most
+
+
+def test_a_fast_turn_in_one_take_is_no_join_and_a_cut_after_it_is_one(tmp_path):
+    there, rng = np.hstack([view(textured(k)) for k in (90, 91, 92)]), np.random.default_rng(5)
+    other = view(textured(93))
+    wide = other.shape[1]
+
+    def turns(share, speed):
+        left, blur = round(share * 1.8 * wide), max(1, round(speed))
+        frame = cv2.blur(there, (blur, 1))[:, left : left + wide]
+        return np.clip(frame + rng.normal(0, 2, frame.shape), 0, 255).astype(np.uint8)
+
+    path = [t * t * (3 - 2 * t) for t in np.arange(1, 9) / 8]
+    turn = [turns(p, (p - q) * 1.8 * wide) for p, q in zip(path, [0, *path])]
+    still, after = [turns(0, 1) for _ in range(20)], [turns(1, 1) for _ in range(20)]
+    assert [e[0] for e in found(tmp_path / "a.mp4", still + turn + after)[0]] == ["shot"]
+    joins = [e[:2] for e in found(tmp_path / "b.mp4", still + turn[:5] + [other] * 20)[0] if e[0] != "shot"]
+    assert joins == [("cut", 25)]
+
+
+@pytest.mark.parametrize("seed", range(4))
+def test_a_cut_into_a_picture_that_still_hurries_is_a_cut(tmp_path, seed):
+    """The new shot begins in the middle of a fast turn: blurred, and slower with every frame."""
+    there, rng = np.hstack([view(textured(k + 10 * seed)) for k in (101, 102, 103)]), np.random.default_rng(seed)
+    wide, shown = there.shape[1] // 3, []
+    for left, speed in ((0, 200), (185, 170), (330, 120), (415, 50), (440, 1)):
+        shown.append(np.clip(cv2.blur(there, (speed, 1))[:, left : left + wide] + rng.normal(0, 2, (there.shape[0], wide)), 0, 255).astype(np.uint8))
+    before = view(textured(104 + 10 * seed))
+    for frames, cut in (([before] * 20 + shown + [shown[-1]] * 20, 20), ([shown[-1]] * 20 + shown[::-1] + [before] * 20, 25)):
+        assert [e[:2] for e in found(tmp_path / f"{cut}.mp4", frames)[0] if e[0] != "shot"] == [("cut", cut)]
+
+
+def _dives(picture, sizes):
+    """The camera goes closer or further so fast that it blurs."""
+    return [cv2.GaussianBlur(view(picture, size), (0, 0), 0.1 + 2 * abs(np.log(size / before))) for before, size in zip([sizes[0], *sizes], sizes)]
+
+
+def test_a_cut_in_the_middle_of_a_fast_move_is_a_cut(tmp_path):
+    there, other = (cv2.resize(np.random.default_rng(k).integers(20, 235, (64, 144), np.uint8), (1440, 640), interpolation=cv2.INTER_CUBIC) for k in (140, 141))
+    wide = 480
+    shown = [cv2.blur(strip, (1 + speed // 2, 1))[:, left : left + wide] for strip, left, speed in ((there, 8, 8), (there, 32, 24), (there, 76, 44), (there, 140, 64), (other, 400, 64), (other, 444, 44), (other, 468, 24), (other, 476, 8))]
+    frames = [there[:, :wide]] * 20 + shown + [other[:, 480 : 480 + wide]] * 20
+    assert [e[:2] for e in found(tmp_path / "a.mp4", frames)[0] if e[0] != "shot"] == [("cut", 24)]
+    one, two = (cv2.resize(np.random.default_rng(k).integers(20, 235, (90, 70), np.uint8), (700, 900), interpolation=cv2.INTER_CUBIC) for k in (142, 143))
+    frames = [view(one)] * 20 + _dives(one, (1.03, 1.1, 1.22, 1.4)) + _dives(two, (1.45, 1.25, 1.12, 1.04, 1)) + [view(two)] * 20
+    assert [e[:2] for e in found(tmp_path / "b.mp4", frames)[0] if e[0] != "shot"] == [("cut", 24)]
+
+
+def test_a_fast_zoom_in_one_picture_is_no_join(tmp_path):
+    drawn = textured(95)
+    frames = [view(drawn, 2.8)] * 20 + _dives(drawn, (2.5, 2, 1.6, 1.35, 1.18, 1.08, 1.02, 1)) + [view(drawn)] * 20
+    assert [e[0] for e in found(tmp_path / "a.mp4", frames)[0]] == ["shot"]
 
 
 def test_every_cut_of_a_quick_montage_is_found(tmp_path):

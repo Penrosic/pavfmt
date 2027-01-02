@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections import defaultdict
-from collections.abc import Iterable
+from collections.abc import Collection, Iterable
 
 import cv2
 import numpy as np
@@ -12,7 +12,7 @@ from av.codec.codec import UnknownCodecError
 from . import news
 from .brief import colour
 from .core import Event, Job
-from .joins import hurried
+from .joins import EXPLAINED, FAST, hurried, looked_into
 from .scan import BLOCK, Scan, block_likeness, chain, likeness, lit, tiles, warp
 
 LAGS = (1600, 1000, 530, 270, 130)  # ms between frames compared for slow changes. Longest first, to see each change whole
@@ -23,6 +23,7 @@ STILL = 0.5  # levels from frame to frame: a screen or a drawn page that stands
 GUESSED = ("wipe", "push")  # told with doubt: of 9 that were sure in 40 films nobody had tuned on, none was true. Letters or a flame went over one picture, or the camera turned. True ones lose their certainty by it until a second witness parts them
 PAGE = 0.25  # share of the picture that must be plain for it to be a page with things on it
 NEW = 0.15  # how much more of the picture is new at a cut than in the steps beside it, or it is unsure. 8 of 14 false ones on film lie under it, and 6 of 349 true ones
+NEW_HURRIED = 0.4  # the same beside a fast turn: 0.53 and more at 9 true cuts of 3 clips, 0.27 where things rushed out of the picture
 CHUNK = 500  # frames worked on at once, so memory does not grow with the video
 
 
@@ -31,8 +32,9 @@ def run(job: Job) -> None:
     flashes = film.flashes()
     joins = film.fades(flashes)
     joins += film.rushes(flashes + joins)
-    joins += hurried(film, flashes + joins)
-    cuts = witnessed(job.scan, film.cuts(flashes + joins))
+    joins = looked_into(film, joins + hurried(film, flashes + joins))
+    cuts = film.cuts(flashes + joins)
+    cuts = witnessed(job.scan, cuts, {t for t in cuts if t not in film.within and any(a - 2 <= t <= b + 1 for a, b in film.turns)})
     joins += film.emptied(flashes + joins, cuts)
     joins += film.blends(sorted(flashes + joins + film.arrivals + [(t, t) for t in cuts], key=lambda j: j[:2]))
     joins = sorted((j for j in joins if "fade" in j[3]["type"] or not film.moved_inside(max(0, j[0] - 1), min(j[1], film.n - 1))), key=lambda j: j[0])
@@ -56,15 +58,15 @@ def run(job: Job) -> None:
             job.events.append(Event("picture", "gap", 0, job.media.duration_ms, by="shots", data={"what": words}))
 
 
-def witnessed(scan: Scan, cuts: dict[int, tuple[float, dict]]) -> dict[int, tuple[float, dict]]:
-    """A cut is sure only if the picture is new there seen from both sides. Light, smoke or a hand that passes is new from one side only, a small jump hardly at all."""
+def witnessed(scan: Scan, cuts: dict[int, tuple[float, dict]], hurried: Collection[int] = ()) -> dict[int, tuple[float, dict]]:
+    """A cut is sure only if the picture is new there seen from both sides. Light, smoke or a hand that passes is new from one side only, a small jump hardly at all. Beside a fast turn of the camera more of it must be new."""
     if scan.small is None:
         return cuts
     try:
         share = news.at(scan, list(cuts))
     except UnknownCodecError:  # this copy of FFmpeg cannot code: nobody else can say it
         return cuts
-    return {t: (conf if new >= NEW else min(conf, 0.55), data) for (t, (conf, data)), new in zip(cuts.items(), share)}
+    return {t: (conf if new >= (NEW_HURRIED if t in hurried else NEW) else min(conf, 0.55), data) for (t, (conf, data)), new in zip(cuts.items(), share)}
 
 
 class Film:
@@ -95,6 +97,8 @@ class Film:
         self.doubts: list[int] = []  # frames that may begin a new shot
         beside = np.pad(scan.diff, 1)
         self.alone = np.flatnonzero(np.maximum(beside[:-2], beside[2:]) < 0.5 * scan.diff)  # frames that change much more than the two beside them
+        self.within: list[int] = []  # cuts in the middle of a fast move
+        self.turns: list[tuple[int, int]] = []  # the camera turns so fast that all is blurred: no shot begins there
         self.arrivals: list[tuple] = []  # what fades in or out on an empty page, which is no join between pictures
         self.leap = np.maximum.reduce([np.abs(self.x), np.abs(self.y), np.abs(scan.step[:, 2])])
 
@@ -463,6 +467,9 @@ class Film:
                 continue
             way = (("left", "right"), ("up", "down"))[side][int(travel[side] > 0)]
             one_way = abs(travel[side]) > 0.8 * np.abs((x, y)[side]).sum()
+            if (self.leap[a:b] > FAST).sum() > 2 and self.alien[a:b].max() < EXPLAINED and np.abs(grow).sum() < 0.06 and abs(abs(travel[side]) - 1) > 0.05:
+                self.turns.append((a, b))  # a picture that is pushed in comes to fill the frame, a camera stops anywhere
+                continue
             if side and self.recoloured(a - 1, end) < 6 and np.abs(grow).sum() < 0.25:
                 continue  # a page scrolled up or down by a screen
             if self.page(a - 1, end) > PAGE:
@@ -538,6 +545,23 @@ class Film:
         alike = (both / rough)[rough > 10]
         return float(1 - np.clip(np.median(alike), 0, 1)) if len(alike) > 5 else 0
 
+    def same_hurried(self, t: int, way: np.ndarray) -> bool:
+        """Frame t shows what was there before it, only smeared along the way the camera goes in a frame, or sharp again, and a little further on."""
+        if self.alien[t] < EXPLAINED:
+            return True
+        pictures = self.scan.window(self.scan.ms[t - 1], self.scan.ms[t] + 1)[2][:2]
+        one, two = (cv2.resize(p, None, fx=0.5, fy=0.5, interpolation=cv2.INTER_AREA).astype(np.float32) for p in pictures)
+        high, wide = (side // 5 for side in one.shape)
+        if min(one.std(), two.std()) < 3:
+            return False  # a plain picture is found everywhere
+        fits, way = [], np.asarray(way) * one.shape[1] / self.w
+        for reach in np.outer((0, 0.1, 0.2, 0.35, 0.5, 0.75, 1), way / 2):  # the lens is open for a part of the time only
+            long = int(np.hypot(*reach))
+            smear = np.zeros((2 * long + 1, 2 * long + 1), np.float32)
+            cv2.line(smear, *np.round([long - reach, long + reach]).astype(int).tolist(), 1)
+            fits += [cv2.matchTemplate(cv2.filter2D(sharp, -1, smear / smear.sum()), other[high:-high, wide:-wide], cv2.TM_CCOEFF_NORMED).max() for sharp, other in ((one, two), (two, one))]
+        return bool(max(fits) > 0.9)
+
     def goes_on_beside(self, t: int) -> bool:
         """Most of the picture stays at frame t and moves on as before: something large on it was exchanged, a panel or a caption. A frame around pictures stands still."""
         alike = block_likeness(self.scan.luma[t - 1 : t], self.scan.luma[t : t + 1])[0]
@@ -565,8 +589,11 @@ class Film:
         free = np.ones(self.n, bool)
         for a, b, *_ in taken:
             free[a : b + 1] = False
-        packed = np.zeros(self.n, bool)
-        for a, b in runs((self.jump > 0.5) & ~self.rests):
+        packed, turning = np.zeros((2, self.n), bool)
+        for a, b in self.turns:
+            turning[a:b] = True
+        free &= ~turning
+        for a, b in runs((self.jump > 0.5) & ~self.rests & ~turning):
             packed[a:b] = b - a > 2
         found = {}
         for t in np.flatnonzero(free & (np.maximum(self.jump, self.swap) > 0.1)):
@@ -576,7 +603,7 @@ class Film:
                 found[t] = (max(jump, sure), {"jump_cut": True}) if jump > 0.5 else (sure, {})
                 continue
             around = [k for k in range(max(1, t - 5), min(self.n, t + 6)) if k != t]
-            moving = [k for k in around if not self.scan.repeat[k] and not self.rests[k]]
+            moving = [k for k in around if not self.scan.repeat[k] and not self.rests[k] and not turning[k]]
             beside = [k for k in (t - 1, t + 1) if 0 < k < self.n and not self.slide[t]]
             rushing = len(moving) > 4 and np.median(self.jump[moving]) > 0.25 or packed[t]
             if rushing and self.recoloured(t - 1, t) < 6 and self.jump[t] < 1.8 * max((self.jump[k] for k in moving if abs(k - t) < 4), default=0):
@@ -594,7 +621,7 @@ class Film:
                     size = float(np.exp(self.scan.step[t, 2]))
                     found[t] = 0.9, {"jump_cut": True} | ({"punch_in": round(size, 2)} if abs(size - 1) > 0.02 else {})
         leaps = self.leaps(found)
-        found = self.settled({t: how for t, how in found.items() if t not in leaps})
+        found = self.settled({t: how for t, how in found.items() if t not in leaps}) | {t: (0.9, {}) for t in self.within}
         for t in np.flatnonzero(free & (self.scan.diff > 0.7)):
             if not any(k in found or k in leaps for k in range(t - 2, t + 3)) and (sure := self.jumped(int(t))) and not self.moved_inside(int(t) - 1, int(t)):
                 if sure > 0.5:

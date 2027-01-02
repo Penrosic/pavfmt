@@ -62,12 +62,16 @@ def test_a_cut_is_sure_only_where_the_picture_is_new_from_both_sides(monkeypatch
         image = pan(i) if i < 60 else ground(5)[100:280, 2 * i - 120 : 2 * i + 200].copy()
         if i >= 100:  # a sixth of the picture is another one
             image[:90, :112] = ground(7)[:90, :112]
+        if i >= 115:  # a third of it
+            image[:, 200:] = ground(9)[:180, 200:320]
         return image
 
     scan = SimpleNamespace(small=np.stack([draw(i) for i in range(130)]))
     told = {30: (0.9, {}), 60: (0.9, {"jump_cut": True}), 100: (0.9, {})}
     assert witnessed(scan, told) == {30: (0.55, {}), 60: (0.9, {"jump_cut": True}), 100: (0.55, {})}
     assert witnessed(SimpleNamespace(small=None), told) == told
+    for beside_a_turn, sure in (((), 0.9), ((115,), 0.55)):
+        assert witnessed(scan, {60: (0.9, {}), 115: (0.9, {})}, beside_a_turn) == {60: (0.9, {}), 115: (sure, {})}
 
     def none(*_):
         raise UnknownCodecError("mpeg4")
