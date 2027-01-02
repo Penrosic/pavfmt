@@ -114,6 +114,24 @@ def test_a_fix_is_kept_for_every_later_file(tmp_path, capsys):
             main(["captions", video, *given])
 
 
+def test_captions_put_right_by_hand_stay_and_are_named(tmp_path, capsys):
+    events = said("Ask Joan now.", 0)
+    for e in events:
+        e["data"]["language"] = "en"
+    folder = pack_of(film(tmp_path / "a.mp4", 25, seconds=2), events, "a.mp4.pavfmt").folder / "export"
+    video = str(tmp_path / "a.mp4")
+    main(["captions", video])
+    (folder / "a.srt").write_text("by hand", "utf-8")
+    capsys.readouterr()
+    main(["captions", video, "--as", "vtt", "--fix", "Joan=Joanne"])  # writes the .srt anew as well
+    assert "Written anew with these words: a-2.srt (a.srt may hold somebody's work and stays as it is)." in capsys.readouterr().out
+    main(["captions", video])
+    told = capsys.readouterr().out
+    assert "the new one is a-2.srt" in told and f"in {folder / 'a-2.srt'}" in told
+    assert (folder / "a.srt").read_text("utf-8") == "by hand" and "Ask Joanne now." in (folder / "a-2.srt").read_text("utf-8")
+    assert sorted(p.name for p in folder.iterdir()) == ["a-2.srt", "a.srt", "a.vtt"]
+
+
 def test_a_fix_given_twice_is_no_fault_and_files_made_before_it_are_written_anew(tmp_path, capsys):
     events = said("Ask Joan now.", 0)
     for e in events:

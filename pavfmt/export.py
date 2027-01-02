@@ -10,7 +10,6 @@ import re
 import textwrap
 from bisect import bisect_right
 from collections import Counter, defaultdict
-from contextlib import nullcontext
 from fractions import Fraction
 from math import ceil, floor
 from pathlib import Path
@@ -20,7 +19,7 @@ import av
 import numpy as np
 
 from .brief import clock, listed, many, shots_of, span, tell
-from .film import free, new
+from .film import free, new, put, stays
 from .pack import Pack, write
 from .subtitles import captions, line_of, one_by_one, spoken, srt
 
@@ -275,7 +274,7 @@ def final_cut(edit: Edit) -> str:
 
 def export(given: str, out: Path | None = None) -> str:
     pack = Pack.open(given)
-    own = pack.folder / "export"  # only pavfmt writes there, and more than one of its commands
+    own = pack.folder / "export"
     out = out if out and out.resolve() != own.resolve() else None
     if not pack.timeline["source"].get("picture", True):
         raise SystemExit(f"{pack.timeline['source']['file']} has no picture, so it has no cuts to hand on. What is said as subtitles: pavfmt captions.")
@@ -290,14 +289,18 @@ def export(given: str, out: Path | None = None) -> str:
     made = {edit.name + ending: file for ending, file in made.items() if file[1]}
     for name in made if out else ():  # all of them or none
         free(out / name, pack.folder)
-    (out or own).mkdir(parents=True, exist_ok=True)
+    got = {}
     for name, (_, text) in made.items():
-        with new(out / name, (Path(name).suffix,), pack.folder) if out else nullcontext(own / name) as file:
-            write(file, text)
+        if out:
+            out.mkdir(parents=True, exist_ok=True)
+            with new(out / name, (Path(name).suffix,), pack.folder) as part:
+                write(part, text)
+        got[name] = out / name if out else put(own / name, text, pack.folder)
     names = {"speed": "speed change", "transition": "join", "text": "text", "speech": "sentence", "effect": "sound effect", "beat": "beat"}
     told = ", ".join(many(edit.counts[kind], name) for kind, name in names.items() if edit.counts[kind])
     lines = [
-        f"In {out or own}: {', '.join(f'{name} ({what})' for name, (what, _) in made.items())}.",
+        f"In {out or own}: {', '.join(f'{got[name].name} ({what})' for name, (what, _) in made.items())}.",
+        *(line for name in made for line in stays((out or own) / name, got[name])),
         f"{many(len(edit.clips), 'clip')} at {float(edit.rate):.5g} frames a second. {many(len(edit.markers), 'marker')} for {told or 'nothing'}.",
     ]
     left = [name for kind, name in names.items() if edit.counts[kind] < sum(e["kind"] == kind and e["data"].get("role") != "scene" for e in events)]

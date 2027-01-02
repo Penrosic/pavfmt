@@ -24,6 +24,7 @@ import av
 import numpy as np
 from PIL import Image
 
+from .film import new, spot, stays
 from .standin import encode
 from .times import when
 from .pack import Pack
@@ -176,10 +177,16 @@ def render(given: str, moments: list[str]) -> str:
     with Page(path) as page:
         if moments:
             return glimpse(page, moments)
-        made, samples = path.with_suffix(".mp4"), page.sound()
+        asked, home, samples = path.with_suffix(".mp4"), pack_of(path), page.sound()
         frames = ((n * 1000 / page.fps, page.frame(n / page.fps)) for n in range(round(page.length * page.fps)))
-        encode(made, (page.width, page.height), page.fps, frames, samples)
-    return f"{made} · {page.length:.2f} s, {page.width}x{page.height}, {page.fps:g} frames a second, {'with' if samples is not None else 'without'} sound"
+        with new(made := spot(asked, home), (".mp4",), home) as part:
+            encode(part, (page.width, page.height), page.fps, frames, samples)
+    return "\n".join([f"{made} · {page.length:.2f} s, {page.width}x{page.height}, {page.fps:g} frames a second, {'with' if samples is not None else 'without'} sound", *stays(asked, made)])
+
+
+def pack_of(page: Path) -> Path | None:
+    """The pack a page lies in. None when it was taken elsewhere."""
+    return next((p for p in page.resolve().parents if (p / "timeline.json").is_file()), None)
 
 
 def glimpse(page: Page, moments: list[str]) -> str:
@@ -192,7 +199,7 @@ def glimpse(page: Page, moments: list[str]) -> str:
     times = [round(round(t * page.fps) / page.fps, 4) for t in times[:MOST]]
     mine = {t: Cell(t * 1000, page.frame(t), 0, note="the page") for t in times}
     first = {}
-    if home := next((p for p in page.path.resolve().parents if (p / "timeline.json").is_file()), None):
+    if home := pack_of(page.path):
         media = Pack(home).media
         wanted = {max(0, int(np.searchsorted(media.times, (page.start + t) * 1000 + 0.5, side="right")) - 1): t for t in mine}
         first = {wanted[f.index]: Cell(wanted[f.index] * 1000, f.image, 0, note="the original") for f in media.frames(pick=set(wanted))}

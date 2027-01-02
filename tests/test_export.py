@@ -233,17 +233,51 @@ def test_no_file_of_the_user_is_overwritten(tmp_path):
     assert (out / "talk.srt").read_text("utf-8") == "put right by hand"
 
 
-def test_the_commands_that_write_into_the_pack_do_not_stand_in_each_others_way(tmp_path, capsys):
+@pytest.fixture
+def talk(tmp_path):
+    """The pack of somebody who says hello."""
     media = film(tmp_path / "talk.mp4", 25, sound="stereo")
-    talk = said("Hello there.", 200)
-    for e in talk:
+    words = said("Hello there.", 200)
+    for e in words:
         e["data"]["language"] = "en"
-    pack = pack_of(media, [*shots(media), *talk], "talk.mp4.pavfmt").folder
-    (pack / "export").mkdir()
-    (pack / "export/talk.xml").write_text("of an earlier version", "utf-8")
-    for line in (["export"], ["captions"], ["export"], ["captions", "--fix", "Hello=Hallo"], ["export"], ["export", "--out", str(pack / "export")]):
-        main([line[0], str(pack), *line[1:]])
-    assert "Hallo there" in (pack / "export/talk.srt").read_text("utf-8") and "<xmeml" in (pack / "export/talk.xml").read_text("utf-8")
+    return pack_of(media, [*shots(media), *words], "talk.mp4.pavfmt").folder
+
+
+def test_the_commands_that_write_into_the_pack_do_not_stand_in_each_others_way(talk):
+    for line in (["export"], ["captions"], ["export"], ["captions", "--fix", "Hello=Hallo"], ["export"], ["export", "--out", str(talk / "export")]):
+        main([line[0], str(talk), *line[1:]])
+    assert sorted(p.name for p in (talk / "export").iterdir()) == ["talk.fcpxml", "talk.srt", "talk.words.srt", "talk.xml"]
+    assert "Hallo there" in (talk / "export/talk.srt").read_text("utf-8")
+
+
+def test_what_somebody_changed_in_the_pack_stays_and_the_new_file_lies_beside_it(talk, capsys):
+    main(["export", str(talk)])
+    (talk / "export/talk.srt").write_text("put right by hand", "utf-8")
+    for _ in range(2):  # the second try takes the place of the first
+        main(["export", str(talk)])
+        told = capsys.readouterr().out
+        assert "talk.srt was there already and may hold somebody's work, so it stays as it is: the new one is talk-2.srt." in told and "talk-2.srt (subtitles)" in told
+    assert (talk / "export/talk.srt").read_text("utf-8") == "put right by hand" and "Hello there" in (talk / "export/talk-2.srt").read_text("utf-8")
+    assert sorted(p.name for p in (talk / "export").iterdir()) == ["talk-2.srt", "talk.fcpxml", "talk.srt", "talk.words.srt", "talk.xml"]
+
+
+def test_a_file_nobody_knows_stays_too_unless_it_says_the_same(talk):
+    """One of an earlier version, which kept no list."""
+    main(["export", str(talk)])
+    (talk / "made.json").unlink()
+    (talk / "export/talk.xml").write_text("of an earlier version, or of somebody", "utf-8")
+    main(["export", str(talk)])
+    assert sorted(p.name for p in (talk / "export").iterdir()) == ["talk-2.xml", "talk.fcpxml", "talk.srt", "talk.words.srt", "talk.xml"]
+    assert (talk / "export/talk.xml").read_text("utf-8") == "of an earlier version, or of somebody"
+
+
+def test_a_pack_that_was_moved_still_knows_its_own_files(talk, tmp_path):
+    main(["export", str(talk)])
+    (tmp_path / "elsewhere").mkdir()
+    for name in ("talk.mp4", "talk.mp4.pavfmt"):
+        (tmp_path / name).rename(tmp_path / "elsewhere" / name)
+    main(["captions", str(tmp_path / "elsewhere/talk.mp4.pavfmt"), "--fix", "Hello=Hallo"])
+    assert not (tmp_path / "elsewhere/talk.mp4.pavfmt/export/talk-2.srt").exists() and "Hallo" in (tmp_path / "elsewhere/talk.mp4.pavfmt/export/talk.srt").read_text("utf-8")
 
 
 @pytest.mark.parametrize("list_of_files", ["[]", "3", "{", ""])

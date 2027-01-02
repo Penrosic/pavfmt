@@ -84,7 +84,13 @@ def test_finished_chapters_are_checked_and_written_into_a_copy(tmp_path, capsys)
     with av.open(str(new)) as made, av.open(video) as old:
         assert [(c["start"] * c["time_base"], c["metadata"]["title"]) for c in made.chapters()] == [(0, "Roots"), (12, "The pot"), (30, "Water")]
         assert [[bytes(p) for p in box.demux() if p.size] for box in (made,)] == [[bytes(p) for p in box.demux() if p.size] for box in (old,)]
-    assert "00:00:12.000 --> 00:00:30.000\nThe pot" in (pack.folder / "export/a.chapters.vtt").read_text("utf-8")
+    web = pack.folder / "export/a.chapters.vtt"
+    assert "00:00:12.000 --> 00:00:30.000\nThe pot" in web.read_text("utf-8")
+    web.write_text("by hand", "utf-8")
+    main(["chapters", video, "0:00 Roots", "0:12 The bowl", "0:30 Water"])
+    told = capsys.readouterr().out
+    assert web.read_text("utf-8") == "by hand" and "the new one is a.chapters-2.vtt" in told and "a.chapters.txt (these lines" in told
+    assert "The bowl" in web.with_name("a.chapters-2.vtt").read_text("utf-8") and "The bowl" in web.with_name("a.chapters.txt").read_text("utf-8")
     for given, says in ((["0:05 A", "0:20 B", "0:40 C"], "has to begin at 0:00"), (["0:00 A", "0:20 B", "0:25 C"], "“B” at 0:20 lasts 0:05"), (["0:00 A", "0:30 B"], "no fewer than 3"), (["Roots"], "not “Roots”"), (["0:00 A", "0:20 B", "0:58 C"], "“C” at 0:58")):
         with pytest.raises(SystemExit, match=says):
             main(["chapters", video, *given])

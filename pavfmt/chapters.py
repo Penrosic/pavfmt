@@ -16,7 +16,7 @@ import av
 
 from .brief import NO_SPACES, UNSURE, shots_of
 from .find import cells
-from .pack import Pack, write
+from .pack import Pack
 from .subtitles import clock as stamp
 from .times import read, told
 from .words import tokens
@@ -166,9 +166,12 @@ def titled(pack: Pack, given: list[str], save: Path | None) -> str:
         raise SystemExit(f"Video platforms take no fewer than {FEWEST} chapters.")
     name, folder = Path(source["file"]).stem, pack.folder / "export"
     text = "\n".join(f"{on_clock(at, length)} {title}" for at, title in rows)
-    write(folder / f"{name}.chapters.txt", text + "\n")
-    write(folder / f"{name}.chapters.vtt", "WEBVTT\n\n" + "\n".join(f"{stamp(at, '.')} --> {stamp(after, '.')}\n{title}\n" for (at, title), (after, _) in pairwise([*rows, (length, "")])))
-    said = [text, f"In {folder}: {name}.chapters.txt (these lines, for the description on a video platform) and {name}.chapters.vtt (for a player on a web page)."]
+    from .film import put, stays
+
+    web = "WEBVTT\n\n" + "\n".join(f"{stamp(at, '.')} --> {stamp(after, '.')}\n{title}\n" for (at, title), (after, _) in pairwise([*rows, (length, "")]))
+    asked = [folder / f"{name}.chapters.txt", folder / f"{name}.chapters.vtt"]
+    got = [put(file, lines, pack.folder) for file, lines in zip(asked, (text + "\n", web))]
+    said = [text, f"In {folder}: {got[0].name} (these lines, for the description on a video platform) and {got[1].name} (for a player on a web page).", *(line for pair in zip(asked, got) for line in stays(*pair))]
     if save:
         from .film import with_chapters
 

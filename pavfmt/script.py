@@ -114,12 +114,14 @@ def words(pack: Pack, files: list[str], sure: bool = False) -> str:
 
 def renewed(pack: Pack) -> list[str]:
     """Writes the captions that were made before again, with the words they have now."""
+    from .film import spot
     from .subtitles import save as write_captions  # which uses this module too
 
     old = [file for kind in ("srt", "vtt", "txt") if (file := pack.folder / "export" / f"{Path(pack.timeline['source']['file']).stem}.{kind}").is_file()]
     for file in old:
         write_captions(pack, file.suffix[1:])
-    return [f"Written anew with these words: {listed([file.name for file in old])}. Files with other names, and videos with captions in them, have the old ones."] if old else []
+    named = [got.name + f" ({file.name} may hold somebody's work and stays as it is)" * (got != file) for file in old for got in [spot(file, pack.folder)]]
+    return [f"Written anew with these words: {listed(named)}. Files with other names, and videos with captions in them, have the old ones."] if old else []
 
 
 def run(job: Job) -> None:

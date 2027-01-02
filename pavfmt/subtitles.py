@@ -11,7 +11,7 @@ from pathlib import Path
 from typing import NamedTuple
 
 from .brief import NO_SPACES, UNSURE, many
-from .pack import Pack, typed, wordless, write
+from .pack import Pack, typed, wordless
 from .times import told as on_clock, within
 from .words import tokens
 
@@ -384,13 +384,14 @@ def save(pack: Pack, kind: str, fixes: list[str] = [], out: Path | None = None, 
     if not cues:
         raise SystemExit(f"{wordless(pack.timeline)} There is nothing to write down: say so to the user.")
     made = {"srt": srt, "vtt": vtt}[kind](cues) if kind in ("srt", "vtt") else transcript(events) if kind == "txt" else ass(cues, size, look, place)
-    if path == out:
-        from .film import new
+    from .film import new, put, stays
 
+    asked = path
+    if path == out:
         with new(path, (path.suffix.lower(),), pack.folder) as half:
             half.write_text(made, "utf-8", newline="\n")
     else:
-        write(path, made)
+        path = put(path, made, pack.folder)
     told = [f"ONLY {' to '.join(map(on_clock, source['part']))} was measured: these captions are for that part, in the times of the whole video. `pavfmt VIDEO` measures the rest."] if "part" in source else []
     if part:
         told.append(f"Only {on_clock(part[0])} to {on_clock(part[1])}, and its times begin at 0, for a video of this part alone.")
@@ -409,6 +410,7 @@ def save(pack: Pack, kind: str, fixes: list[str] = [], out: Path | None = None, 
     poor = [n for n, e in enumerate(words) if e["data"].get("doubt") or e.get("conf", 1) < DOUBT]
     if unsure := [f"{on_clock(words[n]['start'] // 1000 * 1000)} {heard(n).strip(' .,;:!?…，。、')}" for n in sorted(poor, key=lambda n: not words[n]["data"].get("doubt"))]:
         told.append(f"Look over these words, they may be misheard: {', '.join(unsure[:30])}{f' and {len(unsure) - 30} more' if len(unsure) > 30 else ''}. --fix \"as heard=as it should be\" mends them everywhere.")
+    told += stays(asked, path)
     spoken_in = Counter(e["data"].get("language") for e in events if e["kind"] == "speech" for _ in e["data"]["text"].split())
     if len(spoken_in) > 1:
         told.append(f"Several languages are spoken: {', '.join(f'{code} {n / spoken_in.total():.0%}' for code, n in spoken_in.most_common())}. Each caption is in its own, none is translated.")

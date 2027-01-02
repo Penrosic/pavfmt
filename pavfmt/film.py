@@ -6,6 +6,7 @@ import json
 from collections.abc import Callable, Iterable, Iterator
 from contextlib import contextmanager
 from fractions import Fraction
+from itertools import count
 from pathlib import Path
 
 import av
@@ -30,16 +31,51 @@ def made(pack: Path) -> dict:
     return found if isinstance(found, dict) else {}
 
 
+def listed_as(path: Path, pack: Path) -> str:
+    """The name of a file in that list. One in the pack goes by its place there: a pack that was moved still knows its own."""
+    at, home = path.resolve(), pack.resolve()
+    return at.relative_to(home).as_posix() if at.is_relative_to(home) else str(at)
+
+
+def note(path: Path, pack: Path) -> None:
+    write(pack / "made.json", json.dumps(made(pack) | {listed_as(path, pack): stamp(path)}))
+
+
+def untouched(path: Path, pack: Path | None) -> bool:
+    """Whether pavfmt wrote this file from this pack, and nobody has changed it since."""
+    return bool(pack) and made(pack).get(listed_as(path, pack)) == stamp(path)
+
+
 def free(path: Path, pack: Path, ours: bool = False) -> None:
     """Stop where writing would cost somebody his work.
 
     What pavfmt made itself from this `pack`, and nobody has changed since, gives way to the next try. Nothing else does. `ours`: a folder in the pack where only pavfmt writes, so what is not listed comes from an earlier version."""
-    if path.exists() and (known := made(pack).get(str(path.resolve()))) != stamp(path) and not (ours and known is None):
+    if path.exists() and not untouched(path, pack) and not (ours and listed_as(path, pack) not in made(pack)):
         raise SystemExit(f"{path} is there already, and pavfmt did not make it, or somebody has changed it since. Give another name or folder: nothing is overwritten.")
 
 
+def spot(path: Path, pack: Path | None) -> Path:
+    """This name, or where the file that has it may hold somebody's work the next one: talk.srt, talk-2.srt. For places nobody chose: there a refusal would leave him without what he asked for."""
+    names = (path.with_stem(f"{path.stem}-{n}") if n > 1 else path for n in count(1))
+    return next(name for name in names if not name.exists() or untouched(name, pack))
+
+
+def put(path: Path, text: str, pack: Path) -> Path:
+    """A text in the pack, at its `spot`, and the name it got."""
+    same = path.is_file() and path.read_bytes() == text.encode()  # of an earlier version, or put back by somebody: nothing is lost
+    to = path if same else spot(path, pack)
+    write(to, text)
+    note(to, pack)
+    return to
+
+
+def stays(path: Path, got: Path) -> list[str]:
+    """What to tell when a file kept its name."""
+    return [f"{path.name} was there already and may hold somebody's work, so it stays as it is: the new one is {got.name}."] if got != path else []
+
+
 @contextmanager
-def new(path: Path, known: Iterable[str], pack: Path, ours: bool = False) -> Iterator[Path]:
+def new(path: Path, known: Iterable[str], pack: Path | None, ours: bool = False) -> Iterator[Path]:
     """A place to write to that gets its right name when all is done: whoever stops it finds no half file. Only where that is `free`."""
     free(path, pack, ours)
     if path.suffix.lower() not in known or not path.parent.is_dir():
@@ -47,7 +83,8 @@ def new(path: Path, known: Iterable[str], pack: Path, ours: bool = False) -> Ite
     part = path.with_name(f"{path.stem}.part{path.suffix}")
     yield part
     part.replace(path)
-    write(pack / "made.json", json.dumps(made(pack) | {str(path.resolve()): stamp(path)}))
+    if pack:
+        note(path, pack)
 
 
 def film(media: Media, rate: Fraction, parts: Iterable[tuple[int, int]], sound: Iterator[np.ndarray], path: Path, captions: Path | None = None, closer: Callable[[float], tuple[float, float] | None] = lambda ms: None) -> None:

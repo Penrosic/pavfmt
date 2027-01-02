@@ -8,6 +8,7 @@ import json
 import re
 import shutil
 import subprocess
+from types import SimpleNamespace
 
 import av
 import cv2
@@ -16,7 +17,7 @@ import pytest
 from PIL import Image, ImageDraw
 from test_pack import event, timeline
 
-from pavfmt import layers, lettering
+from pavfmt import browser, layers, lettering
 from pavfmt.browser import render
 from pavfmt.build import PLAYER, build
 from pavfmt.cli import main
@@ -164,6 +165,33 @@ def test_too_long_or_no_page_is_said_in_plain_words(tmp_path):
         build(str(pack.folder), "7-9")
     with pytest.raises(SystemExit, match="is no page"):
         render(str(pack.folder), [])
+
+
+@pytest.mark.parametrize("taken_out", [False, True])
+def test_a_film_of_a_page_takes_no_file_of_the_user(tmp_path, monkeypatch, taken_out):
+    class Page(SimpleNamespace):
+        """A browser that shows a page of half a second."""
+
+        def __init__(self, path):
+            super().__init__(path=path, width=160, height=90, fps=10, length=0.5, start=0, sound=lambda: None, frame=lambda t: None)
+
+        __enter__, __exit__ = lambda self: self, lambda self, *_: None
+
+    films = iter([b"first", b"second", b"third"])
+    monkeypatch.setattr(browser, "Page", Page)
+    monkeypatch.setattr(browser, "encode", lambda path, *_: path.write_bytes(next(films)))
+    folder = tmp_path / ("site" if taken_out else "a.mp4.pavfmt/build/html")
+    folder.mkdir(parents=True)
+    (folder / "index.html").touch()
+    if not taken_out:
+        (tmp_path / "a.mp4.pavfmt/timeline.json").write_text("{}", "utf-8")
+    told = [render(str(folder), []) for _ in range(2)]
+    if taken_out:  # without a pack nobody knows whose the first one is
+        assert "the new one is index-2.mp4" in told[1] and (folder / "index.mp4").read_bytes() == b"first"
+        return
+    assert "index-2" not in told[1] and (folder / "index.mp4").read_bytes() == b"second"  # a further try takes its place
+    (folder / "index.mp4").write_bytes(b"cut by somebody")
+    assert "index.mp4 was there already" in render(str(folder), []) and (folder / "index.mp4").read_bytes() == b"cut by somebody" and (folder / "index-2.mp4").read_bytes() == b"third"
 
 
 def test_lines_are_broken_where_their_widths_say():
