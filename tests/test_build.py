@@ -160,6 +160,8 @@ def test_too_long_or_no_page_is_said_in_plain_words(tmp_path):
     pack = made(tmp_path, lambda image, n: image, [])
     with pytest.raises(SystemExit, match="at least 0.2 s"):
         build(str(pack.folder), "0.1-0.2")
+    with pytest.raises(SystemExit, match="only 1.50 s long"):
+        build(str(pack.folder), "7-9")
     with pytest.raises(SystemExit, match="is no page"):
         render(str(pack.folder), [])
 
@@ -167,6 +169,92 @@ def test_too_long_or_no_page_is_said_in_plain_words(tmp_path):
 def test_lines_are_broken_where_their_widths_say():
     assert lettering.broken("across seven real edits", [130, 100]) == ["across seven", "real edits"]
     assert lettering.broken("one / two", [30, 30]) == ["one", "two"]
+
+
+def test_a_title_that_is_there_all_the_time_is_live_on_a_plain_ground(tmp_path, monkeypatch):
+    monkeypatch.setattr(lettering, "faces", lambda: FEW)
+    black = lambda image, n: written(lambda _: 40)(Image.new("RGB", image.size), n)
+    pack = made(tmp_path, black, [words(0)])
+    said = build(str(pack.folder))
+    scene, film = read(pack)
+    assert [t["text"] for t in scene["texts"]] == ["Say more"] and "1 text (“Say more”)" in said
+    assert film[10].mean() < 3
+
+
+def test_a_camera_that_is_none_keeps_nothing_in_the_film(tmp_path):
+    """A card comes in and is told as a tilt as well."""
+    tilt = event("camera", 250, 750, move="tilt_down", amount=90, ease="linear", made_by="unknown", conf=0.9)
+    pack = made(tmp_path, sliding, [slide(), event("appear", 250, 750, id="appear1", box=list(CARD), style="slide"), tilt])
+    build(str(pack.folder))
+    scene, _ = read(pack)
+    assert len(scene["things"]) == 1 and "inFilm" not in scene["things"][0]
+    assert "camera" not in scene["shots"][0]  # nor is it played on a picture of ones own
+
+
+def test_what_was_misread_is_put_right_before_it_is_drawn(tmp_path, monkeypatch):
+    monkeypatch.setattr(lettering, "faces", lambda: FEW)
+    wrong = words(400)
+    wrong["data"]["text"] = "Sav m0re"
+    pack = made(tmp_path, written(lambda n: 40 if n >= 8 else 0), [wrong])
+    assert '--fix "read=as it is"' in build(str(pack.folder))
+    main(["build", str(pack.folder), "--fix", "sav m0re=Say more"])
+    assert [t["text"] for t in read(pack, "html-2")[0]["texts"]] == ["Say more"]
+    with pytest.raises(SystemExit, match="Read were: “Sav m0re”"):
+        build(str(pack.folder), None, ["Summer=Winter"])
+
+
+def test_other_words_take_the_place_of_those_in_the_picture_though_their_font_is_not_known(tmp_path, monkeypatch):
+    monkeypatch.setattr(lettering, "faces", lambda: FEW)
+
+    def odd(image, n):
+        """Letters of thin strokes that no font here has, while the ground goes on."""
+        return cv2.putText(np.array(image), "SABER", (60, 95), cv2.FONT_HERSHEY_SCRIPT_COMPLEX, 1.3, (255, 255, 255), 2, cv2.LINE_AA) if 8 <= n < 24 else image
+
+    sign = words(400)
+    sign["end"] = 1200
+    sign["data"] |= {"text": "SABER", "box": [52, 60, 140, 45], "role": "scene"}
+    pack = made(tmp_path, odd, [sign])
+    assert "0 texts" in build(str(pack.folder))  # as before: it is not the same font
+    main(["build", str(pack.folder), "--instead", "saber=Copper kettles from Ajmer"])
+    scene, film = read(pack, "html-2")
+    (text,) = scene["texts"]
+    assert text["text"] == "Copper kettles from Ajmer" and text["start"] == 0.4 and "words" not in text
+    font = lettering.face(*next(f for f in FEW if lettering.face(*f).getname()[0] == text["font"]))
+    assert font.getlength(text["text"]) * text["size"] / 100 <= W
+    assert np.abs(film[16].astype(int) - GROUND).mean() < 7  # the old words are gone
+    with pytest.raises(SystemExit, match="Read were: “SABER”"):
+        main(["build", str(pack.folder), "--instead", "Katana=Kettle"])
+
+
+@needs_font
+def test_what_lies_over_a_text_after_the_stretch_keeps_it_from_nothing(tmp_path, monkeypatch):
+    monkeypatch.setattr(lettering, "faces", lambda: FEW)
+
+    def later(image, n):
+        image = written(lambda n: 40 if n >= 4 else 0)(image, n)
+        if n >= 22:
+            ImageDraw.Draw(image).rectangle((60, 50, 150, 110), fill=(200, 40, 40))
+        return image
+
+    pack = made(tmp_path, later, [words(200)])
+    assert "0 texts" in build(str(pack.folder)) and "1 text (“Say more”)" in build(str(pack.folder), "0-1")
+
+
+def test_scraps_are_not_told_as_live(tmp_path):
+    letter, spark = words(400), event("appear", 300, 350, id="a1", box=[70, 50, 60, 40], style="cut")
+    letter["data"]["text"] = "A"
+    pack = made(tmp_path, sliding, [letter, spark, event("vanish", 500, 500, id="v1", box=[70, 50, 60, 40], style="cut")])
+    assert "0 texts, 0 things" in build(str(pack.folder))
+
+
+@pytest.mark.skipif(not shutil.which("node"), reason="the player runs in a browser, and node stands in for one")
+def test_a_picture_of_ones_own_fills_the_screen_through_every_move():
+    pan = {"start": 0, "end": 1, "from": {}, "to": {"x": -300}, "ease": "linear", "at": [0, 0]}
+    zoom = {"start": 0, "end": 1, "from": {"scale": 0.8}, "to": {}, "ease": "linear", "at": [500, 250]}
+    shots = [{"start": 0, "end": 2}, {"start": 0, "end": 2, "camera": [pan]}, {"start": 0, "end": 2, "camera": [zoom]}, {"start": 0, "end": 2, "camera": [{"shake": 10, "start": 0, "end": 1}]}]
+    code = f"import {{ cover }} from {json.dumps((PLAYER / 'motion.js').as_uri())}; console.log(JSON.stringify({json.dumps(shots)}.map((s) => cover(s, 1000, 500))))"
+    run = subprocess.run(["node", "--input-type=module", "-e", code], capture_output=True, text=True, check=True)
+    assert json.loads(run.stdout) == ["translate(0.0px, 0.0px) scale(1.0000)", "translate(150.0px, 0.0px) scale(1.3000)", "translate(0.0px, 0.0px) scale(1.2500)", "translate(0.0px, 0.0px) scale(1.0400)"]
 
 
 @pytest.mark.skipif(not shutil.which("node"), reason="the player runs in a browser, and node stands in for one")

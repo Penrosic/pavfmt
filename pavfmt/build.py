@@ -19,7 +19,7 @@ from pathlib import Path
 import numpy as np
 from PIL import Image
 
-from .brief import clock, many, named, span, tell
+from .brief import UNSURE, clock, many, named, span, tell
 from .standin import Film
 from .layers import Layer, Scene, camera_move, move_of
 from .notes import inside
@@ -52,7 +52,7 @@ class Writer:
             join = next((e for e in self.scene.of("transition") if abs(e["start"] - shot["start"]) < 1 and not e["data"]["type"].startswith("fade") and shot["start"] > self.scene.start), None)
             if join:
                 row["join"] = {"type": join["data"]["type"], **({"way": join["data"]["direction"]} if "direction" in join["data"] else {}), "start": self.s(join["start"]), "end": self.s(join["end"])}
-            moves = [camera_move(e) for e in self.scene.cameras if shot["start"] - 1 <= e["start"] < shot["end"] - 1]
+            moves = [camera_move(e) for e in self.scene.cameras if shot["start"] - 1 <= e["start"] < shot["end"] - 1 and made(e)]
             moves = [{"shake": round(m["shake"], 1), "start": self.s(m["start"]), "end": self.s(m["end"])} if "shake" in m else self.move(m) for m in moves if m]
             rows.append(row | ({"camera": moves} if moves else {}))
         return rows
@@ -124,7 +124,7 @@ class Writer:
             media[f"{x.event['id']}.webp"] = picture.getvalue()
             rows.append({"id": x.event["id"], "picture": f"{x.event['id']}.webp", "box": [round(v, 1) for v in x.box], **self.timing(x)})
         for e in self.scene.left:
-            if e["kind"] == "move" and e["data"].get("colour"):
+            if e["kind"] == "move" and e["data"].get("colour") and e["start"] < self.scene.end - 1 and e["end"] > self.scene.start + 1:
                 layer = Layer(e, e["start"], self.scene.shot_at(e["start"])["end"], list(e["data"]["box_to"]), 0, [move_of(e, e["data"]["box_to"])])
                 rows.append({"id": e["id"], "picture": e["data"]["colour"], "box": [round(v, 1) for v in layer.box], **self.timing(layer), "inFilm": True})
         return rows
@@ -134,6 +134,12 @@ class Writer:
         rows = [e for e in self.scene.of("effect", "section", "stop", "silence") if e["start"] >= self.scene.start - 1]
         beats = [self.s(e["start"]) for e in self.scene.of("beat") if e["data"].get("down") and e["start"] >= self.scene.start]
         return [[self.s(e["start"]), tell(e).strip(", ")] for e in rows] + ([["first beat of each bar", beats]] if beats else [])
+
+
+def made(e: dict) -> bool:
+    """Is this a move that the edit gives to a picture, and not one of the hand that held the camera?"""
+    d = e["data"]
+    return e.get("conf", 1) >= UNSURE and (d.get("made_by", "edit") == "edit" or d["made_by"] == "unknown" and d["move"].startswith("zoom"))
 
 
 def script(scene: dict) -> str:
@@ -214,16 +220,49 @@ def page(scene: str, media: dict[str, bytes], name: str, rights: str) -> str:
 
 
 def free(folder: Path) -> Path:
-    """A folder that is not there yet: somebody may have worked in the last one."""
-    return next(p for p in (folder.with_name(folder.name + (f"-{n}" if n else "")) for n in (0, *range(2, 1000))) if not p.exists())
+    """A new folder: somebody may have worked in the last one."""
+    for n in (0, *range(2, 1000)):
+        try:
+            (new := folder.with_name(folder.name + (f"-{n}" if n else ""))).mkdir(parents=True)
+            return new
+        except FileExistsError:
+            continue
+    raise SystemExit(f"There are too many projects in {folder.parent}. Delete some.")
 
 
-def build(given: str, stretch: str | None = None) -> str:
+def meant(events: list[dict], given: list[str], option: str) -> dict[str, str]:
+    """What is wanted for which text, each given as read=new. Spaces, signs and capitals of what was read do not count."""
+    plain = lambda text: re.sub(r"\W", "", text).casefold()
+    texts = [e for e in events if e["kind"] == "text"]
+    found = {}
+    for one in given:
+        read, _, new = (part.strip() for part in one.partition("="))
+        hit = [e for e in texts if plain(read) and plain(e["data"]["text"]) == plain(read)]
+        if not new or not hit:
+            known = ", ".join(dict.fromkeys(f"“{named(e['data']['text'])}”" for e in texts[:40]))
+            raise SystemExit(f"{option} {one}: give the whole text as it was read and then the new one, such as \"Sumer sale=Summer sale\". Read were: {known or 'none'}.")
+        found |= {e["id"]: new for e in hit}
+    return found
+
+
+def mended(events: list[dict], fixes: list[str], instead: list[str]) -> list[dict]:
+    """The events with texts put right, and with the words that the user wants to see instead."""
+    right = meant(events, fixes, "--fix")
+    events = [e | {"data": {k: v for k, v in e["data"].items() if k != "words"} | {"text": right[e["id"]]}} if e["id"] in right else e for e in events]
+    other = meant(events, instead, "--instead")
+    return [e | {"data": e["data"] | {"instead": other[e["id"]]}} if e["id"] in other else e for e in events]
+
+
+def build(given: str, stretch: str | None = None, fixes: list[str] = (), instead: list[str] = ()) -> str:
     pack = Pack.open(given)
+    pack.timeline = pack.timeline | {"events": mended(pack.timeline["events"], fixes, instead)}
     if "part" in pack.timeline["source"]:
         raise SystemExit(f"{pack.folder} holds only a part of its video. This command needs all of it: pavfmt VIDEO")
     source, media = pack.timeline["source"], pack.media
-    start, end = inside(pack, *when(stretch)) if stretch else (0.0, source["duration"])
+    start, end = when(stretch) if stretch else (0.0, source["duration"])
+    if start >= source["duration"]:
+        raise SystemExit(f"{source['file']} is only {clock(source['duration'])} s long. Give a stretch inside it, such as 0-{min(source['duration'] / 1000, 5):.0f}.")
+    start, end = inside(pack, start, end)
     if end - start > LONGEST:
         raise SystemExit(f"{(end - start) / 1000:.0f} s are too long for one project. Give a stretch of up to {LONGEST / 1000:.0f} s, such as: pavfmt build PACK 10-40")
     if end - start < 200:
@@ -232,7 +271,6 @@ def build(given: str, stretch: str | None = None) -> str:
     scene = Scene(pack, start, end)
     film = Film(scene)
     folder = free(pack.folder / "build" / "html")
-    folder.mkdir(parents=True)
     film.write(folder / "film.mp4")
     writer = Writer(scene, film)
     held = {"film.mp4": (folder / "film.mp4").read_bytes()} | stills(writer)
@@ -259,10 +297,17 @@ def report(folder: Path, scene: Scene, told: dict, files: dict) -> str:
     rows = files["index.html"].split("\n")
     first, last = rows.index("const scene = {") + 1, rows.index("};") + 1
     lines.append(f"Read and change only lines {first} to {last}, the `scene`. From line {next(n for n, row in enumerate(rows, 1) if row.startswith('window.ready'))} on the file holds pictures and sound as text: never print them.")
-    lines.append(f"Drawn live: {many(len(live[0]), 'text')}, {many(len(live[1]), 'thing')} cut out of the picture with their moves.")
+    words = ", ".join(f"“{named(x.words['text'] if x.wished else x.event['data']['text'])}”" for x in live[0][:12]) + f" and {len(live[0]) - 12} more" * (len(live[0]) > 12)
+    cut = ", ".join(f"{x.event['id']} at {x.box[0]:.0f},{x.box[1]:.0f}, {x.box[2]:.0f}x{x.box[3]:.0f} px" for x in live[1][:6]) + f" and {len(live[1]) - 6} more" * (len(live[1]) > 6)
+    lines.append(f"Drawn live, yours to change: {many(len(live[0]), 'text')}{f' ({words})' * bool(words)}, {many(len(live[1]), 'thing')} cut out of the picture with their moves{f' ({cut})' * bool(cut)}.")
+    if new := [x for x in live[0] if x.wished]:
+        lines.append(f"With other words: {', '.join(dict.fromkeys(named(x.words['text']) for x in new))}, in the font here that is nearest. Look at it: what was behind the old words is partly guessed.")
+    if gone := [e for e in baked if "instead" in e["data"]]:
+        lines.append(f"Could not be taken out: {', '.join(named(e['data']['text']) for e in gone)}. Give its shot a `src` of your own and write the new words into `texts`.")
     if baked:
         names = ", ".join(f"{named(e['data']['text'])} {span(e)}" for e in baked[:6])
         lines.append(f"Still part of the picture, because they could not be taken out cleanly: {names}{f' and {len(baked) - 6} more' if len(baked) > 6 else ''}.")
+        lines.append('A text that was misread cannot be drawn. Compare these with the picture, and build again with what was misread put right: --fix "read=as it is"')
     if not live[0] and not live[1]:
         lines.append("So there is hardly anything to change in it. To draw it anew from the measured numbers: pavfmt help rebuild")
     lines.append("The rest is the original as a stand-in. Give a shot a `src` of your own and it is gone. Nobody may publish a copy of what is not theirs: tell the user.")

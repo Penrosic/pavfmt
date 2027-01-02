@@ -80,8 +80,14 @@ class Layer:
     spoken: list[dict] = field(default_factory=list)  # its words with their times, where they come one by one
     plates: dict[str, Plate] = field(default_factory=dict)  # what is behind it in each shot
     sources: dict[str, list[Look]] = field(default_factory=dict)  # the frames that showed it
+    grounds: dict[str, np.ndarray] = field(default_factory=dict)  # its colour, where all around the layer is of one and nothing ever showed what is behind
     look: Look | None = None  # the frame on which it rests
     good: bool = True  # it can be drawn live
+
+    @property
+    def wished(self) -> bool:
+        """The user wants other words there: then it is taken out as well as it can be, and nobody can hold the font against the original."""
+        return "instead" in self.event["data"]
 
     @property
     def text(self) -> bool:
@@ -153,7 +159,7 @@ class Scene:
         self.left: list[dict] = []  # moves that stay in the film
         found = self.texts()
         found += self.things()
-        self.layers = [x for x in found if x.start < end - 1 and x.end > start + 1]
+        self.layers = [x for x in found if x.start < end - 1 and x.end > start + 1 and worth(x)]
         self.others = [x for x in found if x not in self.layers]  # not in the stretch, but they hide what is behind those that are
 
     def of(self, *kinds: str, around: bool = False) -> list[dict]:
@@ -179,7 +185,7 @@ class Scene:
         for e in self.of("text", around=True):
             d, shot = e["data"], self.shot_at(e["start"])
             comes, goes = e["start"] > shot["start"] + 100, e["end"] < shot["end"] - 100
-            if d.get("role") not in LAID and not (d.get("role") == "ui" and (comes or goes)) or "counts" in d or "scrolls" in d:
+            if "instead" not in d and (d.get("role") not in LAID and not (d.get("role") == "ui" and (comes or goes)) or "counts" in d) or "scrolls" in d:
                 continue
             into, out = ({"style": d.get(side, "cut"), "lasts": d.get(f"{side}_ms", 0)} for side in ("enter", "exit"))
             layer = Layer(e, e["start"], e["end"], list(d["box"]), 0, enter=into, exit=out)
@@ -208,7 +214,7 @@ class Scene:
             if begun < here[1] and done > here[0]:
                 begun, done = max(begun, here[0]), min(done, here[1])
             words = [w for w in d.get("words") or [] if w["start"] < self.end]
-            if words and max(w["start"] for w in words) < done - 2 * self.tick:  # one that comes when the text leaves was misread
+            if "instead" not in d and words and max(w["start"] for w in words) < done - 2 * self.tick:  # one that comes when the text leaves was misread
                 layer.spoken = words
             layer.rest = (max([begun, *(w["start"] for w in layer.spoken)]) + done) / 2
             found.append(layer)
@@ -262,6 +268,11 @@ class Scene:
             open_.append(layer)
             found.append(layer)
         return found
+
+
+def worth(x: Layer) -> bool:
+    """Is there something in it that anybody would change? A single letter is a piece of a word that was not read, and what is gone at once is a spark."""
+    return x.wished or sum(c.isalnum() for c in x.event["data"]["text"]) > 1 if x.text else x.end - x.start >= 300
 
 
 def move_of(e: dict, rest: list[float], turned: float = 0) -> dict:

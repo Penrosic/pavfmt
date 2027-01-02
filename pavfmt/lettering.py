@@ -137,7 +137,7 @@ def choose(prints: list[Print]) -> None:
     used: list[tuple[str, int]] = []
     sure = lambda p: p.font.error <= good(p.main[0]) and (len(p.main[1]) > 7 or p.font.error < 0.02)  # a short word fits many fonts
     for p in sorted(prints, key=lambda p: -len(p.main[1])):
-        p.font = match(*p.main, used)
+        p.font = match(*p.main, used) or (min(filter(None, (fit(*p.main, f, len(p.main[1]) > 1) for f in faces())), default=None) if p.layer.wished else None)
         if p.font and sure(p) and p.font.face not in used:
             used.append(p.font.face)
     unsure = [p for p in prints if p.font and not sure(p)]
@@ -308,6 +308,8 @@ class Print:
             across = np.flatnonzero((ink[top:bottom] > 0.5).any(0))
             self.lines.append((int(across[0]), top, int(across[-1]) + 1, bottom))
         words = broken(d["text"], [right - left for left, _, right, _ in self.lines])
+        if layer.wished and self.lines and len(words) != len(self.lines):
+            words = ["".join(part) or "x" for part in np.array_split(list(d["text"]), len(self.lines))]
         if self.lines and len(words) == len(self.lines):
             self.words = words
             self.long = max(range(len(words)), key=lambda i: len(words[i]))
@@ -316,7 +318,7 @@ class Print:
 
     def write(self, width: int) -> bool:
         """Put down for the scene how it is set, if the font that was found is close enough. The video is `width` wide."""
-        if not self.font or self.font.error > self.most:
+        if not self.font or self.font.error > self.most and not self.layer.wished:
             return False
         k, n, lines, layer = self.k, self.long, self.lines, self.layer
         bold, edge = outline(self.crop, self.ink)
@@ -351,6 +353,11 @@ class Print:
             "bold": bold / k + 2,  # px around its letters that are part of it
             "reach": max(bold / k + 0.3 * size, reach / k + 3),  # px around its box that may be
         }
+        if layer.wished:
+            new = layer.event["data"]["instead"].replace(" / ", "\n")
+            wide, room = max(font.length(s) / k for s in new.split("\n")), {"center": 2 * min(layer.words["x"], width - layer.words["x"]), "left": width - layer.words["x"], "right": layer.words["x"]}[align]
+            less = min(1, 0.96 * room / max(wide, 1))
+            layer.words = {key: v for key, v in layer.words.items() if key != "spacing"} | {"text": new, "size": size * less} | ({"leading": leading * less or 1.2 * size * less} if "\n" in new else {})
         left, top, right, bottom = min(l[0] for l in lines), lines[0][1], max(l[2] for l in lines), lines[-1][3]
         layer.marks = self.ink[top:bottom, left:right] > 0.5
         layer.corner = np.array([x0 + left, y0 + top], float)

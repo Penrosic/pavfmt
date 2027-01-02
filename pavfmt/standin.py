@@ -86,6 +86,11 @@ class Plate:
         self.known |= clear
         return bool(fresh.any())
 
+    def fill(self, colour: np.ndarray) -> None:
+        """Where nobody ever saw what is behind, it is of this colour."""
+        self.image[~self.known] = colour
+        self.known[:] = True
+
     def done(self) -> bool:
         """Close the gaps. False when too little was ever seen, or when it is never twice the same."""
         if self.known.mean() < 0.3 or self.rough and median(self.rough) > STILL:
@@ -147,7 +152,7 @@ class Film:
         if not moves and ("sway" not in d or d.get("made") in ("graphics", "page")):
             return np.zeros(4)
         step, trust = _fit(one, two)
-        return step if trust > 0.5 else None
+        return step if trust > 0.5 else np.zeros(4) if stays(one.image, two.image) else None
 
     def lasts(self, layer: Layer, t: float) -> bool:
         """Is anything of it on screen, or might be? What comes little by little has begun before it is seen."""
@@ -182,12 +187,14 @@ class Film:
         for x in layers:
             self.back(x, shot, looks, all_)
         drop = [x for x in layers if a <= x.rest <= b and not self.fits(x, shot, looks)]
-        while drop:  # what stays in the picture may hide another, which then must stay there too
+        while True:  # what stays in the picture may hide another, which then must stay there too
             for x in drop:
                 scene.layers.remove(x)
                 scene.left.append(x.event)
             layers = [x for x in layers if x not in drop]
-            drop = [x for x in layers if x.image is not None and not self.free_to_see(x, shot, looks, layers)]
+            drop = [x for x in layers if x.image is not None and not x.wished and not self.free_to_see(x, shot, looks, layers)]
+            if not drop:
+                break
         for look in looks:
             look.image = None
 
@@ -230,9 +237,17 @@ class Film:
                 used.append(x)
             if plate.known.all() and len(plate.rough) > 2:
                 break
+        if plate.known.mean() < 0.3 and layer.text and (colour := self.ground(layer, looks)) is not None:
+            layer.grounds[shot["id"]] = colour
+            plate.fill(colour)
         if plate.done():
             layer.plates[shot["id"]] = plate
             layer.sources[shot["id"]] = used
+
+    def ground(self, layer: Layer, looks: list[Look]) -> np.ndarray | None:
+        """What is behind a text that is there all the time, where all around it is of one colour."""
+        rest = min(looks, key=lambda x: abs(x.ms - layer.rest), default=None)
+        return rest and even(rest.image, self.near.box(layer, rest.ms, 0.3 * layer.event["data"]["height"]))
 
     def fits(self, layer: Layer, shot: dict, looks: list[Look]) -> bool:
         """Cut it out where it rests. Is the original there again when it is drawn from the numbers?"""
@@ -242,10 +257,11 @@ class Film:
         layer.rest, layer.look = rest.ms, rest
         plate = layer.plates.get(shot["id"])
         if not plate:
-            return layer.text and self.steady(layer, looks)
+            return layer.text and (layer.wished or self.steady(layer, looks))
         told = list(layer.box)
         if not self.cut(layer, self.near, rest.image, plate.at(rest.path, (0, 0, self.near.width, self.near.height))):
-            return False
+            layer.box = told
+            return layer.wished
         if layer.moves:
             self.settle(layer, shot, looks)
         self.arrive(layer, shot)
@@ -261,7 +277,7 @@ class Film:
         score, layer.camera = max(tries)
         layer.seat = unseen(layer.box, self.scene.view(rest.ms)) if layer.camera else layer.box
         layer.box = told
-        return score > EXPLAINED
+        return score > EXPLAINED or layer.wished
 
     def cut(self, layer: Layer, screen: Screen, image: np.ndarray, behind: np.ndarray, corner: tuple[int, int] = (0, 0)) -> bool:
         """Its picture with a mask, from how the frame differs from what is behind it. The box becomes that of the cut-out."""
@@ -471,7 +487,7 @@ class Film:
         """Does nothing that stays in the picture ever lie over it? Live layers are drawn above all of that."""
         box, layer.box = layer.box, layer.seat
         over = [x for x in layers if x is not layer]
-        wrong = [self.apart(layer, shot, x, over=over)[2] for x in looks if layer.there(x.ms) == 1 and x.ms >= layer.rest and not any(m["start"] < x.ms < m["end"] for m in layer.moves)]
+        wrong = [self.apart(layer, shot, x, over=over)[2] for x in looks if layer.there(x.ms) == 1 and layer.rest <= x.ms < self.scene.end and not any(m["start"] < x.ms < m["end"] for m in layer.moves)]
         layer.box = box
         return max(wrong, default=0) < min(wrong, default=0) + 0.12
 
@@ -512,6 +528,8 @@ class Film:
                 for look in x.sources[shot]:  # the nearest first
                     if found := parts.pop((id(x), shot, look.index), None):
                         x.plates[shot].add(*found)
+                if shot in x.grounds:
+                    x.plates[shot].fill(x.grounds[shot])
                 if not x.plates[shot].done():
                     del x.plates[shot]
             plate, x.good = x.plates.get(scene.shot_at(x.rest)["id"]), False
@@ -609,6 +627,25 @@ def encode(path: Path, size: tuple[int, int], fps: float, frames: Iterable[tuple
                 part.sample_rate, part.pts = 48000, n
                 box.mux(track.encode(part))
             box.mux(track.encode())
+
+
+def stays(one: np.ndarray, two: np.ndarray) -> bool:
+    """Does most of what is to be seen in one picture stand in the same place in the other? Then the camera stood still, though much came or went."""
+    ink = cv2.morphologyEx(one, cv2.MORPH_GRADIENT, np.ones((3, 3), np.uint8)) > 20
+    same = cv2.absdiff(one, two) < 10
+    return float((same[ink] if ink.sum() > 50 else same).mean()) > 0.5  # where hardly anything is to be seen, all of it counts
+
+
+def even(image: np.ndarray, box: tuple[int, int, int, int], rim: int = 6) -> np.ndarray | None:
+    """The one colour all around a box, if there is one."""
+    x, y, w, h = box
+    part = image[max(0, y - rim) : y + h + rim, max(0, x - rim) : x + w + rim]
+    edge = np.ones(part.shape[:2], bool)
+    edge[min(y, rim) : min(y, rim) + h, min(x, rim) : min(x, rim) + w] = False
+    if edge.sum() < 100:
+        return None
+    colour = np.median(part[edge], 0)
+    return colour if np.percentile(np.abs(part[edge] - colour).max(1), 95) <= STILL else None
 
 
 def bounds(m: np.ndarray, box: list[float], pad: float = 0) -> np.ndarray:

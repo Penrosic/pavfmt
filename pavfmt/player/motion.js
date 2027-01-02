@@ -146,6 +146,29 @@ export function camera(shot, t) {
     .join(" ");
 }
 
+/** How a picture of one's own has to be enlarged and shifted so that it fills the screen at every moment of these camera moves: a CSS transform about its middle. */
+export function cover(shot, width, height) {
+  const seen = [[0, width], [0, height]];
+  const moves = shot.camera || [];
+  const shake = Math.max(0, ...moves.map((m) => m.shake || 0));
+  for (let i = 0; i <= 60; i++) {
+    const t = between(shot.start, shot.end, i / 60);
+    for (const corner of [[0, 0], [width, 0], [0, height], [width, height]]) {
+      // where on the picture a corner of the screen lies
+      const at = moves.filter((m) => !m.shake).reduce(([a, b], m) => {
+        const { x, y, scale, turn } = pose({ moves: [m] }, t);
+        const [cx, cy] = m.at;
+        const [u, v, back] = [(a - cx - x) / scale, (b - cy - y) / scale, (-turn * Math.PI) / 180];
+        return [u * Math.cos(back) - v * Math.sin(back) + cx, u * Math.sin(back) + v * Math.cos(back) + cy];
+      }, corner);
+      at.forEach((v, k) => (seen[k] = [Math.min(seen[k][0], v), Math.max(seen[k][1], v)]));
+    }
+  }
+  const [x, y] = [(seen[0][0] + seen[0][1] - width) / 2, (seen[1][0] + seen[1][1] - height) / 2];
+  const scale = Math.max((seen[0][1] - seen[0][0] + 2 * shake) / width, (seen[1][1] - seen[1][0] + 2 * shake) / height);
+  return `translate(${x.toFixed(1)}px, ${y.toFixed(1)}px) scale(${scale.toFixed(4)})`;
+}
+
 const WAY = { left: [-1, 0], right: [1, 0], up: [0, -1], down: [0, 1] };
 
 /** CSS of the shot that comes (`into`) and of the one that goes, while a join is under way. */

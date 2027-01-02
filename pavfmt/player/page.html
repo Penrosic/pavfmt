@@ -51,7 +51,7 @@ async function start(media) {
     const box = live && put(stage, "div", {}, { className: "shot" });
     const view = box && put(box, "div");
     const still = (when) => files[`${shot.id}-${when}.webp`] && put(view, "img", {}, { src: files[`${shot.id}-${when}.webp`] });
-    const picture = box && shot.src ? put(view, isFilm(shot.src) ? "video" : "img", { width: "100%", height: "100%", objectFit: "cover" }, { src: shot.src, muted: true }) : null;
+    const picture = box && shot.src ? put(view, isFilm(shot.src) ? "video" : "img", { width: "100%", height: "100%", objectFit: "cover", transform: cover(shot, width, height) }, { src: shot.src, muted: true }) : null;
     return { shot, next, box, view, picture, first: box && !shot.src && still("first"), last: box && !shot.src && still("last") };
   });
   const layers = [...scene.things, ...scene.texts].map((layer) => {
@@ -72,6 +72,7 @@ async function start(media) {
 
   function draw(t) {
     const now = shotAt(t);
+    if (film) film.style.visibility = now.src ? "hidden" : "";
     for (const { shot, next, box, view, picture, first, last } of shots) {
       if (!box) continue;
       const coming = shot.join && t < shot.join.end && t > shot.join.start - 0.001 ? shot.join : null;
