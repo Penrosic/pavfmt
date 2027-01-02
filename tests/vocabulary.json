@@ -96,5 +96,6 @@
 {"kind": "shot", "track": "picture", "start": 8437, "end": 9337, "conf": 1.0, "data": {"n": 11, "setup": 11, "brightness": 1, "colours": ["#030303", "#2c2c2c"], "movement": "some", "living": 0.13, "faces": 0, "grey": "plain", "stirs": [47722, 47867, 47867, 47900]}},
 {"kind": "move", "track": "picture", "start": 8525, "end": 9425, "conf": 0.5, "data": {"box_from": [68, 162, 32, 27], "box_to": [88, 161, 36, 31], "ease": "linear", "scale": 1.13, "cut_off": true, "curve": ["linear"], "seen": [72086, 76528], "off": 0.2, "colour": "#131313"}},
 {"kind": "vanish", "track": "picture", "start": 8612, "end": 8612, "conf": 0.5, "data": {"box": [240, 103, 80, 83], "style": "fade", "colour": "#121212"}},
-{"kind": "effect", "track": "sound", "start": 1000, "end": 3200, "conf": 0.97, "data": {"shape": "other", "band": [200, 5000], "level": 14, "strokes": [1000, 1370, 1740, 2110, 2480, 2850], "count": 6, "every": 370}}
+{"kind": "effect", "track": "sound", "start": 1000, "end": 3200, "conf": 0.97, "data": {"shape": "other", "band": [200, 5000], "level": 14, "strokes": [1000, 1370, 1740, 2110, 2480, 2850], "count": 6, "every": 370}},
+{"kind": "unread", "track": "text", "start": 200, "end": 1240, "conf": 0.55, "data": {"text": "trains st0p", "box": [100.0, 30.0, 80.0, 12.0], "height": 12, "best": 400.0}}
 ]

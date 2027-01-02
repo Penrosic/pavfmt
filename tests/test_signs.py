@@ -4,7 +4,7 @@ import numpy as np
 import pytest
 
 from pavfmt import brief
-from pavfmt.signs import LINE, MOST, WIDE, Sign, board, cut, meet, signs, unread
+from pavfmt.signs import LINE, MOST, WIDE, Sign, board, cut, signs
 
 
 def text(start, end, box, words="KETTLE", conf=0.99, role="title", height=None, **data) -> dict:
@@ -35,6 +35,12 @@ def test_print_in_the_scene_is_cut_from_the_frame_it_was_read_in():
     shirt, bag = text(1000, 4000, (100, 100, 200, 20), role="scene", best=3200), text(1000, 4000, (100, 125, 200, 20), role="scene", best=1400)
     assert [(s.ms, s.box) for s in chosen(shirt, bag)] == [(1400, (50, 101, 350, 169)), (3200, (50, 76, 350, 144))]  # the camera moves between: their boxes do not belong together. What was read may be a piece: more is shown
     assert len(chosen(shirt, bag | {"data": bag["data"] | {"best": 3200}})) == 1
+
+
+def test_lettering_that_is_told_as_not_read_gets_a_sign_at_any_size():
+    gap = {"kind": "gap", "track": "text", "start": 0, "end": 2000, "conf": 1, "data": {"what": "lettering in another script, not read", "box": [300, 300, 400, 90], "height": 90, "best": 500.0}}
+    (found,) = chosen(gap, {**gap, "data": {"what": "12 lines too small to read"}})
+    assert found.ms == 500 and found.tall == 90
 
 
 def test_a_line_that_is_seen_beside_a_larger_sign_needs_no_place_of_its_own():
@@ -74,23 +80,7 @@ def test_the_brief_says_what_the_page_is_for():
     assert "- sheets/signs.webp: open it with them." in told and "117 tokens" in told
 
 
-def test_print_that_no_text_tells_is_shown_where_it_was_found():
-    corners = lambda x, y, wide, high: np.float32([[x, y], [x + wide, y], [x + wide, y + high], [x, y + high]])
-    lines = [(corners(100, 100, 200, 20), "HARBOUR CAFE", 0.9), (corners(100, 300, 200, 20), "trains stop", 0.7), (corners(100, 324, 150, 20), "at Elm St", 0.4)]
-    lines += [(corners(500, 300, 200, 20), "OPEN DAILY", 0.9), (corners(800, 300, 200, 60), "LARGE", 0.9), (corners(800, 600, 200, 20), "qwzt", 0.2), (corners(800, 100, 200, 7), "tiny one", 0.9)]
-
-    class Reader:
-        find = lambda self, bgr, ratio: [at for at, *_ in lines]
-        read = lambda self, crops, model: [(words, sure, None) for _, words, sure in lines]
-
-    told = {"events": [text(0, 5000, (90, 95, 220, 30), "HARB0UR", 0.7), text(0, 5000, (500, 600, 200, 20), "Open daily")]}
-    (found,) = unread(Reader(), np.zeros((720, 1280, 3), np.uint8), 1000.0, told, 0.25)
-    assert found.text == "trains stop at Elm St" and found.start == found.end == 1000 and found.box == (80, 288, 320, 356)
-
-
-def test_unread_print_that_stays_is_one_sign_with_its_best_picture():
-    sign = lambda ms, conf, words="trains stop": Sign(ms, ms, ms, (0, 0, 300, 20), 20, conf, words)
-    seen = []
-    for before, new in ((-1, sign(1000, 0.5)), (1000, sign(2000, 0.8)), (2000, sign(3000, 0.6, "tra1ns stop")), (3500, sign(4000, 0.9))):
-        meet(seen, new, noise(int(new.ms)), before)
-    assert [(s.start, s.end, s.ms) for s, _ in seen] == [(1000, 3000, 2000), (4000, 4000, 4000)] and np.array_equal(seen[0][1], noise(2000))
+def test_print_that_nobody_could_read_gets_a_sign_when_the_pages_make_it_small():
+    unread = lambda box, words: {"kind": "unread", "track": "text", "start": 1000, "end": 1040, "conf": 0.6, "data": {"text": words, "box": list(box), "height": box[3], "best": 1000.0}}
+    (found,) = chosen(unread((100, 300, 200, 20), "trains stop"), unread((800, 300, 200, 60), "LARGE"))
+    assert found.text == "trains stop" and found.ms == 1000

@@ -17,6 +17,7 @@ from dataclasses import dataclass, field, replace
 from difflib import SequenceMatcher
 from functools import cache, cached_property, lru_cache, wraps
 from hashlib import sha256
+from itertools import takewhile
 from unicodedata import normalize
 
 import cv2
@@ -43,6 +44,7 @@ LINES = 1080  # short side texts are read at. Four times the pixels cost four ti
 GATE = 270  # short side strokes are compared at
 FOLLOW = 540  # short side small lines are followed at. Letters of READABLE px or more in the scan's copies need no more
 READABLE = 2.5
+FAINT = 9  # px: lower lines stay unreadable when they are enlarged
 QUIET = 2.2  # largest change of a 15 px block between two frames that still leaves every letter as it was
 SURE = 0.8
 LATIN = str.maketrans("ΑΒΕΖΗΙΚΜΝΟΡΤΥΧΛ∧АВЕКМНОРСТУХаеорсух", "ABEZHIKMNOPTYXAAABEKMHOPCTYXaeopcyx")  # Greek and Cyrillic letters, a sign of logic, and what they look like
@@ -140,6 +142,7 @@ class Reader:
         self.kept = kept
         self.warnings: list[str] = []
         self.glimpsed: list[float] = []  # when there was something like small print that could not be read
+        self.found: list[tuple[float, list[tuple[np.ndarray, str, float]]]] = []  # of each frame looked at: box, text and confidence of every line, told later or not
         self.asked: list[tuple[float, np.ndarray, np.ndarray, Reading]] = []  # when, where and what the better readers were asked, and their answer
 
     @cached_property
@@ -156,7 +159,7 @@ class Reader:
     def again(self) -> Reader:
         """The same models for another stretch of the video. What it reads must not hang on what the others happened to read first."""
         other = copy.copy(self)
-        other.net, other.asked, other.glimpsed, other.vain, other.hopeless = self.net, [], [], VAIN // 2, 0
+        other.net, other.asked, other.glimpsed, other.found, other.vain, other.hopeless = self.net, [], [], [], VAIN // 2, 0
         return other
 
     @answered_once(lambda answer: [np.float32(corners) for corners in answer])
@@ -276,7 +279,53 @@ def texts(job: Job, reader: Reader) -> list[Event]:
         job.warnings.append(f"{len(extra)} small labels on crowded screens are left out: the largest and longest-lived {room} are kept.")
     if not events:
         job.absent.append(_nothing_read(len(moments), [ms + job.media.offset for ms in reader.glimpsed]))
-    return events
+    return events + unread(reader.found, events, job.media.frame_ms)
+
+
+def unread(seen: list[tuple[float, list[tuple[np.ndarray, str, float]]]], events: list[Event], frame_ms: float) -> list[Event]:
+    """Print that was found and that no text tells: where it stands in its best frame, and how long it was seen. A reader with eyes may make it out."""
+    from .signs import alike, together
+
+    found: list[Event] = []
+    begins, ends = np.array([e.start for e in events]) - 2000, np.array([e.end for e in events]) + 2000
+    before = -1.0
+    for ms, lines in seen:
+        near = [events[n] for n in np.flatnonzero((begins <= ms) & (ms <= ends))]
+        known = {w for e in near for w in re.findall(r"\w{3,}", e.data["text"].lower())}
+        told = [np.array([a, b, a + w, b + h]) for e in near if e.start - 500 <= ms <= e.end + 500 and e.data["role"] != "scene" and "path" not in e.data or abs(ms - e.data["best"]) < 100 for a, b, w, h in [e.data["box"]]]
+        letters = lambda words: sum(map(str.isalnum, words))
+        rest = [(box, words, conf) for box, words, conf in lines if box[3] - box[1] >= FAINT and letters(words) and conf >= (0.3 if letters(words) > 2 else 0.6)]
+        rest = [x for x in rest if not any(_covered(x[0], box) > 0.5 for box in told) and not any(alike(x[1], e.data["text"], 0.6) for e in near) and not _mostly(x[1], known)]
+        for group in together(np.array([x[0] for x in rest]), [x[0][3] - x[0][1] for x in rest]) if rest else []:
+            boxes, read, sure = zip(*(rest[n] for n in group))
+            words, conf = " ".join(read), min(0.9, float(np.mean(sure)))  # no second look agreed
+            if max(sure) < 0.5 or letters(words) < 3:  # texture often looks like a letter or two
+                continue
+            x0, y0, x1, y1 = *np.min(boxes, 0)[:2], *np.max(boxes, 0)[2:]
+            data = {"text": words, "box": [round(float(v), 1) for v in (x0, y0, x1 - x0, y1 - y0)], "height": round(float(np.median([b[3] - b[1] for b in boxes]))), "best": round(ms, 1)}
+            x, y, w, h = data["box"]
+            stays = lambda a, b, c, d: min(a + c, x + w) - max(a, x) > 0.5 * min(c, w) and min(b + d, y + h) - max(b, y) > 0.5 * min(d, h)
+            lately = takewhile(lambda e: e.start > ms - 60_000, reversed(found))
+            old = next((e for e in lately if (e.end == before + frame_ms or stays(*e.data["box"])) and alike(e.data["text"], words, 0.6)), None)
+            if not old:
+                found.append(Event("text", "unread", ms, ms + frame_ms, conf, by="text", data=data))
+            else:
+                old.end = ms + frame_ms
+                if conf > old.conf:
+                    old.conf, old.data = conf, data
+        before = ms
+    return found
+
+
+def _mostly(line: str, known: set[str]) -> bool:
+    """Whether at least half of its letters are in words that are known, or nearly so."""
+    words = re.findall(r"\w+", line.lower())
+    return sum(len(w) for w in words if w in known or any(_near(w, k) for k in known)) * 2 >= sum(map(len, words))
+
+
+@lru_cache(20_000)
+def _near(one: str, two: str) -> bool:
+    return len(one) > 2 and 2 * abs(len(one) - len(two)) <= min(len(one), len(two)) and SequenceMatcher(None, one, two, autojunk=False).ratio() >= 0.7
 
 
 def _nothing_read(looks: int, glimpsed: list[float]) -> str:
@@ -385,14 +434,16 @@ def look_all(job: Job, reader: Reader) -> tuple[list[int], dict[int, list[Line]]
     cuts = [int(np.searchsorted(job.media.times, e.start - 1)) for e in job.of("cut")]
     edges = _parts(total, cuts)
 
-    def part(start: int, end: int) -> tuple[list[int], dict[int, list[Line]], list[float]]:
+    def part(start: int, end: int) -> tuple[list[int], dict[int, list[Line]], Reader]:
         places, own = stroke_changes(job, start, end), reader.again()
         moments = [start + i for i in reading_frames(places, job.media.frame_ms)]
-        return moments, look(job, own, moments, places, start), own.glimpsed
+        return moments, look(job, own, moments, places, start), own
 
     with ThreadPoolExecutor(1 if job.alone else PARTS) as pool:
         parts = list(pool.map(part, edges, edges[1:]))
-    reader.glimpsed += [ms for *_, glimpsed in parts for ms in glimpsed]
+    for *_, own in parts:
+        reader.glimpsed += own.glimpsed
+        reader.found += own.found
     return [m for moments, *_ in parts for m in moments], {frame: lines for _, seen, _ in parts for frame, lines in seen.items()}
 
 
@@ -451,6 +502,7 @@ def look(job: Job, reader: Reader, moments: list[int], places: np.ndarray, start
             reader.glimpsed.append(frame.ms)
         known = lines = _labelled(lines, known)
         found[frame.index] = [line for line in lines if _believable(line) or _may_count(line)]
+        reader.found.append((frame.ms, [(line.box, line.text, line.conf) for line in lines]))
     return found
 
 

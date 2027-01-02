@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import re
 from difflib import SequenceMatcher
+from functools import lru_cache
 from math import ceil
 from typing import NamedTuple
 
@@ -14,15 +15,14 @@ import cv2
 import numpy as np
 from PIL import Image, ImageDraw
 
-from . import text
 from .brief import clock
 from .sheets import CUT, DARK, READABLE, TILE, font, write
 
 WIDE, MOST = 39 * TILE, 600  # px across, and tokens of a page at the most
 LINE, TALL, GROWS = 21, 12, 3  # px that a line gets, tiles that a sign is high at the most, and how far it is enlarged
 SURE = 0.97  # a text below it is misread so often that its letters are shown
-FAINT = 9  # px: lower lines stay unreadable when they are enlarged
 NOTE = 12  # px of the times
+TRIED = 300  # signs at the most that are tried for a place on the page
 
 
 class Sign(NamedTuple):
@@ -35,7 +35,7 @@ class Sign(NamedTuple):
     text: str = ""  # as far as it was read
 
 
-def _together(boxes: np.ndarray, tall: list[float]) -> list[list[int]]:
+def together(boxes: np.ndarray, tall: list[float]) -> list[list[int]]:
     """Lines that make one sign: beside each other in a row, or one under the other, and about as high."""
     groups = [{n} for n in range(len(boxes))]
     for n, (ax, ay, aX, aY) in enumerate(boxes):
@@ -53,9 +53,9 @@ def _together(boxes: np.ndarray, tall: list[float]) -> list[list[int]]:
 def signs(timeline: dict, start: float, end: float, scale: float) -> list[Sign]:
     """The signs of a stretch that `scale`, that of the pages of frames, makes too small, or whose text is doubtful. Captions that are sure stay words."""
     plain = lambda e: e["kind"] == "text" and e["conf"] >= SURE
-    there = [e for e in timeline["events"] if e["track"] == "text" and e["kind"] in ("text", "gap") and {"box", "height"} <= e["data"].keys() and e["start"] < end and e["end"] > start]
+    there = [e for e in timeline["events"] if e["track"] == "text" and e["kind"] in ("text", "unread", "gap") and {"box", "height"} <= e["data"].keys() and e["start"] < end and e["end"] > start]
     there = [e for e in there if not (plain(e) and e["data"].get("role") == "caption")]
-    left = np.array([not plain(e) or e["data"]["height"] * scale < READABLE for e in there], bool)
+    left = np.array([e["data"]["height"] * scale < READABLE or e["kind"] != "unread" and not plain(e) for e in there], bool)
     # Each box is true in the frame it was read in, and that of a laid-on text as long as it stands: print in the scene moves with the camera.
     read = np.array([e["data"].get("best", e["start"]) for e in there], float)
     rests = np.array([e["data"].get("role", "scene") != "scene" and "path" not in e["data"] for e in there], bool)
@@ -66,7 +66,7 @@ def signs(timeline: dict, start: float, end: float, scale: float) -> list[Sign]:
         here, ms = np.flatnonzero(true[most]), float(read[most])
         boxes = np.array([(x, y, x + w, y + h) for x, y, w, h in (there[n]["data"]["box"] for n in here)], float)
         tall = [there[n]["data"]["height"] for n in here]
-        for group in _together(boxes, tall):
+        for group in together(boxes, tall):
             mine = [there[here[k]] for k in group if left[here[k]]]
             if mine:
                 sure, line = min(e["conf"] for e in mine), float(np.median([tall[k] for k in group]))
@@ -83,49 +83,12 @@ def signs(timeline: dict, start: float, end: float, scale: float) -> list[Sign]:
     return sorted(shown)
 
 
-def unread(reader: text.Reader, frame: np.ndarray, ms: float, timeline: dict, scale: float) -> list[Sign]:
-    """Print in a frame that no text tells, because nobody could read it well enough, and that `scale` makes too small for the page of frames."""
-    by = min(1.0, text.LINES / min(frame.shape[:2]))
-    bgr = cv2.resize(cv2.cvtColor(frame, cv2.COLOR_RGB2BGR), None, fx=by, fy=by, interpolation=cv2.INTER_AREA)
-    lines = [text._upright(bgr, corners) for corners in reader.find(bgr, min(1.0, max(0.5, text.SIDE / max(bgr.shape[:2]))))]
-    near = [e for e in timeline["events"] if e["kind"] == "text" and "box" in e["data"] and e["start"] - 500 <= ms <= e["end"] + 500]
-    at = [e["data"]["box"] for e in near if e["data"].get("role", "scene") != "scene" and "path" not in e["data"] or abs(ms - e["data"].get("best", e["start"])) < 100]
-    kept = []
-    for (words, sure, _), (crop, box) in zip(reader.read([crop for crop, _ in lines], text.DRAFT) if lines else [], lines):
-        x, y, right, bottom = box / by
-        high, letters = min(crop.shape[:2]), sum(map(str.isalnum, words))
-        if high < FAINT or high / by * scale >= READABLE or not letters or sure < (0.3 if letters > 2 else 0.6):
-            continue
-        covered = any(min(right, a + w) - max(x, a) > 0.5 * (right - x) and min(bottom, b + h) - max(y, b) > 0.5 * (bottom - y) for a, b, w, h in at)
-        if not covered and not any(_alike(words, e["data"]["text"], 0.6) for e in near):
-            kept.append(((x, y, right, bottom), high / by, words, sure))
-    if not kept:
-        return []
-    boxes, tall, read, conf = zip(*kept)
-    found = []
-    for group in _together(np.array(boxes), tall):
-        line, words = float(np.median([tall[n] for n in group])), " ".join(read[n] for n in group)
-        if max(conf[n] for n in group) >= 0.5 and sum(map(str.isalnum, words)) >= 3:  # texture often looks like a letter or two
-            x, y, right, bottom = np.array([boxes[n] for n in group]).T
-            around = (float(x.min() - line), float(y.min() - 0.6 * line), float(right.max() + line), float(bottom.max() + 0.6 * line))
-            found.append(Sign(ms, ms, ms, around, line, float(np.mean([conf[n] for n in group])), words))
-    return found
-
-
-def _alike(one: str, two: str, least: float) -> bool:
+@lru_cache(20_000)  # print that stays is found in every frame
+def alike(one: str, two: str, least: float) -> bool:
+    """Whether two readings may be of the same words, or one of a part of the other."""
     one, two = (re.sub(r"[\W_]+", "", t).lower() for t in (one, two))
     less, more = sorted((one, two), key=len)
-    return len(less) > 3 and (less in more or SequenceMatcher(None, one, two, autojunk=False).ratio() >= least)
-
-
-def meet(seen: list[tuple[Sign, np.ndarray]], sign: Sign, picture: np.ndarray, before: float) -> None:
-    """Adds unread print to what was `seen`, or lengthens that of the frame `before`: the better read picture of the two stays."""
-    for n, (old, shown) in enumerate(seen):
-        if old.end == before and _alike(old.text, sign.text, 0.6):
-            best, kept = (sign, picture) if sign.conf > old.conf else (old, shown)
-            seen[n] = best._replace(start=old.start, end=sign.end), kept
-            return
-    seen.append((sign, picture))
+    return one == two != "" or len(less) > 3 and (less in more or SequenceMatcher(None, one, two, autojunk=False).ratio() >= least)
 
 
 def cut(frame: np.ndarray, sign: Sign) -> np.ndarray:
@@ -143,6 +106,7 @@ class _Piece(NamedTuple):
     sign: Sign
     picture: np.ndarray
     times: str
+    wide: int  # px, with its times
     high: int  # tiles
     worth: float
     ink: np.ndarray  # small, grey, of one strength: two are as alike as their product is near 1
@@ -151,13 +115,17 @@ class _Piece(NamedTuple):
 def _piece(sign: Sign, picture: np.ndarray) -> _Piece:
     ink = cv2.resize(cv2.cvtColor(picture, cv2.COLOR_RGB2GRAY), (96, 32), interpolation=cv2.INTER_AREA).astype(np.float32).ravel()
     ink -= ink.mean()
-    worth = (0.3 + sign.conf) * min(15, sum(map(str.isalnum, sign.text)) or 8) * min(sign.tall, 20) / picture.size**0.5  # many letters in little room, not icons and blurs
-    return _Piece(sign, picture, clock(sign.start) + f"-{clock(sign.end)}" * (sign.end > sign.start), ceil((picture.shape[0] + 1) / TILE), worth, ink / max(float(np.linalg.norm(ink)), 1e-6))
+    told = 0.8 if sign.conf >= SURE else 1  # its words stand in the brief
+    worth = told * sign.conf**2 * min(15, sum(map(str.isalnum, sign.text)) or 8) * min(sign.tall, 20) / picture.size**0.5  # many letters in little room, not icons and blurs
+    times = clock(sign.start) + f"-{clock(sign.end)}" * (sign.end > sign.start)
+    wide, high = int(font(NOTE, times).getlength(times)) + picture.shape[1] + 14, ceil((picture.shape[0] + 1) / TILE)
+    return _Piece(sign, picture, times, wide, high, worth, ink / max(float(np.linalg.norm(ink)), 1e-6))
 
 
 def _same(a: _Piece, b: _Piece) -> bool:
-    """One sign that is seen again. Two that look alike may hold other numbers, or two captions of one length."""
-    if re.findall(r"\d", a.sign.text) == re.findall(r"\d", b.sign.text) and _alike(a.sign.text, b.sign.text, 0.85) and len(a.sign.text) == len(b.sign.text):
+    """Whether `a` is the sign `b`, or a part of it, seen again. Two that look alike may hold other numbers, or two captions of one length."""
+    numbers = lambda p: "".join(re.findall(r"\d", p.sign.text))
+    if numbers(a) in numbers(b) and bool(numbers(a)) == bool(numbers(b)) and len(a.sign.text) <= len(b.sign.text) and alike(a.sign.text, b.sign.text, 0.85):
         return True
     shape = lambda p: p.picture.shape[1] / p.picture.shape[0]
     if not 0.8 < shape(a) / shape(b) < 1.25 or a.ink @ b.ink < 0.8:
@@ -169,18 +137,18 @@ def _same(a: _Piece, b: _Piece) -> bool:
 def board(pieces: list[tuple[Sign, np.ndarray]], most: int = MOST) -> Image.Image | None:
     """The signs on one page, in yellow from when to when each stands. Those that come again are shown once; what does not fit is left out, the least readable first."""
     shown: list[_Piece] = []
-    for sign, picture in sorted(pieces, key=lambda p: p[0].start):
+    for sign, picture in sorted(pieces, key=lambda p: (-len(p[0].text), p[0].start)):  # the whole sign before its parts
         if picture.size and min(picture.shape[:2]) >= 6:
             piece = _piece(sign, picture)
             shown += [piece] * (not any(_same(piece, old) for old in shown))
     shown.sort(key=lambda p: -p.worth)
-    count, more = 0, len(shown)
-    while count < more:
-        half = (count + more + 1) // 2
-        count, more = (half, more) if _shelves(shown[:half])[1] * (WIDE // TILE) <= most else (count, half - 1)
-    if not count:
+    fit: list[_Piece] = []
+    for piece in shown[:TRIED]:
+        if _shelves([*fit, piece])[1] * (WIDE // TILE) <= most:
+            fit.append(piece)
+    if not fit:
         return None
-    spots, high = _shelves(shown[:count])
+    spots, high = _shelves(fit)
     page = Image.new("RGB", (WIDE, high * TILE), DARK)
     draw = ImageDraw.Draw(page)
     for piece, x, y in spots:
@@ -193,7 +161,7 @@ def _shelves(shown: list[_Piece]) -> tuple[list[tuple[_Piece, int, int]], int]:
     """Where each goes, x in px and y in tiles: high ones first, low ones under each other beside them. And how many tiles high it all gets."""
     spots, shelves = [], []  # a shelf: top, tiles high, px used, columns of [x, width, tiles used]
     for piece in sorted(shown, key=lambda p: (-p.high, p.sign.start)):
-        need, high = int(font(NOTE, piece.times).getlength(piece.times)) + piece.picture.shape[1] + 14, piece.high
+        need, high = piece.wide, piece.high
         for top, tall, _, columns in shelves:
             if column := next((c for c in columns if c[1] >= need and tall - c[2] >= high), None):
                 spots.append((piece, column[0], top + column[2]))

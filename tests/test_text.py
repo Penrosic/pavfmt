@@ -1703,3 +1703,14 @@ def test_a_text_says_when_all_of_it_can_be_seen_best():
     assert best(track("HARBOUR NEWS", 100, 5, 8), track("FROM THE COAST", 136, 12, 30)) == 30  # at 8 the second line is not there yet
     assert 12 <= best(track("HARBOUR NEWS", 100, 5, 8), track("FROM THE COAST", 136, 12, 9)) < 50  # neither was read while both stood
     assert best(track("HARBOUR NEWS", 100, 5, 8, ready=9, filmed=True)) == 8
+
+
+def test_print_that_is_found_and_not_read_is_kept_with_its_place_and_its_best_frame():
+    told = Event("text", "text", 0, 5000, 0.9, data={"text": "Open daily", "box": [500, 600, 200, 20], "role": "title", "best": 40.0})
+    here = lambda ms, *lines: (ms, [(np.array(box, float), words, conf) for words, box, conf in lines])
+    sign, below = ("trains stop", (100, 300, 300, 320)), ("at Elm St", (100, 324, 250, 344))
+    first = [(*sign, 0.5), (*below, 0.4), ("OPEN DAILY", (500, 300, 700, 320), 0.5), ("0PFN", (500, 600, 700, 620), 0.5)]  # the last two are told already, by their words and by their place
+    seen = [here(1000, *first, ("qwzt", (800, 600, 900, 620), 0.2), ("tiny one", (800, 100, 900, 107), 0.5)), here(1200, (*sign, 0.55), (*below, 0.55)), here(1400), here(1600, ("trains stop", (700, 300, 900, 320), 0.5), (*sign, 0.5))]
+    one, other = text.unread(seen, [told], 40)
+    assert (one.kind, one.start, one.end, one.conf) == ("unread", 1000, 1640, pytest.approx(0.55)) and one.data == {"text": "trains stop at Elm St", "box": [100, 300, 200, 44], "height": 20, "best": 1200}
+    assert (other.start, other.end, other.data["text"]) == (1600, 1640, "trains stop") and other.data["box"][0] == 700  # the same words in another place

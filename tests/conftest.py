@@ -1,7 +1,7 @@
 import cv2
 import pytest
 
-from pavfmt import earned, signs
+from pavfmt import earned
 
 # OpenCV rounds differently from one kind of processor to another. What these tests draw lies so near to a limit that the answer then changes
 NEAR_A_LIMIT = (
@@ -29,9 +29,3 @@ def pytest_report_header() -> str:
 def all_is_sure(monkeypatch):
     """What the brief says of an event is tested without the table of how often such lines were right: that is learned anew from time to time."""
     monkeypatch.setattr(earned, "CASES", {})
-
-
-@pytest.fixture(autouse=True)
-def no_reader(monkeypatch):
-    """Pages are drawn without the models that look for unread print: that would take time and a download."""
-    monkeypatch.setattr(signs, "unread", lambda *_: [])

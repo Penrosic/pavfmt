@@ -9,7 +9,6 @@ import io
 import unicodedata
 from collections import defaultdict
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import suppress
 from functools import lru_cache
 from itertools import groupby, pairwise
 from math import ceil, log
@@ -486,8 +485,7 @@ def draw(timeline: dict, job: Job, folder: Path) -> list[dict]:
     w, h = slot(ratio, CELL)
     cols, rows = grid(w, h + TILE)
     looks = features(job.scan)
-    from .signs import board, cut, meet, signs, unread
-    from .text import Reader
+    from .signs import board, cut, signs
 
     scale = (w - 2) / media.width
     pages, boards, lettering = [], {}, defaultdict(list)
@@ -502,7 +500,7 @@ def draw(timeline: dict, job: Job, folder: Path) -> list[dict]:
         turns = [start, *media.times[picked[per::per]].tolist(), end]
         pages += [(f"{head}{n + 1:02d}.webp", turn, part, picked[n * per : (n + 1) * per]) for n, turn in enumerate(pairwise(turns)) if picked]
         if (part is not None or not parts) and not timeline["source"].get("quick"):
-            boards[part] = f"{head}signs.webp", start, end, [], []
+            boards[part] = f"{head}signs.webp", start, end, []
             for sign in signs(timeline, start, end, scale):
                 lettering[frame_at(media, sign.ms)].append((boards[part][3], sign))
 
@@ -537,24 +535,12 @@ def draw(timeline: dict, job: Job, folder: Path) -> list[dict]:
     widths: dict[int, set[int | None]] = defaultdict(set)
     for i in needed:
         widths[i].add(w - 2)
-    searched: dict[int, tuple[int | None, float]] = {}  # frames in which unread print is looked for: of which part, and when the one before it is
-    for part in boards:
-        before, last = -1.0, None
-        for i in sorted({i for page in pages if page[2] == part for i in page[3]}):
-            if last is None or distance(looks[i : i + 1], looks[last])[0] >= 2:
-                searched[i], before, last = (part, before), float(media.times[i]), i
-    for i in (*lettering, *searched, *(i for _, i in closer)):
+    for i in (*lettering, *(i for _, i in closer)):
         widths[i].add(None)
-    from .models import THREADS, Missing  # here, because `look` needs no model
+    from .models import THREADS  # here, because `look` needs no model
 
-    reader = Reader()
     with ThreadPoolExecutor(max(3, THREADS)) as pool:
         for f in media.frames(pick=widths):
-            if f.index in searched:
-                part, before = searched[f.index]
-                with suppress(Missing):  # the warning of the text stage says so
-                    for sign in unread(reader, f.image[None], float(media.times[f.index]), timeline, scale):
-                        meet(boards[part][4], sign, cut(f.image[None], sign).copy(), before)
             for pieces, sign in lettering.get(f.index, ()):
                 pieces.append((sign, cut(f.image[None], sign).copy()))
             for n in needed[f.index]:
@@ -566,8 +552,8 @@ def draw(timeline: dict, job: Job, folder: Path) -> list[dict]:
             if got:  # the file ends early or has a broken frame: show what there is
                 pages[n] = (*pages[n][:3], sorted(got))
                 finish(n)
-        for part, (file, start, end, pieces, seen) in boards.items():
-            if image := board(pieces + seen):
+        for part, (file, start, end, pieces) in boards.items():
+            if image := board(pieces):
                 store("signs", file, start, end, lambda image=image: image, part)
         for picture in work:
             picture.result()
