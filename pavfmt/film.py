@@ -168,7 +168,8 @@ def with_fonts(captions: Path, folder: Path) -> Path:
     """A copy of the captions in `folder` that names fonts of this computer, with their files beside it. On Linux PyAV's filter finds no installed font by itself, and then draws nothing without a word."""
     told, families = captions.read_text("utf-8-sig", errors="replace"), {}
     for one in lettering.faces():
-        families.setdefault(lettering.face(*one).getname()[0], []).append(one)
+        if not (name := lettering.face(*one).getname()[0] or ".").startswith("."):  # a font the system keeps for itself
+            families.setdefault(name, []).append(one)
     rows = re.findall(r"^Dialogue:(?:[^,\n]*,){9}(.*)", told, re.M)
     letters = {c for row in rows for c in re.sub(r"\{.*?\}|\\[Nnh]", "", row) if unicodedata.category(c)[0] in "LN"}
 

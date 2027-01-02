@@ -1,14 +1,9 @@
 """What agents read to install pavfmt must stay in step with the package."""
 
-import io
 import json
 import re
-import sys
-import tokenize
 import tomllib
 from pathlib import Path
-
-import pytest
 
 ROOT = Path(__file__).parents[1]
 VERSION = tomllib.loads((ROOT / "pyproject.toml").read_text("utf-8"))["project"]["version"]
@@ -80,19 +75,3 @@ def test_the_page_about_the_timeline_names_the_version_that_is_written():
     from pavfmt.pack import SCHEMA
 
     assert f'{{"version": {SCHEMA},' in (ROOT / "skills/watch-video/references/timeline.md").read_text("utf-8")
-
-
-@pytest.mark.skipif(sys.version_info < (3, 12), reason="this Python would not have read such a file")
-def test_the_oldest_python_that_is_allowed_can_read_every_file():
-    """Up to 3.11 a string inside an f-string may have neither its quotes nor a backslash."""
-    for file in (ROOT / "pavfmt").rglob("*.py"):
-        around = []
-        for t in tokenize.generate_tokens(io.StringIO(file.read_text("utf-8")).readline):
-            if t.type == tokenize.FSTRING_END:
-                around.pop()
-            elif t.type in (tokenize.FSTRING_START, tokenize.STRING):
-                marks = t.string.lstrip("rRbBuUfF")
-                quote = marks[:3] if marks[:3] in ('"""', "'''") else marks[0]
-                assert not any(quote.startswith(q) for q in around) and not (around and "\\" in t.string), f"{file.name}:{t.start[0]}"
-                if t.type == tokenize.FSTRING_START:
-                    around.append(quote)

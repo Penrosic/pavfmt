@@ -13,9 +13,6 @@ from pavfmt.media import Media
 from pavfmt.scan import Scan
 
 
-by_ipp = pytest.mark.skipif(not cv2.ipp.useIPP(), reason="OpenCV rounds differently without Intel's IPP, and how near this comes to a limit was only measured with it")
-
-
 def told(path, frames, fps=30):
     media = save(path, frames, fps)
     job = SimpleNamespace(scan=Scan(media), media=media, events=[], absent=[])
@@ -139,7 +136,6 @@ def test_only_what_hides_the_join_for_some_frames_is_a_whip(steps, lost, grow, t
     assert bool(film.turns) == (grow > 0)
 
 
-@by_ipp
 def test_a_dissolve_is_found_while_both_pictures_move(tmp_path):
     a, b = (lambda k: view(textured(12), 1.2, dx=5 * k - 80)), (lambda k: view(textured(13), 1.2, dy=60 - 4 * k))
     mix = [cv2.addWeighted(a(k), 1 - (k - 19) / 16, b(k), (k - 19) / 16, 0) for k in range(20, 35)]
@@ -329,7 +325,7 @@ def test_quick_pictures_in_a_frame_are_no_stop_motion_and_a_crowd_is(tmp_path):
     assert not _film(tmp_path / "b.mp4", [p for _, p in crowd for _ in range(4)]).framed(steps)
 
 
-@pytest.mark.parametrize(("things", "most"), ((4, 0), pytest.param(9, 0.59, marks=by_ipp)))
+@pytest.mark.parametrize(("things", "most"), ((4, 0), (9, 0.59)))
 def test_things_that_wander_over_a_table_before_a_still_wall_are_no_sure_cuts(tmp_path, things, most):
     """Stop motion from a stand: the wall never changes, and sooner or later something has been everywhere on the table. Where nine things hide most of it at any time, it may as well be pictures in a frame."""
     table, rng = view(textured(60)), np.random.default_rng(2)

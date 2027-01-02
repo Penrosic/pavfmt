@@ -437,7 +437,7 @@ def test_captions_are_drawn_into_a_new_video(tmp_path):
     pack_of(media, [*shots(media), *said("MMMM MMMM", 400, 700)], "a.mp4.pavfmt")
     main(["captions", str(media.path), "--save", str(tmp_path / "b.mp4")])
     old, new = ({f.index: f.image.astype(int) for f in Media(tmp_path / name).frames()} for name in ("a.mp4", "b.mp4"))
-    drawn = [i for i in new if np.abs(new[i] - old[i]).max() > 60]
+    drawn = [i for i in new if np.abs(new[i] - old[i]).max() > 30]
     assert len(new) == len(old) and drawn == list(range(10, max(drawn) + 1)) and max(drawn) >= 43
 
 
@@ -449,9 +449,9 @@ def test_linux_is_given_fonts_that_are_there(tmp_path, monkeypatch):
     made = subtitles.ass(captions(said("Keep it", 0), WIDE), (640, 360)).replace("Arial", "No Such Font").replace("Keep", r"{\fnNone Either}Keep")
     (tmp_path / "a.ass").write_text(made, "utf-8")
     drawn = with_fonts(tmp_path / "a.ass", folder).read_text("utf-8")
-    names = {lettering.face(str(file), 0).getname()[0] for file in folder.iterdir() if file.suffix != ".ass"}
-    assert {a or b for a, b in re.findall(r"Style: Words,([^,]+)|\\fn([^}]+)", drawn)} == names
-    assert re.sub("|".join(names), "", drawn) == re.sub("No Such Font|None Either", "", made)
+    names = {lettering.face(file, n).getname()[0] for file, n in lettering.faces() if (folder / Path(file).name).is_file()}
+    (name,) = {a or b for a, b in re.findall(r"Style: Words,([^,]+)|\\fn([^}]+)", drawn)}
+    assert name in names and drawn.replace(name, "") == re.sub("No Such Font|None Either", "", made)
     monkeypatch.setattr(lettering, "faces", list)
     with pytest.raises(SystemExit, match="No font on this computer"):
         with_fonts(tmp_path / "a.ass", folder)

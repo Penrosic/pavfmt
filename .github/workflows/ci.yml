@@ -19,7 +19,7 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { system: ubuntu-latest, python: "3.11" }
+          - { system: ubuntu-latest, python: "3.12" }
           - { system: ubuntu-latest, python: "3.14" }
           - { system: windows-latest, python: "3.14" }
           - { system: macos-latest, python: "3.14" }
@@ -33,7 +33,15 @@ jobs:
         with:
           python-version: ${{ matrix.python }}
       - run: uv sync --locked
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/huggingface
+          key: models-${{ runner.os }}-${{ hashFiles('pavfmt/models.py') }}
+      - name: Fetch the small models that some tests need
+        run: uv run --no-sync python -c "from pavfmt import hearing, models, people, text; r = text.Reader(); r.finder, r.net(*text.READ), r.net(*text.DRAFT), hearing._tagger(), models.fetch(*people.FIND), models.fetch(*people.TELL)"
       - run: uv run --no-sync pytest -n auto --dist worksteal -ra --durations=10
+        env:
+          HF_HUB_OFFLINE: "1" # from here on no test may need the network
 
   package:
     name: Package

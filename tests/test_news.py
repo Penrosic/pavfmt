@@ -78,7 +78,7 @@ def test_a_cut_is_sure_only_where_the_picture_is_new_from_both_sides(monkeypatch
     def none(*_):
         raise UnknownCodecError("mpeg4")
 
-    monkeypatch.setattr("av.CodecContext.create", none)
+    monkeypatch.setattr("pavfmt.news.av", SimpleNamespace(CodecContext=SimpleNamespace(create=none)))
     assert witnessed(scan, told) == told
 
 
