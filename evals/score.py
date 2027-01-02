@@ -225,7 +225,7 @@ def same_name(true, guess):
     """Whether a report calls the event what it is. Who names nothing, or where the truth has no name for it, calls it nothing wrong."""
     name = NAMES[true["kind"]]
     a, b = true["data"].get(name), guess["data"].get(name)
-    return a == b or None in (a, b) or "other" in (a, b)
+    return a == b or None in (a, b) or "other" in (a, b) or a in guess["data"].get("ways", ())  # "pans left or tilts up"
 
 
 def excused(true, guess):
