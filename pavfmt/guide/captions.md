@@ -6,6 +6,7 @@
         --look words     few large words at a time, for reels and shorts; plain: white, nothing lit; box: on a dark box, the easiest to read
         --place middle   or top, where something stands at the bottom already
     pavfmt captions VIDEO --as txt     the transcript: paragraphs with a time and who speaks. Read it for "sum it up" of a long talk: an hour is about 13,000 tokens
+    --names                            "Nora: " where somebody else begins, for people who cannot hear. First `pavfmt words VIDEO "V1 is Nora"`
     --fix "Joan Doe=Joanne Dow"        what was heard = what it should be. Kept: every later file and the brief have it too
     pavfmt export VIDEO --out FOLDER   the cuts for an editing program, with subtitles and one word at a time
 

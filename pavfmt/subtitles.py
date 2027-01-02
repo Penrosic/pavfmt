@@ -43,8 +43,9 @@ class Cue(NamedTuple):
     lines: list[list[Said]]
 
 
-def spoken(events: list[dict]) -> list[list[Said]]:
-    """What is said, in stretches that one voice says without a stop. "Um" and "uh" are left out, as in published subtitles."""
+def spoken(events: list[dict], named: bool = False) -> list[list[Said]]:
+    """What is said, in stretches that one voice says without a stop. "Um" and "uh" are left out, as in published subtitles. `named`: a name stands where somebody else begins."""
+    names = called(events)
     words = sorted((e for e in events if e["kind"] == "word"), key=lambda e: e["start"])
     starts = [w["start"] for w in words]
     found: list[list[Said]] = []
@@ -53,6 +54,8 @@ def spoken(events: list[dict]) -> list[list[Said]]:
         who = said["data"].get("speaker")
         near = words[bisect_left(starts, said["start"]) : bisect_left(starts, said["end"])]
         own = fluent([w for w in near if w["data"].get("speaker") == who])
+        if named and own and who and (who != last or not found):
+            own[0] = own[0]._replace(text=f"{names.get(who, who)}: {own[0].text}")
         for word in own:
             gap = word.start - found[-1][-1].end if found else GAP
             slipped = gap < 300 and word.text[0].islower() and not STOP.search(found[-1][-1].text) and 1 in (len(own), len(found[-1]))  # one word of a sentence that was given to another voice
@@ -62,6 +65,11 @@ def spoken(events: list[dict]) -> list[list[Said]]:
                 found.append([word])
             last = who
     return found
+
+
+def called(events: list[dict]) -> dict[str, str]:
+    """The names of the voices, as far as they are known."""
+    return {e["data"]["speaker"]: e["data"]["name"] for e in events if e["kind"] == "name" and e["data"].get("speaker")}
 
 
 def fluent(words: list[dict]) -> list[Said]:
@@ -210,7 +218,7 @@ def transcript(events: list[dict]) -> str:
     """All that is said, to be read: a time and a name where somebody else begins, after a silence, and every minute or so."""
     words = sorted((e for e in events if e["kind"] == "word"), key=lambda e: e["start"])
     starts = [w["start"] for w in words]
-    names = {e["data"]["speaker"]: e["data"]["name"] for e in events if e["kind"] == "name" and e["data"].get("speaker")}
+    names = called(events)
     lines = sorted((e for e in events if e["kind"] == "speech"), key=lambda e: e["start"])
     several = len({e["data"].get("speaker") for e in lines}) > 1
     rows: list[str] = []
@@ -221,7 +229,7 @@ def transcript(events: list[dict]) -> str:
         if not own:
             continue
         if not rows or voice != who or e["start"] - until > 2000 or e["start"] - begun > PARAGRAPH:
-            rows.append(f"{on_clock(own[0].start // 1000 * 1000)} {f'{names.get(voice, voice)}: ' if several else ''}{text(own)}")
+            rows.append(f"{on_clock(own[0].start // 1000 * 1000)} {f'{names.get(voice, voice)}: ' if several or voice in names else ''}{text(own)}")
             who, begun = voice, e["start"]
         else:
             rows[-1] += between(Said(0, 0, rows[-1]), own[0]) + text(own)
@@ -294,7 +302,7 @@ def mend(pack: Pack, fixes: list[str]) -> Pack:
     return pack
 
 
-def save(pack: Pack, kind: str, fixes: list[str] = [], out: Path | None = None, look: str = "lit", place: str = "bottom") -> str:
+def save(pack: Pack, kind: str, fixes: list[str] = [], out: Path | None = None, look: str = "lit", place: str = "bottom", named: bool = False) -> str:
     """Writes the captions as a file, and into a new video if `out` is the name of one."""
     source, name = pack.timeline["source"], Path(pack.timeline["source"]["file"]).stem
     size, film = (source["width"], source["height"]), out
@@ -304,7 +312,7 @@ def save(pack: Pack, kind: str, fixes: list[str] = [], out: Path | None = None, 
     if out and out.suffix.lower()[1:] in KINDS:
         path, kind, film = out, out.suffix.lower()[1:], None
     events = mend(pack, fixes).timeline["events"]
-    talk = spoken(events)
+    talk = spoken(events, named)
     cues = few(talk, source["duration"]) if kind == "ass" and look == "words" else captions(talk, line_of(size), source["duration"])
     if not cues:
         raise SystemExit(f"{wordless(pack.timeline)} There is nothing to write down.")

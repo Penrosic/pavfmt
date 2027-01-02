@@ -124,6 +124,13 @@ def test_what_was_hardly_heard_stays_and_is_named(tmp_path):
     assert "misheard: 0:00 Sousse." in told and told.startswith("ONLY 1:00 to 2:00 was measured")
 
 
+def test_a_name_stands_where_somebody_else_begins():
+    events = said("We wait here. Then we go.", 0) + said("Why?", 3000, speaker="V2") + said("It rains.", 4000, speaker="V2")
+    events.append(event("name", 0, 0, name="Nora", sure=True, speaker="V2"))
+    cues = subtitles.captions(spoken(events, named=True), WIDE)
+    assert [" ".join(map(subtitles.text, c.lines)) for c in cues] == ["V1: We wait here. Then we go.", "Nora: Why?", "It rains."]
+
+
 def test_a_transcript_has_a_time_and_a_name_where_somebody_begins():
     events = said("We wait here. Um, then we go.", 61_000) + said("Why?", 64_000, speaker="V2") + said("It rains.", 65_000, speaker="V2") + said("And stops.", 70_000, speaker="V2")
     next(e for e in events if e["data"]["text"] == "Um,")["data"]["filler"] = True
