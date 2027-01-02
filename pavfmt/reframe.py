@@ -7,6 +7,7 @@ import os
 import re
 from bisect import bisect_right
 from concurrent.futures import ThreadPoolExecutor
+from copy import copy
 from fractions import Fraction
 from pathlib import Path
 from threading import local
@@ -31,6 +32,9 @@ CELL = 5  # pixels of those, one cell of the map of what draws the eye
 WORKERS = 4
 SOFT = 600  # ms a crop takes to get going, and to stop
 FASTEST = 1.2  # of its own width a second that a crop may move
+TURN = 1200  # ms that somebody has to talk before the crop goes to him
+FOOT = 0.14  # of the new picture, below the words of a caption: there the apps lay their own
+SPELL = 1500  # ms, the shortest stretch of a shot that is shown in a way of its own
 STEP = 1.15  # from one length of what is shown to the next: few lengths, so that the shots of one video look alike
 SMALLEST = 22  # px, the lowest letters that can be read on a phone when the short side of the picture is 1080
 READ = 0.02  # of the short side of the picture that letters need to be there to be read
@@ -38,14 +42,17 @@ MOST = 24  # cells on a sheet
 LINES = 60  # shots that are told one by one
 PLAYS = "aac", "mp3", "mp3float"  # sound that an .mp4 can hold and everything plays
 FACE = 16  # numbers of one face: the look, its box, five landmarks, how sure
+THINGS = "hr16/yolox-onnx", "yolox_nano.onnx", "a124b32c3b7c5cebda1c7cd96178f0f9d2050125"  # the file of its makers, unchanged
+THING = 0.3  # how sure that there is something, people included. What it is is often wrong in drawn films, where it is not
 
 
 class Seen(NamedTuple):
-    """What was looked at: the time of each look, all faces in source pixels with the number of their look first, and a map for each look of what draws the eye."""
+    """What was looked at: the time of each look, all faces in source pixels with the number of their look first, a map for each look of what draws the eye, and where nobody's face is seen the people and things: their look, box and how sure."""
 
     ms: np.ndarray
     faces: np.ndarray
     maps: np.ndarray
+    things: np.ndarray = np.zeros((0, 6))
 
 
 def watch(media: Media, shots: list[dict]) -> Seen:
@@ -61,15 +68,18 @@ def watch(media: Media, shots: list[dict]) -> Seen:
     firsts = {i for begun in later.values() for i in begun}
     ratio = min(1, SIDE / max(media.width, media.height))
     cv2.utils.logging.setLogLevel(cv2.utils.logging.LOG_LEVEL_ERROR)  # it warns about a GPU nobody asked for
-    model, own = str(models.fetch(*FIND)), local()
+    model, own, seek = str(models.fetch(*FIND)), local(), models.session(models.fetch(*THINGS), 1).run
 
-    def look(one: np.ndarray, two: np.ndarray) -> tuple[list, np.ndarray]:
+    def look(one: np.ndarray, two: np.ndarray, seeks: bool) -> tuple[list, np.ndarray, np.ndarray]:
         if not hasattr(own, "finder"):
             own.finder = cv2.FaceDetectorYN.create(model, "", (320, 320), MAYBE, 0.3, 50)
             own.flow = cv2.DISOpticalFlow.create(cv2.DISOPTICAL_FLOW_PRESET_FAST)
         own.finder.setInputSize(one.shape[1::-1])
         rows = own.finder.detect(one[..., ::-1].copy())[1]
-        return [] if rows is None else [np.r_[row[:14] / one.shape[1] * media.width, row[14]] for row in rows], _draws(one, two, own.flow)
+        scale = media.width / one.shape[1]
+        faces = [] if rows is None else [np.r_[row[:14] * scale, row[14]] for row in rows]
+        seeks &= not any(face[14] > SURE for face in faces)
+        return faces, _draws(one, two, own.flow), _things(seek, one) * (scale, scale, scale, scale, 1) if seeks else np.zeros((0, 5))
 
     begun, ms, work = {}, [], []
     with ThreadPoolExecutor(WORKERS) as pool:
@@ -79,12 +89,30 @@ def watch(media: Media, shots: list[dict]) -> Seen:
             for first in later.get(frame.index, ()):
                 if one := begun.pop(first, None):  # a damaged frame is not there
                     ms.append(one.ms)
-                    work.append(pool.submit(look, one.image, frame.image))
+                    work.append(pool.submit(look, one.image, frame.image, len(ms) % 2 == 1))
             if len(work) > 4 * WORKERS:
                 work[-4 * WORKERS].result()  # keeps decoding from running far ahead
     done = [job.result() for job in work]
-    faces = [np.r_[n, row] for n, (rows, _) in enumerate(done) for row in rows]
-    return Seen(np.array(ms), np.array(faces).reshape(-1, FACE), np.array([m for _, m in done]))
+    faces, things = ([np.r_[n, row] for n, found in enumerate(done) for row in found[k]] for k in (0, 2))
+    return Seen(np.array(ms), np.array(faces).reshape(-1, FACE), np.array([m for _, m, _ in done]), np.array(things).reshape(-1, 6))
+
+
+def _things(seek, image: np.ndarray) -> np.ndarray:
+    """People and things in a picture: box and how sure, for each."""
+    side = 416
+    ratio = side / max(image.shape[:2])
+    wide, high = round(image.shape[1] * ratio), round(image.shape[0] * ratio)
+    page = np.full((side, side, 3), 114, np.uint8)
+    page[:high, :wide] = cv2.resize(image, (wide, high))
+    found = seek(None, {"images": page[..., ::-1].transpose(2, 0, 1)[None].astype(np.float32)})[0][0]
+    steps = [(step, *np.mgrid[: side // step, : side // step]) for step in (8, 16, 32)]
+    step = np.concatenate([np.full(x.size, s) for s, _, x in steps])
+    middle = np.stack([np.concatenate([x.ravel() for *_, x in steps]), np.concatenate([y.ravel() for _, y, _ in steps])], 1)
+    sure = found[:, 4] * found[:, 5:].max(1)
+    size = np.exp(found[:, 2:4]) * step[:, None]
+    boxes = np.c_[(found[:, :2] + middle) * step[:, None] - size / 2, size] / ratio
+    keep = np.array(cv2.dnn.NMSBoxes(boxes.tolist(), sure.tolist(), THING, 0.45), int).ravel()
+    return np.c_[boxes, sure][keep]
 
 
 def _small(image: np.ndarray) -> tuple[int, int]:
@@ -200,16 +228,24 @@ def people(faces: np.ndarray, count: int, reach: int) -> list[Person]:
     return told
 
 
+def _beside(one: dict, two: dict) -> bool:
+    """Whether two texts stand on one plate: at the same time, and no further apart than their letters are high, or a few letters in a line."""
+    (x, y, w, h), (a, b, c, d) = one["data"]["box"], two["data"]["box"]
+    high = max(one["data"]["height"], two["data"]["height"])
+    across, down = max(x - a - c, a - x - w), max(y - b - d, b - y - h)
+    return one["start"] < two["end"] and two["start"] < one["end"] and across < 8 * high and down < 1.5 * high
+
+
 def _hurries(a: np.ndarray, b: np.ndarray) -> bool:
     """Whether a face is the same one a look or two later, though it went further than its own width."""
     return bool(np.abs(a[1:3] - b[1:3]).max() < 1.2 * (b[0] - a[0]) * max(a[4], b[4]) and 0.7 < a[4] / b[4] < 1.4)
 
 
-def head(box: np.ndarray, axis: int, room: float) -> tuple[np.ndarray, np.ndarray]:
+def head(box: np.ndarray, axis: int, room: float, hair: float = 1) -> tuple[np.ndarray, np.ndarray]:
     """From where to where a head goes. What the finder calls a face ends at the brow and the ears: hair and chin come on top, as far as `room` allows.
     Of a face that is larger than that only the middle counts."""
     at, size = box[:, axis], box[:, axis + 2]
-    before, after = (0.35, 0.15) if axis else (0.2, 0.2)
+    before, after = (0.35, 0.15) if axis else (0.2 * hair, 0.2 * hair)
     share = np.clip((room - size) / ((before + after) * size), 0, 1)
     over = np.maximum(size - room, 0) / 2
     return at + over - share * before * size, at + size - over + share * after * size
@@ -223,6 +259,8 @@ class Span(NamedTuple):
     what: str
     face: bool = False
     letters: float = 0  # how high they are
+    when: tuple[float, float] = (0, 0)  # of a text, ms
+    rows: tuple[float, float] = (0, 0)  # from where to where it goes across that way
 
 
 def joined(spans: list[Span], count: int) -> tuple[np.ndarray, np.ndarray]:
@@ -257,32 +295,60 @@ class Shot:
         self.main = main_ones(self.people)
         room = self.length if self.axis else 0.85 * self.least  # ears may go, the top of a head may not
         self.faces = [Span(*head(p.box, self.axis, room), "face", True) for p in self.people]
+        self.close = [Span(*head(p.box, self.axis, room, 0.3), "face", True) for p in self.people]  # with less hair: better than a smaller picture
         self.bare = [Span(p.box[:, self.axis], p.box[:, self.axis] + p.box[:, self.axis + 2], "face", True) for p in self.people]
         read = [e for e in texts if self.reads(e)]
+        read += [e for e in texts if e not in read and self.reads(e, 0.6 * READ) and any(_beside(e, r) for r in read)]  # small print of a plate
         self.texts = [self.text(e) for e in read]
-        self.marks = [self.text(e) for e in texts if e not in read and e["data"].get("box") and e["data"]["role"] in ("mark", "label") and e["conf"] >= 0.6 and e["start"] < self.end - 300 and e["end"] > self.begin + 300]
+        signs = [e for e in texts if e["data"]["role"] == "scene" and e["data"]["height"] >= 2.5 * READ * min(size) and e["conf"] >= 0.9 and "box" in e["data"]]  # large words that stand in the scene, filmed or set there
+        self.marks = [self.text(e) for e in texts if e not in read and e["data"].get("box") and (e["data"]["role"] != "scene" or e in signs) and e["conf"] >= 0.6 and e["start"] < self.end - 300 and e["end"] > self.begin + 300]
         self.subtitled = bool(read) and (bool(self.main) or all(e["data"]["role"] == "caption" for e in read)) and shot["data"].get("made") not in ("page", "graphics")  # words laid over a picture that stands without them
-        self.pull = self.profile(seen.maps[looks])
+        things = seen.things[np.isin(seen.things[:, 0], looks)].copy()
+        things[:, 0] -= looks[0] if len(looks) else 0
+        things = np.array([*things, *((k, *e["data"]["box"], 1) for e in signs for k in np.flatnonzero((self.ms >= e["start"]) & (self.ms < e["end"])))]).reshape(-1, 6)
+        self.pull = self.profile(seen.maps[looks], things)
 
-    def reads(self, e: dict) -> bool:
+    def part(self, start: float, end: float) -> Shot:
+        """A stretch of it, about the same people."""
+        new, on = copy(self), (self.ms >= start - 0.5) & (self.ms < end - 0.5)
+        on[np.abs(self.ms - start).argmin()] |= not on.any()
+        cut = lambda spans: [s._replace(low=s.low[on], high=s.high[on]) for s in spans]
+        new.begin, new.end, new.ms, new.count, new.pull = start, end, self.ms[on], int(on.sum()), self.pull[on]
+        new.people = [p._replace(box=p.box[on], eyes=p.eyes[on], mouth=p.mouth[on]) for p in self.people]
+        new.faces, new.close, new.bare, new.marks = map(cut, (self.faces, self.close, self.bare, self.marks))
+        new.main = [k for k in self.main if np.isfinite(new.faces[k].low).any()]
+        new.texts = [t for t in cut(self.texts) if np.isfinite(t.low).any() and t.when[0] < end - 200 and t.when[1] > start + 200]
+        return new
+
+    def reads(self, e: dict, least: float = READ) -> bool:
         """Whether this is there to be read: set into the picture and not filmed, large enough, there for a moment, not running through, and no mark at the edge."""
-        d = e["data"]
+        d, short = e["data"], min(self.size)
+        large = d["height"] >= 2.5 * READ * short and e["start"] >= self.begin - 1 and e["end"] <= self.end + 1  # one that runs over a cut belongs to the other shot
         there = min(e["end"], self.end) - max(e["start"], self.begin)
-        if "box" not in d or d["role"] in ("scene", "mark") or "scrolls" in d or e["conf"] < 0.6 or there < 300 or d["height"] < READ * min(self.size):
+        if "box" not in d or d["role"] in ("scene", "mark") or "scrolls" in d or e["conf"] < 0.6 or there < min(60 if large else 300, 0.7 * (self.end - self.begin)) or d["height"] < least * short:
             return False
         middle = [(d["box"][k] + d["box"][k + 2] / 2 - self.area[k]) / self.area[k + 2] for k in (0, 1)]
-        return d["height"] >= 2.5 * READ * min(self.size) or all(0.07 < m < 0.93 for m in middle)
+        return d["height"] >= 2.5 * READ * short or all(0.07 < m < 0.93 for m in middle)
 
     def text(self, e: dict) -> Span:
         air = 0.4 * e["data"]["height"]  # letters that touch the edge look cut off
-        at, size = e["data"]["box"][self.axis] - air, e["data"]["box"][self.axis + 2] + 2 * air
+        at, size, side = e["data"]["box"][self.axis] - air, e["data"]["box"][self.axis + 2] + 2 * air, e["data"]["box"][1 - self.axis]
         there = (self.ms >= e["start"] - self.gap / 2) & (self.ms < e["end"] + self.gap / 2)
-        return Span(np.where(there, at, np.nan), np.where(there, at + size, np.nan), e["data"]["text"], letters=e["data"]["height"])
+        return Span(np.where(there, at, np.nan), np.where(there, at + size, np.nan), e["data"]["text"], letters=e["data"]["height"], when=(e["start"], e["end"]), rows=(side - air, side + e["data"]["box"][3 - self.axis] + air))
 
-    def profile(self, maps: np.ndarray) -> np.ndarray:
-        """How much draws the eye up to each place along the line, 0 to 1, at each look. Faces of those who only pass count as well."""
+    def profile(self, maps: np.ndarray, things: np.ndarray) -> np.ndarray:
+        """How much draws the eye up to each place along the line, 0 to 1, at each look: what moves or stands out, and far more the people and things, the large ones and those that move. Faces of those who only pass count as well."""
         place = np.linspace(0, self.size[self.axis], maps.shape[2 - self.axis] + 1) if len(maps) else np.array([0, self.size[self.axis]])
-        rows = maps.sum(1 + self.axis, dtype=float) if len(maps) else np.ones((self.count, 1))
+        rows = maps.sum(1 + self.axis, dtype=float) + 1e-6 if len(maps) else np.ones((self.count, 1))
+        fields = [np.linspace(0, side, count + 1)[1:] - side / count / 2 for side, count in zip(self.size, maps.shape[:0:-1])]
+        for k in np.unique(things[:, 0]).astype(int):
+            counts = np.zeros(rows.shape[1])
+            for x, y, w, h, sure in things[things[:, 0] == k, 1:]:
+                across, down = (np.flatnonzero((at > a) & (at < a + size)) for at, a, size in zip(fields, (x, y), (w, h)))
+                on = (across, down)[self.axis]
+                if len(across) and len(down):
+                    counts[on] += sure * np.sqrt(w * h) * (0.3 + maps[k][np.ix_(down, across)].mean() / 255) / len(on)
+            rows[k] += 6 * things[things[:, 0] == k, 5].max() ** 2 * counts / max(counts.sum(), 1e-9) * rows[k].sum()  # what is only perhaps there counts little
         rows = np.stack([rows[max(0, k - 2) : k + 3].mean(0) for k in range(self.count)]) + 1e-6
         middle = (place[1:] + place[:-1]) / 2
         rows[:, (middle < self.start) | (middle > self.start + self.length)] = 0
@@ -330,7 +396,8 @@ class Shot:
         """Still where it holds most of what draws the eye, a little rather in the middle. After it only where no such place is good enough."""
         room = self.length - window
         begins = np.linspace(self.start, self.start + room, 65)
-        holds = np.stack([np.interp(begins + window, self.grid, row) - np.interp(begins, self.grid, row) for row in self.pull])
+        held = lambda a, b: np.stack([np.interp(begins + b * window, self.grid, row) - np.interp(begins + a * window, self.grid, row) for row in self.pull])
+        holds = (held(0, 1) + held(0.25, 0.75)) / 2  # near its edge is less good than in its middle
         holds += 0.3 * (1 - np.abs(begins - self.start - room / 2) / self.length)
         holds[(begins < first[:, None] - 1) | (begins > last[:, None] + 1)] *= 0.01
         share = holds / holds.max(1, keepdims=True)
@@ -353,6 +420,33 @@ class Shot:
         gaps = [np.nanpercentile(b.low, 5) - np.nanpercentile(a.high, 95) for a, b in zip(faces, faces[1:])]
         cut = int(np.argmax(gaps)) + 1 if gaps else 0
         return [faces[:cut], faces[cut:]] if cut and max(gaps) > 0 else []
+
+
+def spells(shot: Shot) -> list[tuple[float, float]]:
+    """The stretches of a shot that are shown each in its own way: a table or a name that is up for a while needs a smaller picture, the rest of the shot does not."""
+    whole, rest, wide = [(shot.begin, shot.end)], shot.must(), []
+    for t in sorted(shot.texts, key=lambda t: t.when[1] - t.when[0]):  # those that are up for the shortest time go first
+        if shot.fits(rest, shot.least):
+            break
+        rest = [s for s in rest if s is not t]
+        wide.append(t)
+    if not wide or not shot.fits(rest, shot.least):
+        return whole
+    for t in reversed(wide):  # one that does no harm on its own stays
+        if shot.fits([*rest, t], shot.least):
+            rest.append(t)
+    wide = [t for t in wide if not any(t is s for s in rest)]
+    found: list[list[float]] = []
+    for start, end in sorted(t.when for t in wide):
+        start, end = (shot.begin if start < shot.begin + SPELL else start), (shot.end if max(end, start + SPELL / 2) > shot.end - SPELL else max(end, start + SPELL / 2))
+        if found and start < found[-1][1] + SPELL:
+            found[-1][1] = max(found[-1][1], end)
+        else:
+            found.append([start, end])
+    if len(found) > 2 or sum(b - a for a, b in found) > (shot.end - shot.begin) / 2:
+        return whole
+    edges = sorted({shot.begin, shot.end, *(edge for spell in found for edge in spell)})
+    return list(zip(edges, edges[1:]))
 
 
 def talker(media: Media, shot: Shot, words: list[tuple[float, float]]) -> int | None:
@@ -427,11 +521,18 @@ def even(n: float) -> int:
 
 def shape(to: str) -> tuple[int, int]:
     """Width and height of the new video. Its short side is 1080, which is what the platforms take."""
-    found = re.fullmatch(r"(\d+)[:x](\d+)", to.strip())
-    ratio = int(found[1]) / int(found[2]) if found and int(found[2]) else 0
+    found = re.fullmatch(r"(\d+(?:\.\d+)?)[:x/](\d+(?:\.\d+)?)", to.strip())
+    ratio = float(found[1]) / float(found[2]) if found and float(found[2]) else 0
     if not 1 / 3 <= ratio <= 3:
         raise SystemExit(f"--to {to} is no shape. Give width and height, such as 9:16, 4:5, 1:1 or 16:9.")
     return (1080, even(1080 / ratio)) if ratio < 1 else (even(1080 * ratio), 1080)
+
+
+def called(to: str) -> str:
+    """A shape in the name of a file: 9x16, also for 1080x1920."""
+    wide, high = map(Fraction, re.split("[:x/]", to.strip()))
+    small = wide / high
+    return f"{small.numerator}x{small.denominator}" if small.denominator < 50 else f"{float(wide):g}x{float(high):g}"
 
 
 def corners(path: np.ndarray, off: float = 0.5) -> np.ndarray:
@@ -466,18 +567,20 @@ def settled(path: np.ndarray, size: tuple[int, int], whole: tuple[int, int]) -> 
 
 
 def halves(shot: Shot, groups: list[list[Span]], target: tuple[int, int]) -> list[Pane]:
-    """Two groups of people one above the other. Each half ends before the other group begins, so that nobody is there twice."""
+    """Two groups of people one above the other. Each half ends before the other group begins, so that nobody is there twice. None where that leaves a half too little room."""
     x, y, w, h = shot.area
     wide, high = target[0], even(target[1] / 2)
-    ends, starts = joined(groups[0], shot.count)[1], joined(groups[1], shot.count)[0]
-    between = (np.nanpercentile(ends, 95) + np.nanpercentile(starts, 5)) / 2
+    end, start = np.nanpercentile(joined(groups[0], shot.count)[1], 95), np.nanpercentile(joined(groups[1], shot.count)[0], 5)
+    between, most = (end + start) / 2, min(h * wide / high, start - x, x + w - end)
     need = max(np.nanpercentile(np.subtract(*joined(g, shot.count)[::-1]), 95) for g in groups)
-    width = min(h * wide / high, max(need, min(between - x, x + w - between)))
+    if need > most + 1:
+        return []
+    width = min(most, max(need, min(between - x, x + w - between)))
     size = even(width), min(even(width * high / wide), even(h))
     panes = []
     for n, group in enumerate(groups):
         begins = shot.slide(width, group)[0]
-        begins = np.minimum(begins, max(x, between - width)) if not n else np.maximum(begins, min(between, x + w - width))
+        begins = np.maximum(begins, between if width <= x + w - between else end) if n else np.minimum(begins, (between if width <= between - x else start) - width)
         rows = [p.box[:, 1] + p.box[:, 3] / 2 for p, face in zip(shot.people, shot.faces) if any(face is g for g in group)]
         top = np.clip(np.nanmedian(rows) - 0.42 * size[1], y, y + h - size[1])
         path = np.stack([shot.ms, begins, np.full(shot.count, top)], 1)
@@ -491,15 +594,23 @@ def decide(shot: Shot, target: tuple[int, int], asked: str | None = None, talks:
     keep = shot.must()
     if talks is not None and not asked and not shot.fits(keep, windows[0]) and shot.fits(alone := [shot.faces[talks], *shot.texts], windows[0]):
         keep = alone
+    if not shot.axis and not shot.fits(keep, windows[0]) and shot.fits(closer := [next((c for f, c in zip(shot.faces, shot.close) if f is s), s) for s in keep], windows[0]):
+        keep, shot.faces = closer, shot.close
     window = next((w for w in windows if shot.fits(keep, w)), windows[-1])
     groups = shot.halves() if not shot.axis and target[1] >= target[0] else []
+    panes = halves(shot, groups, target) if groups else []
     if asked and re.fullmatch(r"\d+(\.\d+)?", asked):
         return aimed(shot, target, float(asked))
-    way = asked or ("crop" if window == windows[0] else "halves" if groups and not shot.texts and window > 1.5 * windows[0] else "fit")
+    way = asked or ("crop" if window == windows[0] else "halves" if panes and not shot.texts and window > 1.5 * windows[0] else "fit")
+    if way in ("fit", "words") and (not asked or way == "words"):
+        if split := captioned(shot, target):
+            return split._replace(asked=bool(asked))
+        if asked:
+            raise SystemExit(f"{shot.id} cannot be shown with its words below: that needs words in one band in the lower part, and nobody behind them.")
     if way == "halves":
-        if not groups:
-            raise SystemExit(f"{shot.id} cannot be shown in halves: that needs two people beside each other and a new picture that is not wide.")
-        return Way(shot, way, halves(shot, groups, target), "", shot.texts + sum(groups, []), bool(asked))
+        if not panes:
+            raise SystemExit(f"{shot.id} cannot be shown in halves: that needs two people, or two groups, with room between them, and a new picture that is not wide.")
+        return Way(shot, way, panes, "", shot.texts + sum(groups, []), bool(asked))
     if way == "whole":
         window = windows[-1]
     elif way == "fit":
@@ -512,6 +623,50 @@ def decide(shot: Shot, target: tuple[int, int], asked: str | None = None, talks:
     begins, why = shot.slide(window, keep)
     why = "talks" if talks is not None and len(shot.main) > 1 and way == "crop" and sum(s.face for s in keep) == 1 else why
     return Way(shot, way, [pane(shot, window, begins, target)], why, keep, bool(asked))
+
+
+def captioned(shot: Shot, target: tuple[int, int]) -> Way | None:
+    """People in a crop above, and below it the strip of the picture that holds the words, as wide as the new one. Only where words in one band are all that keeps a shot from a crop."""
+    x, y, w, h = shot.area
+    faces = [shot.faces[k] for k in shot.main]
+    wide = [t for t in shot.texts if not shot.fits([*faces, t], shot.least)]
+    if shot.axis or not wide or target[1] < 1.2 * target[0]:
+        return None
+    top, low = min(t.rows[0] for t in shot.texts), max(t.rows[1] for t in shot.texts)
+    left, right = max(x, min(np.nanmin(t.low) for t in shot.texts)), min(x + w, max(np.nanmax(t.high) for t in shot.texts))
+    under = top > y + 0.55 * h  # else they stand above everybody, or in the middle of the picture
+    chins = [np.nanpercentile(shot.people[k].box[:, 1] + shot.people[k].box[:, 3], 90) for k in shot.main]
+    if low - top > 0.3 * h or not under or max(chins, default=0) > top + 2:
+        return None
+    strip = even(right - left), even(min(low, y + h) - top)
+    high = even(strip[1] * target[0] / strip[0])
+    above = even(target[1] * (1 - FOOT) - high)
+    window = (top - y) * target[0] / above
+    if not shot.fits(faces, window):
+        return None
+    begins, why = shot.slide(window, faces)
+    picture = np.stack([shot.ms, begins, np.full(shot.count, y, float)], 1)
+    words = np.stack([shot.ms, np.full(shot.count, left, float), np.full(shot.count, top, float)], 1)
+    size = even(window), even(top - y)
+    panes = [Pane(size, (0, 0, target[0], above), settled(picture, size, shot.size)), Pane(strip, (0, above, target[0], high), settled(words, strip, shot.size))]
+    return Way(shot, "words", panes, why, [*faces, *shot.texts])
+
+
+def turns(media: Media, shot: Shot, said: list[dict], words: list[dict]) -> list[tuple[float, float, float]]:
+    """Who of the people in a shot talks when: from, to, and the middle of the face, in turns long enough to look at somebody. None when voices and mouths cannot be joined."""
+    inside = lambda e: e["start"] < shot.end - 1 and e["end"] > shot.begin + 1
+    voices = {v: talker(media, shot, [(e["start"], e["end"]) for e in words if inside(e) and e["data"].get("speaker") == v]) for v in {e["data"].get("speaker") for e in said if inside(e)}}
+    found: list[list] = []
+    for e in sorted(filter(inside, said), key=lambda e: e["start"]):
+        who = voices[e["data"].get("speaker")]
+        if who is None or found and found[-1][1] == who or e["end"] - e["start"] < TURN and found:
+            continue  # nobody knows who that was, the same goes on, or it was only a word in between
+        found.append([max(shot.begin, e["start"]), who])
+    if len({who for _, who in found}) < 2:
+        return []
+    found[0][0] = shot.begin
+    ends = [*(start for start, _ in found[1:]), shot.end]
+    return [(start, end, float(np.nanmedian(shot.faces[who].low + shot.faces[who].high) / 2)) for (start, who), end in zip(found, ends)]
 
 
 def aimed(shot: Shot, target: tuple[int, int], middle: float) -> Way:
@@ -618,7 +773,7 @@ def chains(ways: list[Way], media: Media, kind: Kind, target: tuple[int, int], b
             steps = [f"crop={size[0]}:{size[1]}:x='{x}':y='{y}'", f"scale={place[2]}:{place[3]}:flags=lanczos"]
         parts.append((place, rows, [*steps, colours, "setsar=1"]))
     full = [n for n, (place, _, _) in enumerate(parts) if place == (0, 0, *target)]
-    bare = not full or any(p.place[2] * p.place[3] * len(w.panes) < target[0] * target[1] for w in ways for p in w.panes)
+    bare = not full or any(sum(p.place[2] * p.place[3] for p in w.panes) < target[0] * target[1] for w in ways)
     if len(parts) == 1 and not bare:
         return [(["in"], first + parts[0][2], ["out"])]
     if bare:  # a small, blurred copy of the middle of the picture lies under what does not fill the new one
@@ -712,7 +867,7 @@ def film(ways: list[Way], media: Media, target: tuple[int, int], out: Path) -> s
     kind, start = kind_of(media), start_of(media)
     begin = media.origin / 1000 - start
     ends = [w.shot.end - media.frame_ms / 2 for w in ways]
-    part = out.with_name(f"{out.name}.part")
+    part = out.with_name(f"{out.name}.{os.getpid()}.part")  # the same may be asked for twice at once
     try:
         with av.open(str(part), "w", format="mp4", options={"movflags": "+faststart"}) as new, media._open() as box, av.open(str(media.path)) as heard:
             tick = box.streams[media.picture].time_base
@@ -766,16 +921,19 @@ def film(ways: list[Way], media: Media, target: tuple[int, int], out: Path) -> s
 # What the reader gets
 
 
-WAYS = "auto", "crop", "fit", "whole", "halves"
+WAYS = "auto", "crop", "fit", "whole", "halves", "words", "talks"
 
 
-def wishes(given: list[str], shots: list[dict], before: dict[str, str]) -> dict[str, str]:
-    """What was asked for, by shot: S03=fit, S01-S06=whole, all=crop, S04=1240. `before` is what an earlier call asked for."""
+def wishes(given: list[str], shots: list[dict], before: dict[str, str], length: int) -> dict[str, str]:
+    """What was asked for, by shot: S03=fit, S01-S06=whole, all=crop, S04=1240. `before` is what an earlier call asked for, `length` that of the side along which a crop goes."""
     names = [s["id"] for s in shots]
     asked = dict(before)
     for wish in filter(None, ",".join(given).split(",")):
         which, _, way = wish.partition("=")
         first, _, last = which.upper().partition("-")
+        way = way.lower()
+        if last in names and first in names[names.index(last) :]:
+            first, last = last, first
         if which.lower() == "all":
             chosen = names
         elif first in names and (last or first) in names:
@@ -783,7 +941,9 @@ def wishes(given: list[str], shots: list[dict], before: dict[str, str]) -> dict[
         else:
             raise SystemExit(f"--set {wish}: there is no shot {which}. They are {names[0]} to {names[-1]}, or all.")
         if way not in WAYS and not re.fullmatch(r"\d+(\.\d+)?", way):
-            raise SystemExit(f"--set {wish}: give crop, fit, whole, halves, auto, or the middle of the crop in pixels of the video, such as {first}=640.")
+            raise SystemExit(f"--set {wish}: give crop, fit, whole, halves, words, talks, auto, or the middle of the crop in pixels of the video, such as {first}=640.")
+        if way not in WAYS and float(way) > length:
+            raise SystemExit(f"--set {wish}: the picture ends at {length}. Give the middle of the crop in pixels of the video.")
         asked |= dict.fromkeys(chosen, way)
     return {name: way for name, way in asked.items() if way != "auto" and name in names}
 
@@ -838,6 +998,9 @@ def told(way: Way, target: tuple[int, int]) -> str:
         where = f"still at {least}" if least == most else f"glides {middles[0]} → {middles[-1]}" if {middles[0], middles[-1]} == {least, most} else f"follows, {least} to {most}"
         on = {"face": named([s for s in way.keeps if s.face]), "talks": "the face that talks", "text": named(way.keeps), "asked": "the place you gave", "all": "nothing is lost"}
         text = f"crop, {where}: {on.get(way.why) or f'no face or text, holds {drawn(way):.0%} of what moves or stands out'}"
+    elif way.way == "words":
+        letters = min(s.letters for s in shot.texts) * way.panes[1].place[2] / way.panes[1].size[0]
+        text = f"crop with the words in a strip below it: {named(way.keeps)}. Letters end up {letters:.0f} px high" + ", too small for a phone" * (letters < SMALLEST)
     elif way.way == "halves":
         text = f"two halves, one above the other: {many(len(shot.main), 'face')}, {size} apart"
     else:
@@ -865,7 +1028,7 @@ def sheets(ways: list[Way], media: Media, file: Path, new: bool = False) -> list
     wanted: dict[int, Way] = {}
     rows = []
     for w in ways:
-        count = max(3 if any(p.moves for p in w.panes) else 1 + (unsure(w) and w.shot.end - w.shot.begin > 2000), min(4, round((w.shot.end - w.shot.begin) / 8000)))
+        count = max(3 if any(p.moves for p in w.panes) or unsure(w) and w.shot.end - w.shot.begin > 2000 else 1, min(4, round((w.shot.end - w.shot.begin) / 8000)))
         rows += [(w, at) for at in (np.linspace(0.02, 0.98, count) if count > 1 else (0.5,))]
     if len(rows) > 4 * MOST:  # first those that need a look
         rows = sorted(rows, key=lambda r: r[0].way == "crop" and not unsure(r[0]))[: 4 * MOST]
@@ -898,7 +1061,7 @@ def seen_before(pack: Pack) -> Seen:
     try:
         with np.load(file) as kept:
             if str(kept["mark"]) == mark and np.array_equal(kept["edges"], edges):
-                return Seen(kept["ms"], kept["faces"], kept["maps"])
+                return Seen(kept["ms"], kept["faces"], kept["maps"], kept["things"])
     except (OSError, ValueError, KeyError):
         pass
     seen = watch(pack.media, shots)
@@ -910,13 +1073,14 @@ def seen_before(pack: Pack) -> Seen:
 def verdict(ways: list[Way], target: tuple[int, int]) -> str:
     """Whether it works, in a sentence, and what stands in the way."""
     length = lambda some: sum(w.shot.end - w.shot.begin for w in some)
-    some = lambda found: ", ".join(w.shot.id for w in found[:12]) + " and more" * (len(found) > 12)
+    some = lambda found: ", ".join(list(dict.fromkeys(w.shot.id for w in found))[:12]) + " and more" * (len(found) > 12)
     share = length([w for w in ways if height(w, target) >= 0.8]) / length(ways)
     doubts = [w for w in ways if unsure(w)]
     word = "Works badly" if share <= 0.4 else "Works in part" if share <= 0.9 else "May work" if length(doubts) > 0.5 * length(ways) else "Works"
-    counts = {"cropped": "crop", "smaller, on a blurred copy of itself": "fit whole", "in two halves, one above the other": "halves"}
+    counts = {"cropped": "crop", "cropped, with the words in a strip below": "words", "smaller, on a blurred copy of itself": "fit whole", "in two halves, one above the other": "halves"}
     told = [f"{n} {words}" for words, kinds in counts.items() if (n := sum(w.way in kinds.split() for w in ways))]
-    lines = [f"{word}: {share:.0%} of the time the picture fills the new one or nearly. Of {many(len(ways), 'shot')}: {', '.join(told)}."]
+    shots = len({w.shot.id for w in ways})
+    lines = [f"{word}: {share:.0%} of the time the picture fills the new one or nearly. Of {many(shots, 'shot')}{f', shown in {len(ways)} stretches' if len(ways) > shots else ''}: {', '.join(told)}."]
     if doubts:
         lines.append(f"{many(len(doubts), 'crop')} with ?: neither a face nor words say what matters there. Look at the sheet, and move those that miss it.")
     marks = list(dict.fromkeys(quoted(s.what) for w in ways for s in w.shot.marks if np.isfinite(s.low).any() and not shown(w, s)))
@@ -943,9 +1107,12 @@ def reframe(pack: Pack, to: str = "9:16", given: list[str] = (), out: Path | Non
     target, media, shots = shape(to), pack.media, shots_of(pack.timeline)
     if abs(media.width / media.height * target[1] / target[0] - 1) < 0.02:
         return f"{pack.timeline['source']['file']} ({media.width}x{media.height}) is {to} already."
-    plan = pack.folder / "reframe" / f"{to.strip().replace(':', 'x')}.json"
+    plan, mark = pack.folder / "reframe" / f"{called(to)}.json", pack.timeline["source"].get("id", "")
     before = json.loads(plan.read_text("utf-8")) if plan.is_file() else {"asked": {}, "made": []}
-    asked = wishes(given, shots, before["asked"])
+    if before.get("id", mark) != mark:  # the video was changed: what was asked for were shots of the old one
+        before["asked"] = {}
+    wide = media.width * target[1] > media.height * target[0]
+    asked = wishes(given, shots, before["asked"], media.width if wide else media.height)
     if out:
         out = out if out.suffix.lower() == ".mp4" else out.with_name(out.name + ".mp4")
         if out.exists() and str(out.resolve()) not in before["made"]:
@@ -956,11 +1123,16 @@ def reframe(pack: Pack, to: str = "9:16", given: list[str] = (), out: Path | Non
     words = [(e["start"], e["end"]) for e in events if e["kind"] == "word"]
     ways = []
     for s in shots:
-        shot = Shot(s, texts, seen, (media.width, media.height), target)
-        torn = len(shot.main) > 1 and not shot.fits(shot.must(), shot.least)
-        ways.append(decide(shot, target, asked.get(shot.id), talker(media, shot, words) if torn else None))
+        whole = Shot(s, texts, seen, (media.width, media.height), target)
+        if asked.get(s["id"]) == "talks":
+            if not (found := turns(media, whole, [e for e in events if e["kind"] == "speech"], [e for e in events if e["kind"] == "word"])):
+                raise SystemExit(f"{s['id']} cannot go from one who talks to the next: that needs two people in it who both talk for a while, and whose mouths can be seen.")
+            ways += [aimed(whole.part(start, end), target, middle) for start, end, middle in found]
+            continue
+        for shot in [whole] if s["id"] in asked else [whole.part(*spell) for spell in spells(whole)]:
+            torn = len(shot.main) > 1 and not shot.fits(shot.must(), shot.least)
+            ways.append(decide(shot, target, asked.get(shot.id), talker(media, shot, words) if torn else None))
     ways = alike(ways, target)
-    wide = media.width * target[1] > media.height * target[0]
     keeps = f"{media.height * target[0] / target[1]:.0f} of {media.width} px of the width" if wide else f"{media.width * target[1] / target[0]:.0f} of {media.height} px of the height"
     lines = [f"{pack.timeline['source']['file']} ({media.width}x{media.height}) as {to} ({target[0]}x{target[1]}). A crop keeps {keeps}.", verdict(ways, target), ""]
     rows = [told(w, target) for w in ways]
@@ -974,8 +1146,8 @@ def reframe(pack: Pack, to: str = "9:16", given: list[str] = (), out: Path | Non
         after = [f"Made {out}: {target[0]}x{target[1]}, every frame at its old time, {how}.", "Moments of the new video. Open them before you hand it over:", *sheets(ways, Media(out), plan.with_name(f"{plan.stem}-made"), True)]
     else:
         after = ["What is kept of each shot, the rest is dark. Open it before you say that it works:", *sheets(ways, media, plan.with_suffix("")), *commands(pack, ways, to, target, plan)]
-    write(plan, json.dumps({"to": to, "size": target, "asked": asked, "made": made, "shots": [saved(w) for w in ways]}, ensure_ascii=False, indent=1))
-    change = "Another way for a shot: --set S01=crop, fit (smaller), whole, halves, auto, or a number, the middle of the crop in px. Several at once: --set S01-S03=fit S05=640. They are remembered."
+    write(plan, json.dumps({"id": mark, "to": to, "size": target, "asked": asked, "made": made, "shots": [saved(w) for w in ways]}, ensure_ascii=False, indent=1))
+    change = "Another way for a shot: --set S01=crop, fit (smaller), whole, halves, words (a strip with them below), talks (from one who talks to the next), auto, or a number, the middle of the crop in px. Several at once: --set S01-S03=fit S05=640. They are remembered."
     return "\n".join([*lines, *rows, "", *after, change])
 
 

@@ -47,6 +47,37 @@ def test_a_path_stands_still_where_it_can_and_goes_straight_where_it_must():
     assert (path >= up - 50.001).all() and (path <= up + 50.001).all() and np.ptp(np.diff(path)) < 1e-6 and np.diff(path)[0] < 100
 
 
+def test_a_crop_goes_to_people_and_things_when_no_face_is_seen():
+    maps = np.zeros((20, 18, 32), np.uint8)
+    maps[:, 2:5, 2:6] = 120  # leaves that stir
+    things = lambda *boxes: np.array([(k, *b) for k in range(0, 20, 2) for b in boxes], float)
+    where = lambda seen: decide(Shot({"id": "S01", "start": 0, "end": 4000, "data": {}}, [], Seen(np.arange(20) * 200.0, np.zeros((0, 16)), maps, *seen), WIDE, TALL), TALL).panes[0].path[:, 1].mean() + 304
+    assert where([]) < 700
+    someone = (1300, 300, 200, 600, 0.9)
+    assert abs(where([things(someone)]) - 1400) < 120
+    assert abs(where([things(someone, (300, 700, 60, 120, 0.6), (900, 720, 50, 110, 0.6))]) - 1400) < 200  # others far away
+    maps[:, 10:14, 15:18] = 250  # one of two alike moves
+    assert abs(where([things((100, 600, 180, 260, 0.8), (900, 600, 180, 260, 0.8))]) - 990) < 160
+
+
+def test_large_words_that_stand_in_the_scene_draw_the_crop_and_are_told_when_they_go():
+    sign = words("HARBOUR", 1250, 500, 420, role="scene")
+    sign["data"]["height"] = 110
+    left = shot(draws=lambda k: 300)
+    both = shot(draws=lambda k: 300, texts=[sign])
+    ways = [decide(s, TALL) for s in (left, both)]
+    assert ways[0].panes[0].path[:, 1].mean() < 300 and 1062 <= ways[1].panes[0].path[:, 1].mean() <= 1250
+    wide = words("HARBOUR MASTER", 500, 500, 1300, role="scene")
+    wide["data"]["height"] = 110
+    assert "HARBOUR MASTER" in verdict([decide(shot(texts=[wide]), TALL)], TALL)
+
+
+def test_a_title_that_is_there_for_all_of_a_very_short_shot_is_kept():
+    title = words("Harbour", 700, 500, 900, start=-5000, end=9000)
+    brief = Shot({"id": "S02", "start": 0, "end": 130, "data": {}}, [title], Seen(np.array([0.0]), np.zeros((0, 16)), np.zeros((1, 18, 32), np.uint8)), WIDE, TALL)
+    assert [t.what for t in brief.texts] == ["Harbour"]
+
+
 def test_a_crop_gets_going_and_stops_softly():
     at = np.r_[np.full(15, 300.0), np.linspace(300, 900, 20), np.full(15, 900.0)]
     path = follow(at - 90, at + 90, 300, 200, 700)
@@ -83,14 +114,84 @@ def test_two_people_far_apart_get_a_half_each():
     assert left.path[0, 2] < 300 < 500 < left.path[0, 2] + left.size[1]
 
 
+def test_halves_never_show_somebody_twice():
+    """Three on the left need more room than there is beside the one on the right."""
+    near = shot([lambda k: (200, 300, 160), lambda k: (560, 300, 160), lambda k: (900, 300, 160), lambda k: (1500, 300, 160)])
+    assert near.halves() and decide(near, TALL).way == "fit"
+    with pytest.raises(SystemExit, match="room between them"):
+        decide(near, TALL, "halves")
+    apart = decide(shot([lambda k: (200, 300, 160), lambda k: (620, 300, 160), lambda k: (1560, 300, 160)]), TALL)
+    first, second = apart.panes
+    assert apart.way == "halves" and not lost(apart) and first.path[0, 1] + first.size[0] < 1560 and second.path[0, 1] > 780
+
+
+def test_hair_gives_way_before_the_picture_gets_smaller():
+    way = decide(shot([lambda k: (700, 300, 150), lambda k: (1140, 300, 150)]), TALL)
+    assert way.way == "crop" and not lost(way)  # both faces are 590 px, with all their hair 650, and the crop holds 608
+
+
+def test_a_table_that_is_up_for_a_moment_makes_only_that_moment_smaller():
+    table = words("1 2 3 4 5 6 7 8 9", 300, 400, 1300, start=3000, end=3900)
+    there = shot([lambda k: (1400, 300, 160)], [table])
+    assert reframe.spells(there) == [(0, 3000), (3000, 4000)]
+    assert reframe.spells(shot([lambda k: (1400, 300, 160)], [words("always", 300, 400, 1300)])) == [(0, 4000)]
+    cells = [words(str(n), 300 + 160 * n, 400, 100, start=3000, end=3900) for n in range(8)]  # no single one is too wide
+    assert reframe.spells(shot([lambda k: (900, 300, 160)], [*cells, words("TITLE", 800, 800, 300)])) == [(0, 3000), (3000, 4000)]
+    assert reframe.spells(shot([lambda k: (900, 300, 160)], [words("next shot", 300, 400, 1300, start=3900, end=6000)])) == [(0, 4000)]
+    assert reframe.spells(shot([lambda k: (900, 300, 160)], [words("fits", 800, 400, 300, 3000, 3900)])) == [(0, 4000)]
+
+
+def test_a_stretch_of_a_shot_is_about_the_same_people():
+    there = shot([lambda k: (900, 300, 160), lambda k: (1500, 300, 150) if k > 13 else (1500, 300, 1e-9)], [words("late", 300, 400, 1300, start=3000, end=3900)])
+    first, last = there.part(0, 3000), there.part(3000, 4000)
+    assert (first.count, last.count) == (16, 5) and first.main == [0] and not first.texts and [t.what for t in last.texts] == ["late"]
+    assert decide(first, TALL).way == "crop"
+
+
+def test_small_print_of_a_plate_goes_with_its_name_and_what_is_cut_is_told():
+    plate = [words("Ada Example", 800, 900, 300), words("BEST 6.64", 500, 965, 120)]
+    plate[1]["data"] |= {"height": 16}
+    there = shot([lambda k: (900, 300, 160)], plate)
+    assert [s.what for s in there.texts] == ["Ada Example", "BEST 6.64"]
+    plate[1]["data"] |= {"box": [60, 200, 90, 16]}
+    far = decide(shot([lambda k: (900, 300, 160)], plate), TALL)
+    assert far.way == "crop" and "“BEST 6.64”" in verdict([far], TALL)
+
+
 def test_the_one_who_talks_gets_the_crop_and_the_other_is_told():
     way = decide(shot([lambda k: (300, 300, 160), lambda k: (1500, 340, 160)]), TALL, talks=1)
     assert way.way == "crop" and way.panes[0].path[0, 1] > 1100
     assert told(way, TALL).endswith("the face that talks. Cut off: 1 face")
 
 
+def test_a_caption_too_wide_for_a_crop_goes_into_a_strip_below_it():
+    caption = words("nobody reads half of a sentence", 300, 900, 1300)
+    way = decide(shot([lambda k: (1400, 300, 200)], [caption]), TALL)
+    above, strip = way.panes
+    assert way.way == "words" and not lost(way) and "in a strip below it" in told(way, TALL)
+    assert above.place[:3] == (0, 0, 1080) and above.size[1] <= 880 and above.path[0, 1] < 1400 and above.path[0, 1] + above.size[0] > 1600
+    assert abs(above.size[0] / above.size[1] - 1080 / above.place[3]) < 0.01  # nobody is stretched
+    assert strip.place[0] == 0 and strip.place[1] == above.place[3] and strip.path[0, 1] <= 300 and strip.path[0, 1] + strip.size[0] >= 1600 and strip.path[0, 2] <= 900
+    assert abs(strip.size[0] / strip.size[1] - 1080 / strip.place[3]) < 0.15 and sum(p.place[3] for p in way.panes) < 0.87 * 1920
+    behind = shot([lambda k: (1400, 800, 200)], [caption])
+    assert decide(behind, TALL).way == "fit"  # the words lie over the face
+    with pytest.raises(SystemExit, match="words in one band"):
+        decide(behind, TALL, "words")
+
+
+def test_the_crop_goes_from_one_who_talks_to_the_next(monkeypatch):
+    two = shot([lambda k: (300, 300, 160), lambda k: (1500, 340, 160)])
+    event = lambda kind, start, end, who: {"kind": kind, "start": start, "end": end, "data": {"speaker": who}}
+    said = [event("speech", 100, 1500, "V1"), event("speech", 1600, 1900, "V2"), event("speech", 2000, 3900, "V2")]
+    spoken = [event("word", 100, 1400, "V1"), event("word", 2000, 3800, "V2")]
+    monkeypatch.setattr(reframe, "talker", lambda media, shot, words: 0 if words[0][0] < 1500 else 1)
+    assert [(a, b, round(x)) for a, b, x in reframe.turns(None, two, said, spoken)] == [(0, 2000, 380), (2000, 4000, 1580)]  # one word in between is no turn
+    monkeypatch.setattr(reframe, "talker", lambda *_: None)
+    assert reframe.turns(None, two, said, spoken) == []
+
+
 def test_words_too_wide_for_a_crop_are_shown_smaller_and_whole():
-    caption = words("nobody reads half of a sentence", 500, 900, 900)
+    caption = words("nobody reads half of a sentence", 500, 500, 900)
     way = decide(shot([lambda k: (860, 300, 200)], [caption]), TALL)
     assert way.way == "fit" and not lost(way) and 920 < way.panes[0].size[0] < 1200
     assert way.panes[0].place[0] == 0 and 800 < way.panes[0].place[3] < 1300
@@ -133,16 +234,18 @@ def test_a_number_is_the_middle_of_the_crop_or_the_face_near_it():
 
 def test_wishes_name_shots_and_ways():
     shots = [{"id": f"S{n:02d}"} for n in range(1, 6)]
-    assert wishes(["S02-S03=fit", "S05=640"], shots, {"S01": "whole"}) == {"S01": "whole", "S02": "fit", "S03": "fit", "S05": "640"}
-    assert wishes(["all=auto", "s04=crop"], shots, {"S01": "whole"}) == {"S04": "crop"}
-    assert wishes(["S01=fit,S02=whole"], shots, {}) == {"S01": "fit", "S02": "whole"}
-    for wrong in ("S09=fit", "S01=zoom", "S01"):
+    assert wishes(["S02-S03=fit", "S05=640"], shots, {"S01": "whole"}, 1920) == {"S01": "whole", "S02": "fit", "S03": "fit", "S05": "640"}
+    assert wishes(["all=auto", "s04=CROP"], shots, {"S01": "whole"}, 1920) == {"S04": "crop"}
+    assert wishes(["S01=fit,S02=whole"], shots, {}, 1920) == {"S01": "fit", "S02": "whole"}
+    assert wishes(["S03-S02=fit"], shots, {}, 1920) == {"S02": "fit", "S03": "fit"}
+    for wrong in ("S09=fit", "S01=zoom", "S01", "S01=1921"):
         with pytest.raises(SystemExit, match="--set"):
-            wishes([wrong], shots, {})
+            wishes([wrong], shots, {}, 1920)
 
 
 def test_shapes():
-    assert [shape(to) for to in ("9:16", "1:1", "4:5", "16:9")] == [TALL, (1080, 1080), (1080, 1350), WIDE]
+    assert [shape(to) for to in ("9:16", "1:1", "4:5", "16:9", "1080x1920", "1.91:1")] == [TALL, (1080, 1080), (1080, 1350), WIDE, TALL, (2062, 1080)]
+    assert [reframe.called(to) for to in ("9:16", "1080x1920", "1:1", "1.91:1", "16/9")] == ["9x16", "9x16", "1x1", "1.91x1", "16x9"]
     for wrong in ("tall", "9:0", "1:9"):
         with pytest.raises(SystemExit, match="9:16"):
             shape(wrong)

@@ -129,6 +129,7 @@ Without a way to Hugging Face the rest is still measured: cuts, motion, beats, s
 | Speech in other languages | [Qwen3-ASR 0.6B](https://huggingface.co/istupakov/qwen3-asr-0.6b-onnx), and [IndicConformer](https://huggingface.co/OpenVoiceOS-Model-Exports/ai4bharat-indicconformer-hi-onnx) for word times in Hindi | Apache-2.0, MIT |
 | Words on screen | PP-OCRv6 ([where](https://huggingface.co/PaddlePaddle/PP-OCRv6_tiny_det_onnx), [quick](https://huggingface.co/PaddlePaddle/PP-OCRv6_tiny_rec_onnx), [exact](https://huggingface.co/PaddlePaddle/PP-OCRv6_small_rec_onnx)), [PP-OCRv5 Devanagari](https://huggingface.co/PaddlePaddle/devanagari_PP-OCRv5_mobile_rec_onnx) | Apache-2.0 |
 | Faces | [YuNet](https://huggingface.co/opencv/face_detection_yunet), [SFace](https://huggingface.co/opencv/face_recognition_sface) | MIT, Apache-2.0 |
+| People and things, for versions in another shape | [YOLOX-nano](https://huggingface.co/hr16/yolox-onnx), by [Megvii](https://github.com/Megvii-BaseDetection/YOLOX) | Apache-2.0 |
 | Taking the voice out to hear what is under it | [DPDFNet](https://huggingface.co/Ceva-IP/DPDFNet) | Apache-2.0 |
 | Names for sounds | [CED small](https://huggingface.co/mispeech/ced-small) | Apache-2.0 |
 | Beats (comes with pavfmt) | [Beat This!](https://github.com/CPJKU/beat_this) | MIT |

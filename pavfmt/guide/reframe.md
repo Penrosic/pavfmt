@@ -2,7 +2,7 @@
 
 For "make a TikTok of this", "will this work vertically?", "square for the feed, without cutting heads off".
 
-    pavfmt reframe VIDEO                            the plan for 9:16. Another shape: --to 1:1, 4:5 or 16:9
+    pavfmt reframe VIDEO                            the plan for 9:16. Another shape: --to 1:1, 4:5, 16:9 or 1.91:1
     pavfmt reframe VIDEO --set S03=fit S05=1240     another way for a shot. It is remembered
     pavfmt reframe VIDEO --out NAME.mp4             makes the video, with the same --to
 
@@ -10,7 +10,8 @@ For "make a TikTok of this", "will this work vertically?", "square for the feed,
 2. Put right what the sheets show to be wrong, all in one `--set`, and open the new sheet:
    - `1240`: a crop with its middle there, in pixels of the old video, left to right (from the top when the new shape is wider). Near a face it follows that face.
    - `fit`: smaller, as large as everything that matters lets it be, over a blurred copy of itself. `whole`: the whole picture that way.
-   - `halves`: two people, one above the other. `crop`: a crop even if something is lost. `auto`: back to the plan.
+   - `halves`: two people, one above the other. `talks`: the crop goes to whoever talks, for two in one picture who take turns.
+   - `words`: a crop, and below it the strip of the picture with the words. `crop`: a crop even if something is lost. `auto`: back to the plan.
 3. Make it, and open the picture of the new video that it prints. Every frame keeps its time, the sound is not touched.
 
 Asked only whether it works: stop after step 1 and answer.
@@ -19,4 +20,6 @@ A `?` means that no face and no words said where to look, so it went where most 
 
 Tell the user in a few lines: whether it works, which shots are not plain crops and why, what is cut off. Over a 9:16 video, not over a square one in a feed, TikTok, Reels and Shorts lay their own buttons and text, along the right edge and over about the lowest fifth: say so when words end up there.
 
-It cannot set words anew, lay out a page or a screen for another shape, or jump between two speakers inside one shot. For those say what would be needed: the video without its captions, or the project it was made in.
+A shot can stand there in several stretches: a table or a name that is up for a while makes only its own stretch smaller.
+
+It cannot set words anew or lay out a page or a screen for another shape. For those say what would be needed: the video without its captions, or the project it was made in.

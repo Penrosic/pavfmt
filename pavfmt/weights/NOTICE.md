@@ -72,6 +72,7 @@ The melody of the voice is measured with SwiftF0 (MIT, by Lars Nieradzik), which
 | words on screen | PaddlePaddle/PP-OCRv6_tiny_det_onnx, PP-OCRv6_tiny_rec_onnx, PP-OCRv6_small_rec_onnx, devanagari_PP-OCRv5_mobile_rec_onnx | Apache-2.0 | PaddlePaddle |
 | where faces are | opencv/face_detection_yunet | MIT | Shiqi Yu |
 | which faces are the same | opencv/face_recognition_sface | Apache-2.0 | Yaoyao Zhong, OpenCV |
+| where people and things are, for `reframe` | hr16/yolox-onnx | Apache-2.0 | Megvii, https://github.com/Megvii-BaseDetection/YOLOX |
 
 CC-BY-4.0: https://creativecommons.org/licenses/by/4.0/
 
