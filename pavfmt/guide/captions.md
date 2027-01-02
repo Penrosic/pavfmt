@@ -4,7 +4,7 @@
     pavfmt captions VIDEO --as vtt     for web pages. --save talk.vtt or talk.srt: under that name
     pavfmt captions VIDEO --save NEW.mp4      a new video with them in the picture, the word that is being said in yellow. --as ass: the file alone
         --look words     few large words at a time, for reels and shorts; plain: white, nothing lit; box: on a dark box, the easiest to read
-        --track          not drawn, but a track that players switch on and off: done in seconds, and the picture stays as it is. For films and talks to keep; most social platforms show only what is drawn
+        --track          not drawn, but a track that players switch on and off: done in seconds, and the picture stays as it is. For films and talks to keep. Chrome shows no such track (a page takes --as vtt beside the film), the players of Windows only one in an .mkv (--save NEW.mkv), most social platforms only what is drawn
         --place middle   or top, where something stands at the bottom already
     pavfmt captions VIDEO --as txt     the transcript: paragraphs with a time and who speaks. Read it for "sum it up" of a long talk: an hour is about 13,000 tokens
     --part 0:45-1:20                   only these seconds, with times from 0 on, for a video of that part alone

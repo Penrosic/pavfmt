@@ -449,6 +449,7 @@ def save(pack: Pack, kind: str | None, fixes: list[str] = [], out: Path | None =
         language = Path(own.stem).suffix[1:] if own else spoken_as[0][0] if spoken_as else ""
         with_captions(pack, [(c.start, c.end, _lines(c)) for c in cues], language.lower(), film)
         told.append(f"{film} has them as a track that players switch on and off. Picture and sound are those of {source['file']}.")
+        told.append("Not every player shows it: Chrome shows none, and those that come with Windows only one in an .mkv" + (": for them --save NEW.mkv." if film.suffix.lower() != ".mkv" else "."))
     elif film:
         from .film import left_behind
 

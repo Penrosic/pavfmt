@@ -180,11 +180,13 @@ def with_chapters(pack: Pack, rows: list[tuple[float, str]], path: Path) -> None
 def with_captions(pack: Pack, cues: list[tuple[float, float, str]], language: str, path: Path) -> None:
     """A copy of a video with captions, each (start, end, text), as a track of their own that players switch on and off. Nothing is encoded again."""
     media = pack.media
-    ending = media.path.suffix.lower()
-    if ending not in TRACKS:
-        raise SystemExit(f"A file that ends in {ending} holds no captions as a track. Without --track they are drawn into the picture.")
-    with new(path, {ending}, pack.folder) as part, av.open(str(media.path)) as old, av.open(str(part), "w") as box:
-        tracks = {s.index: box.add_stream_from_template(s) for s in old.streams if s.type in ("video", "audio", "subtitle")}
+    own_ending = media.path.suffix.lower()
+    if own_ending not in TRACKS:
+        raise SystemExit(f"A file that ends in {own_ending} holds no captions as a track. Without --track they are drawn into the picture.")
+    ending = path.suffix.lower()
+    with new(path, [*dict.fromkeys((own_ending, ".mkv"))], pack.folder) as part, av.open(str(media.path)) as old, av.open(str(part), "w") as box:
+        kinds = ("video", "audio", *(("subtitle",) if ending == own_ending else ()))  # captions that were in it have another form there
+        tracks = {s.index: box.add_stream_from_template(s) for s in old.streams if s.type in kinds}
         own = box.add_stream(TRACKS[ending])
         own.codec_context.subtitle_header = STYLES
         own.time_base = own.codec_context.time_base = Fraction(1, 1000)
@@ -238,7 +240,7 @@ class Track:
 
     def __init__(self, box, codec: str = "aac"):
         self.box, self.at = box, 0
-        self.stream = box.add_stream(codec, HERTZ, layout="stereo", **({} if codec == "pcm_s16le" else {"bit_rate": 192_000}))
+        self.stream = box.add_stream(codec, HERTZ, layout="stereo", **({} if codec == "pcm_s16le" else {"bit_rate": 192_000}), options={"aac_coder": "fast"} if codec == "aac" else {})
 
     def add(self, piece: np.ndarray) -> None:
         if len(piece):

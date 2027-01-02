@@ -83,6 +83,26 @@ def test_words_said_three_times_while_looking_for_the_next_one_are_slips():
     assert [s[2] for s in told("They grow when your when your when your garden is wet.")] == [True, True]
 
 
+@pytest.mark.parametrize("text", ["And everybody, you don't. |0.8| And you don't have to pay for it.", "If you have any questions, you can. |0.8| If you're cold, call me."])
+def test_an_end_that_hangs_in_the_air_is_asked_about(text):
+    assert [(kind, sure) for kind, _, sure in told(text)] == [("start", False)]
+
+
+@pytest.mark.parametrize("text", ["So the old bridge was. |0.8| So was the old mill, and it was fine.", "We went there. |0.8| We liked it there, and we stayed.", "Two people test every wheel. |0.8| Two people, every wheel, every night.", "Do you know him? |0.8| You know him from school."])
+def test_an_end_that_only_sounds_like_the_next_is_none(text):
+    assert told(text) == []
+
+
+def test_an_earlier_take_in_other_words_is_asked_about_and_the_slips_in_it_go():
+    found = told("Last night we lost 300 boxes that, um, that had the blue ribbon. |1| Last night we lost 300 of our boxes, all with a blue ribbon on it.")
+    assert ("take", "Last night we lost 300 boxes that, um, that had the blue ribbon.", False) in found and ("start", "that, um,", True) in found or ("stutter", "that, um,", True) in found
+    assert told("Last night we lost 300 boxes of fruit. |1| Last night we lost a friend, and nobody slept.") == []
+
+
+def test_a_word_that_goes_on_and_on_is_no_question():
+    assert told("Here we are going going going going going on.") == [] and told("He was running running home.") == [("stutter", "running", False)]
+
+
 def test_an_excuse_about_something_else_is_no_new_take():
     assert not any(s[2] for s in told("We play. You are right. Sorry, you had no number, that was very odd. We play another game where you get one."))
 

@@ -325,7 +325,7 @@ def by_script(shown: list[Unit], heard: list[Unit], name: str, kind: str, part: 
                     take(shown[i:j], heard[k:l])
                 a, c = j, l
     share = sum(len(u.key) for u, _ in found.same) / len(joined(shown))
-    found.told.append(f"{name} was read as {kind}. {'All' if share > 0.995 else f'{share:.0%}'} of it is said{' in this part' if part else ''}, and its spelling is used now.")
+    found.told.append(f"{name} was read as {kind}. {'All' if share > 0.995 else f'{share:.0%}'} of what stands in it is said in {'this part of ' if part else ''}the video, and its spelling is used now.")
     found.told.extend(f"{title}, {len(rows)}: {' · '.join(rows)}" for title, rows in (("In it but not said", missing), ("Something else said", other), ("Said but not in it", added), ("Numbers heard in digits, for you to compare", digits)) if rows)
     if any(row.endswith("?") for row in missing + other):
         found.told.append("“?”: it may have been said and not been heard right. Listen there before you call it left out.")

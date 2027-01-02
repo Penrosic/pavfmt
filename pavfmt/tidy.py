@@ -38,10 +38,13 @@ SHOWN = {"cut", "transition", "text"}  # events that a cut must not take out una
 STIRS = {"appear", "vanish", "change", "move", "camera"}  # these too, where nobody is seen who may just have moved
 LOUDER = 8  # dB over or under the rest of the talk that everybody hears
 BEFORE, AFTER = 300, 600  # ms that stay before the first word and after the last
+TRIES = 1_200_000  # ms of a talk that is written as sound unasked: an hour would take minutes
 CALM = 2000  # ms that a picture stays as large as it is
 NEAR = 60  # ms. Words are measured to about this
 BREATH = 300  # ms around a slip that belong to it
 ASKED = "part you asked for"
+PAUSES = " The pauses go too: --skip silence leaves them."
+BACK = set("he she it they that this these those him her them his their its there then and but so because which er sie es das dieser diese und aber él ella eso esto ellos y pero il elle ça cela ils et mais".split())  # words that point to what was said before
 MANY = {ASKED: "parts you asked for", "remark": "remarks to oneself"}
 HABITS = "you know", "like", "I mean", "okay", "right", "so", "well", "basically", "actually", "literally"  # what people say by habit. Who writes subtitles leaves out half of them: too few to cut them unasked
 
@@ -564,6 +567,16 @@ def wider(plan: Tidy) -> str:
     return f"More went than was named, because a pause, a slip or the rest of a word beside it goes too: {', '.join(rows)}." if rows else ""
 
 
+def pointing(plan: Tidy) -> str:
+    """Pieces of a short version that begin with a word for something that was said before."""
+    rows = []
+    for a, b in plan.dropped:
+        after = [w for i, w in enumerate(plan.words) if w["start"] > b - NEAR and i not in plan.gone][:4]
+        if a and after and (tokens(after[0]["data"]["text"]) or [""])[0] in BACK:
+            rows.append(f"{clock(after[0]['start'])} “{in_a_row([w['data']['text'] for w in after])}”")
+    return f"Is it clear who or what is meant here, without what was before? {' · '.join(rows)}" if rows else ""
+
+
 def habitual(plan: Tidy) -> str:
     """What is said by habit and still stays."""
     found = {phrase: n for phrase in HABITS if (n := sum(s.first not in plan.gone for s in habits(plan.words, phrase))) > 2}
@@ -606,8 +619,11 @@ def files(plan: Tidy) -> str:
         made |= programs(plan, folder, name)
     made = {file: (what, text) for file, (what, text) in made.items() if text}
     got = {file: put(folder / file, text, plan.pack.folder) for file, (_, text) in made.items()}
-    plan.write_sound(folder / f"{name}.m4a")
-    told = f"In {folder}: {name}.m4a (how it will sound, for the user to hear first), {', '.join(f'{got[file].name} ({what})' for file, (what, _) in made.items())}, cuts.txt (this list)."
+    sound = ""
+    if plan.then(plan.length) < TRIES:
+        plan.write_sound(folder / f"{name}.m4a")
+        sound = f"{name}.m4a (how it will sound, for the user to hear first), "
+    told = f"In {folder}: {sound}{', '.join(f'{got[file].name} ({what})' for file, (what, _) in made.items())}, cuts.txt (this list)." + (" It is long: --save NAME.m4a writes how it will sound." if not sound else "")
     return "\n".join([told, *(line for file in made for line in stays(folder / file, got[file]))])
 
 
@@ -643,10 +659,10 @@ def tidy(pack: Pack, rest: float, only: list[str], skip: list[str], also: list[s
         if closer and not plan.jumps:
             jumps = " Nothing is shown closer: no shot with a face is joined within."
         said = in_a_row([e["data"]["text"] for e in plan.after()["events"] if e["kind"] == "word"])
-        return f"{summary(plan)}\n{wider(plan)}{chr(10) * bool(wider(plan))}Saved as {save}{again}.{jumps} {pack.media.path.name} is as it was.{left_behind(pack.media, seen)}\nNow it says, and that needs no measuring again: {textwrap.shorten(said, 3000, placeholder=' …')}\nThe same cuts: {files(plan)}"
+        return f"{summary(plan)}\n{''.join(line + chr(10) for line in (pointing(plan), wider(plan)) if line)}Saved as {save}{again}.{jumps} {pack.media.path.name} is as it was.{left_behind(pack.media, seen)}\nNow it says, and that needs no measuring again: {textwrap.shorten(said, 3000, placeholder=' …')}\nThe same cuts: {files(plan)}"
     if len(text) > LIMIT:
         text = text[:LIMIT].rsplit("\n", 1)[0] + f"\nThe rest is in {pack.folder / 'tidy' / 'cuts.txt'}."
     made = files(plan) if any(c.sure for c in plan.cuts) else ""
     if plan.jumps:
         made += "\nThe picture jumps at the joins. With --closer every second piece of it is shown a little closer, as if by a second camera."
-    return "\n\n".join(filter(None, [summary(plan) + " Nothing has been cut yet.", wider(plan), text, habitual(plan), faults(plan), made]))
+    return "\n\n".join(filter(None, [summary(plan) + " Nothing has been cut yet." + PAUSES * (len(plan.kinds) > 1 and any(c.sure and c.kinds == ("silence",) for c in plan.cuts)), pointing(plan), wider(plan), text, habitual(plan), faults(plan), made]))

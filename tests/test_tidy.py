@@ -10,6 +10,7 @@ from test_pack import event
 
 from pavfmt.cli import main
 from pavfmt import film as films
+from pavfmt import tidy
 from pavfmt.media import Media
 from pavfmt.tidy import Tidy, clipped, files, listing, summary
 
@@ -337,6 +338,31 @@ def test_signs_stand_without_spaces_between_them(talk, tmp_path, capsys):
 
 def test_the_end_of_the_video_has_a_name(talk):
     assert Tidy(made(talk), also=["10-end"]).cuts == Tidy(made(talk), also=["10-12"]).cuts and Tidy(made(talk), keep=["start-5.6"]).kept == Tidy(made(talk), keep=["0-5.6"]).kept
+
+
+def test_what_a_first_reader_has_to_know_stands_in_the_first_lines(talk, capsys):
+    main(["tidy", str(made(talk).folder)])
+    assert "The pauses go too: --skip silence leaves them." in capsys.readouterr().out
+    for more in (["--skip", "silence"], ["--only", "silence"]):
+        main(["tidy", str(made(talk).folder), *more])
+        assert "--skip silence" not in capsys.readouterr().out
+
+
+def test_a_short_version_says_where_a_piece_points_back(talk, capsys):
+    main(["tidy", str(made(talk).folder), "--keep", "4-5.6", "7.5-9.9"])
+    assert "7.50 “It is, easy.”" in capsys.readouterr().out.split("without what was before")[1].splitlines()[0]
+    main(["tidy", str(made(talk).folder), "--keep", "4-5.6"])
+    assert "without what was before" not in capsys.readouterr().out
+
+
+def test_a_long_talk_gets_no_sound_to_try_unasked(talk, capsys, monkeypatch):
+    monkeypatch.setattr(tidy, "TRIES", 3000)
+    pack = made(talk)
+    for file in (pack.folder / "tidy").glob("*.m4a"):
+        file.unlink()
+    main(["tidy", str(pack.folder)])
+    told = capsys.readouterr().out
+    assert not (pack.folder / "tidy/talk.m4a").exists() and "talk.m4a (" not in told and "--save NAME.m4a writes how it will sound" in told
 
 
 def test_to_decide_is_only_what_is_asked(talk):

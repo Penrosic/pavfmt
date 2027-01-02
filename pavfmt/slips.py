@@ -68,12 +68,15 @@ def plain(word: dict) -> str:
 def slips(words: list[dict]) -> list[Slip]:
     found = [Slip(i, i + 1, "filler", True) for i, w in enumerate(words) if w["data"].get("filler")]
     line = Line([(i, w) for i, w in enumerate(words) if not w["data"].get("filler") and plain(w)])
-    at = 0
+    at = asked = 0
     while at < len(line.said):
         for again in line.places(at):
-            if kind := line.judge(at, again):
+            kind = line.judge(at, again)
+            if kind and (at >= asked or kind[1] and again <= asked):  # within a take that may stay only what surely goes
                 found.append(Slip(line.at[at], line.at[again], *kind, line.at[again]))
                 line.starts.add(again)
+                if kind == ("take", False):
+                    again, asked = at + 1, again
                 break
         else:
             again = at + 1
@@ -174,7 +177,8 @@ class Line:
                 thrice = first[0] in (self.said[again + 1 : again + 2] + self.said[max(0, at - 1) : at])
                 opens = thrice or self.begins(at) or self.said[at - 1] in LEAD
                 return "stutter", opens or mark not in ",;:" and first[0] != "her" and not self.named(at) or first[0] not in CLOSE
-            return ("stutter", False) if mark.isalnum() and len(first[0]) > 2 and first[0].isascii() and first[0] not in TWICE else None
+            chant = self.said[max(0, at - 3) : at + 4].count(first[0]) > 3  # a crowd, a refrain, or a recogniser that got stuck
+            return ("stutter", False) if mark.isalnum() and len(first[0]) > 2 and first[0].isascii() and first[0] not in TWICE and not chant else None
         if mark.isalnum() and first[-1] in JOIN and not halted:
             return None  # six over twelve and six over twelve is a half
         over = first[-1] not in NEVER and (first[0] in self.said[again + size : again + size + 1] or first[-1] in self.said[max(0, at - 1) : at])  # and over and over
@@ -203,4 +207,14 @@ class Line:
             return "start", halted and first[-1] not in JOIN and (first[-1] in NEVER and (same > 1 or size < 4 and not whole and mark not in ",;:") or same > 2 + whole)
         if not whole and waited and (same > 1 and size - same < 4 or filled and same > 2):
             return "start", same > 2 and mark not in ",;:" and size - same < 4
+        if whole and mark != "?" and 2 < size < 10 and not long:
+            stem = lambda some: [w.split("'")[0] for w in some[:2]]
+            if first[-1] in SELDOM and any(later[k : k + 2] == first[-2:] and not self.ends(again + k + 1) for k in (1, 2)):  # And everybody, you don't. And you don't have to
+                return "start", False
+            if first[0] in ("if", "when", "wenn", "si", "cuando", "quand") and first[-1] in SELDOM and waited and stem(first) == stem(later):  # If you have questions, you can. If you're cold
+                return "start", False
+        if whole and same > 3 and waited:  # the same sentence in other words
+            held = {w for w in first[same:] if len(w) > 3 or w.isdigit()} - {"that", "this", "with"}
+            if len(held) > 2 and len(held & set(self.said[again + same : again + 2 * size + 8])) >= 0.7 * len(held):
+                return "take", False
         return ("take", False) if long or size > 4 and same > 2 and alike() > 0.75 and first[-1] in later[-4:] else None

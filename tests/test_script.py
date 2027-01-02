@@ -35,7 +35,7 @@ def test_a_script_gives_the_spelling_and_says_what_was_not_said():
     assert told(events) == (["Welcome to the show! Today we ask Kettleby about the new LumenVox.", "It ships on Tuesday and it costs nine euros. so yeah, have a look."], {"kettle bee": "Kettleby", "lumen fox.": "LumenVox."})
     assert {e.start for e in events if e.kind == "word"} < set(before)
     assert lines == [
-        "talk.txt was read as a script. 66% of it is said, and its spelling is used now.",
+        "talk.txt was read as a script. 66% of what stands in it is said in the video, and its spelling is used now.",
         "Put right, 2: 2.10 “kettle bee” is “Kettleby” · 3.60 “lumen fox” is “LumenVox”",
         "Something else said, 2: 5.55 “Tuesday” in place of “Monday” · 7.35 “so yeah, have a look” in place of “It comes in three colours and runs for a week”",
     ]
@@ -77,7 +77,7 @@ def test_subtitles_of_a_meeting_name_the_voices_and_keep_the_stops_that_were_hea
     events = [*spoken(*SAID, conf={"kettle": 0.6, "lumen": 0.7}), Event("picture", "name", 0, 0, data={"name": "Ben", "sure": False, "speaker": "V2", "person": 1, "signs": [{"sign": "maybe says", "at": 10}]})]
     events, lines = script.put_right(events, SUBTITLES, "meeting.vtt")
     assert told(events)[0] == ["welcome to the show. today we ask Kettleby about the new LumenVox.", "it ships on Tuesday and it costs nine euros, so yeah, have a look."]
-    assert lines[0].startswith("meeting.vtt was read as subtitles. All of it is said") and lines[-1] == "Who speaks: V1 is Ana Lindqvist, V2 is Ben Okoro."
+    assert lines[0].startswith("meeting.vtt was read as subtitles. All of what stands in it is said") and lines[-1] == "Who speaks: V1 is Ana Lindqvist, V2 is Ben Okoro."
     names = {e.data["speaker"]: e.data for e in events if e.kind == "name"}
     assert names["V1"]["sure"] and names["V2"] == {"name": "Ben Okoro", "sure": True, "speaker": "V2", "person": 1, "signs": [{"sign": "maybe says", "at": 10}, {"sign": "given", "at": 4650}]}
     assert brief.person(names["V1"]) == "Ana Lindqvist is V1 (named in your file 0.00)"
@@ -193,7 +193,7 @@ def pack(tmp_path):
 def test_a_finished_pack_takes_files_and_typed_names_and_keeps_them(pack, tmp_path, capsys):
     (tmp_path / "talk.txt").write_bytes(SCRIPT.encode("utf-16"))
     cli.main(["words", str(pack.folder), str(tmp_path / "talk.txt")])
-    assert "66% of it is said" in capsys.readouterr().out
+    assert "66% of what stands in it is said" in capsys.readouterr().out
     cli.main(["words", str(pack.folder), "yeah -> yes", "Ferrybridge"])
     cli.main(["words", str(pack.folder), "look -> listen"])
     now = Pack(pack.folder)
@@ -228,7 +228,7 @@ def test_what_a_script_adds_and_what_it_leaves_out_are_told_apart():
     events, lines = script.put_right(spoken(("V1", f"Here is the box. {long} Buy one.")), "Here is the box. It is made of oak and it has a lid. Buy one.", "a.txt", part=True)
     assert lines[1].startswith("Said but not in it, 1: ") and "You can carry" in lines[1]
     events, lines = script.put_right(spoken(("V1", "It is made of oak and it has a lid.")), f"Here is the box. {long} Buy one.", "a.txt", part=True)
-    assert lines == ["a.txt was read as a script. 29% of it is said in this part, and its spelling is used now."]  # the rest may be said outside of the part
+    assert lines == ["a.txt was read as a script. 29% of what stands in it is said in this part of the video, and its spelling is used now."]  # the rest may be said outside of the part
 
 
 def test_words_that_are_a_little_alike_in_stretches_that_are_not_are_left():
