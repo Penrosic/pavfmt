@@ -183,6 +183,12 @@ class Scene:
             if d.get("role") not in LAID and not (d.get("role") == "ui" and (comes or goes)) or "counts" in d or "scrolls" in d:
                 continue
             into, out = ({"style": d.get(side, "cut"), "lasts": d.get(f"{side}_ms", 0)} for side in ("enter", "exit"))
+            for t in self.of("transition", around=True):  # it lies above the picture now, so it has to go dark with it
+                fades, near = t["data"].get("type"), 5 * self.tick
+                if fades == "fade_in" and into["style"] == "cut" and abs(t["start"] - e["start"]) < near:
+                    into = {"style": "fade", "lasts": t["end"] - e["start"]}
+                if fades == "fade_out" and out["style"] == "cut" and abs(t["end"] - e["end"]) < near:
+                    out = {"style": "fade", "lasts": e["end"] - t["start"]}
             layer = Layer(e, e["start"], e["end"], list(d["box"]), 0, enter=into, exit=out)
             for m in self.of("move", "appear", "vanish", "change", around=True):
                 own = m["data"].get("what") == f"“{d['text']}”"

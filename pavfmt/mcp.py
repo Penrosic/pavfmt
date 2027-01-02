@@ -20,7 +20,7 @@ from threading import Event, Lock, Semaphore, Thread
 from typing import TYPE_CHECKING, NamedTuple
 
 from .cli import SAME
-from .pack import Pack, folder_for, tool
+from .pack import Pack, Planned, folder_for, tool
 from .times import when
 
 if TYPE_CHECKING:
@@ -327,7 +327,7 @@ TOOLS = {
     ),
     "reframe": Tool(
         "Make it vertical or square",
-        "A version in another shape, such as vertical for TikTok or square for a feed: how each shot is cropped so that people and words stay, as a plan with pictures, and with out the video.",
+        "Vertical for a story, TikTok or Reels, square for a feed, wide for a screen. First the plan with pictures: how each shot is cropped and what of it is lost. Then with out the video.",
         {
             "video": VIDEO,
             "--to": text('"9:16" if not given, or "4:5", "1:1", "16:9" and so on.'),
@@ -483,7 +483,7 @@ class Job:
             if process.returncode != NO_ROOM or pause is None:
                 break
             time.sleep(pause)
-        self.good = process.returncode == 0
+        self.good = process.returncode in (0, Planned.code)
         if process.returncode == NO_ROOM:
             self.text = "This computer is too busy to start another program. Nothing was done yet. Call it again in a minute, or ask the user to close something."
             return

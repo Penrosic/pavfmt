@@ -106,6 +106,14 @@ def test_a_program_that_windows_had_no_room_to_start_is_started_again(tmp_path, 
     assert (tmp_path / "tries").stat().st_size == (2 if good else 3)
 
 
+def test_a_plan_instead_of_a_file_is_an_answer_and_no_fault(tmp_path, monkeypatch):
+    (tmp_path / "run.py").write_text("print('the plan')\nraise SystemExit(3)", "utf-8")
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(mcp, "COMMAND", [sys.executable, "run.py"])
+    job = mcp.Job([], nullcontext(), False)
+    assert job.over.wait(40) and job.good and job.text == "the plan"
+
+
 # The protocol
 
 

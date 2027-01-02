@@ -23,7 +23,7 @@ from . import models
 from .brief import clock, listed, many, shots_of
 from .film import free, new
 from .media import Media, _turn
-from .pack import Pack, typed, write
+from .pack import Pack, Planned, typed, write
 from .people import FIND, MAYBE, SIDE, SURE, _near
 from .sheets import CUT, Cell, frame_at, save, shape_for, sheet
 
@@ -1012,7 +1012,8 @@ def told(way: Way, target: tuple[int, int]) -> str:
     if way.way == "crop":
         middles = [round(row[1 + shot.axis] + first.size[shot.axis] / 2) for row in first.path]
         least, most = min(middles), max(middles)
-        where = f"still at {least}" if least == most else f"glides {middles[0]} → {middles[-1]}" if {middles[0], middles[-1]} == {least, most} else f"follows, {least} to {most}"
+        ahead = ("down" if shot.axis else "right") if middles[-1] > middles[0] else "up" if shot.axis else "left"
+        where = f"still at {least}" if least == most else f"glides {ahead}, {middles[0]} → {middles[-1]}" if {middles[0], middles[-1]} == {least, most} else f"follows {'up and down' if shot.axis else 'left and right'}, {least} to {most}"
         on = {"face": named([s for s in way.keeps if s.face]), "talks": "the face that talks", "text": named(way.keeps), "asked": "the place you gave", "all": "nothing is lost"}
         text = f"crop, {where}: {on.get(way.why) or f'no face or text, holds {drawn(way):.0%} of what moves or stands out'}"
     elif way.way == "words":
@@ -1021,10 +1022,10 @@ def told(way: Way, target: tuple[int, int]) -> str:
     elif way.way == "halves":
         text = f"two halves, one above the other: {many(len(shot.main), 'face')}, {size} apart"
     else:
-        text = f"{'whole picture' if first.size[shot.axis] >= shot.length - 2 else 'smaller'}, {height(way, target):.0%} of the {side}" + (f": {named(shot.must())} need {size}" if size else "")
+        text = f"{'whole picture' if first.size[shot.axis] >= shot.length - 2 else 'smaller'}, {height(way, target):.0%} of the {side}" + (f": {named(shot.must())} need {size} of the {'height' if shot.axis else 'width'}" if size else "")
         letters = min((s.letters for s in shot.texts), default=99) * first.place[2] / first.size[0]
         text += f". Letters end up {letters:.0f} px high, too small for a phone" * (letters < SMALLEST)
-    line = f"{shot.id} {clock(shot.begin)}-{clock(shot.end)} {'? ' * unsure(way)}{text}{' (as asked)' * way.asked}"
+    line = f"{shot.id} {clock(shot.begin)}-{clock(shot.end)} s {'? ' * unsure(way)}{text}{' (as asked)' * way.asked}"
     kept = [shot.bare[k] for k in shot.main if any(shot.faces[k] is s for s in way.keeps)]
     large = lambda s: any(s is face for face in kept) and np.nanmedian(s.high - s.low) > 0.85 * first.size[shot.axis]
     gone = lost(way)
@@ -1104,6 +1105,8 @@ def verdict(ways: list[Way], target: tuple[int, int]) -> str:
     marks = list(dict.fromkeys(quoted(s.what) for w in ways for s in w.shot.marks if np.isfinite(s.low).any() and not shown(w, s)))
     if marks:
         lines.append(f"Out of the picture in some shots: {listed(marks[:4])}{' and more' if len(marks) > 4 else ''}. Say so if it is a logo or a credit that has to stay.")
+    if cut := dict.fromkeys(w.shot.id for w in ways if w.way == "crop" and lost(w)):
+        lines.append(f"People or words are cut off in {len(cut)} of them. Smaller, all of it is kept: --set {' '.join(f'{shot}=fit' for shot in cut)}")
     small = [w for w in ways if w.way in ("fit", "whole") and not w.asked and w.shot.texts]
     if over := [w for w in small if w.shot.subtitled and w.shot.fits([w.shot.faces[k] for k in w.shot.main], w.shot.least)]:
         lines.append(f"Only the words over the picture do not go into a crop in {some(over)}. From a copy of the video without them these would be crops, with the words set anew.")
@@ -1120,8 +1123,8 @@ def saved(way: Way) -> dict:
     }  # fmt: skip
 
 
-def reframe(pack: Pack, to: str = "9:16", given: list[str] = (), out: Path | None = None, ground: str | None = None) -> str:
-    """Plan the video in another shape, and make it when `out` is given."""
+def reframe(pack: Pack, to: str = "9:16", given: list[str] = (), out: Path | None = None, ground: str | None = None, now: bool = False) -> str:
+    """Plan the video in another shape, and make it when `out` is given and its plan was shown before, or `now`: many want to decide first."""
     target, media, shots = shape(to), pack.media, shots_of(pack.timeline)
     if abs(media.width / media.height * target[1] / target[0] - 1) < 0.02:
         return f"{pack.timeline['source']['file']} ({media.width}x{media.height}) is {to} already."
@@ -1136,46 +1139,53 @@ def reframe(pack: Pack, to: str = "9:16", given: list[str] = (), out: Path | Non
     if out:
         out = out if out.suffix.lower() == ".mp4" else out.with_name(out.name + ".mp4")
         free(out, pack.folder)
+    made = before.get("id") == mark and before.get("made", False)
+    making = out and (now or made or before.get("id") == mark and before["asked"] == asked and before.get("ground") == ground)
     seen = seen_before(pack)
     events = pack.timeline["events"]
     texts = [e for e in events if e["kind"] == "text"]
     words = [(e["start"], e["end"]) for e in events if e["kind"] == "word"]
-    ways = []
+    ways, mute = [], []
     for s in shots:
         whole = Shot(s, texts, seen, (media.width, media.height), target)
         if asked.get(s["id"]) == "talks":
-            if not (found := turns(media, whole, [e for e in events if e["kind"] == "speech"], [e for e in events if e["kind"] == "word"])):
-                raise SystemExit(f"{s['id']} cannot go from one who talks to the next: that needs two people in it who both talk for a while, and whose mouths can be seen.")
-            ways += [aimed(whole.part(start, end), target, middle) for start, end, middle in found]
-            continue
+            if found := turns(media, whole, [e for e in events if e["kind"] == "speech"], [e for e in events if e["kind"] == "word"]):
+                ways += [aimed(whole.part(start, end), target, middle) for start, end, middle in found]
+                continue
+            mute.append(s["id"])
+            del asked[s["id"]]
         for shot in [whole] if s["id"] in asked else [whole.part(*spell) for spell in spells(whole)]:
             torn = len(shot.main) > 1 and not shot.fits(shot.must(), shot.least)
             ways.append(decide(shot, target, asked.get(shot.id), talker(media, shot, words) if torn else None))
+    refused = f"{', '.join(mute)} cannot go from one who talks to the next: that needs two people in the picture who both talk for a while, and whose mouths can be seen."
+    if mute and out:
+        raise SystemExit(f"{refused} Nothing was made.")
     ways = alike(ways, target)
     keeps = f"{media.height * target[0] / target[1]:.0f} of {media.width} px of the width" if wide else f"{media.width * target[1] / target[0]:.0f} of {media.height} px of the height"
-    lines = [f"{pack.timeline['source']['file']} ({media.width}x{media.height}) as {to} ({target[0]}x{target[1]}). A crop keeps {keeps}.", verdict(ways, target), ""]
+    lines = [f"{pack.timeline['source']['file']} ({media.width}x{media.height}) as {to} ({target[0]}x{target[1]}). A crop keeps {keeps}.", verdict(ways, target), *([f"{refused} That wish is dropped, and the plan is made without it."] if mute else []), ""]
     rows = [told(w, target) for w in ways]
     write(plan.with_suffix(".txt"), "\n".join([*lines, *rows]) + "\n")
     if len(rows) > LINES:
         rows = [row for row, w in zip(rows, ways) if w.way != "crop" or unsure(w) or lost(w)][:LINES] + [f"The other shots are not told here. All {len(rows)}: {plan.with_suffix('.txt')}"]
-    if out:
+    change = f"Another way for a shot: --set S01=crop, fit (smaller, {'above and below' if wide else 'left and right of'} it a blurred copy of itself), whole, halves, words (a strip with them below), talks (from one who talks to the next), auto, or a number, the middle of the crop in px. Several at once: --set S01-S03=fit S05=640. Under a smaller picture: --ground black, or any colour. They are remembered."
+    if making:
         with new(out, (".mp4",), pack.folder) as part:
             how = film(ways, media, target, part, paint)
-        after = [f"Made {out}: {target[0]}x{target[1]}, every frame at its old time, {how}.", "Moments of the new video. Open them before you hand it over:", *sheets(ways, Media(out), plan.with_name(f"{plan.stem}-made"), True)]
+        after = [f"Made {out}: {target[0]}x{target[1]}, every frame at its old time, {how}.", "Moments of the new video. Open them before you hand it over:", *sheets(ways, Media(out), plan.with_name(f"{plan.stem}-made"), True), change]
     else:
-        after = ["What is kept of each shot, the rest is dark. Open it before you say that it works:", *sheets(ways, media, plan.with_suffix("")), *commands(pack, ways, to, target, plan, paint)]
-    write(plan, json.dumps({"id": mark, "to": to, "size": target, "ground": ground, "asked": asked, "shots": [saved(w) for w in ways]}, ensure_ascii=False, indent=1))
-    change = "Another way for a shot: --set S01=crop, fit (smaller), whole, halves, words (a strip with them below), talks (from one who talks to the next), auto, or a number, the middle of the crop in px. Several at once: --set S01-S03=fit S05=640. Under a smaller picture: --ground black, or any colour. They are remembered."
-    return "\n".join([*lines, *rows, "", *after, change])
+        after = ["What is kept of each shot, the rest is dark. Open it before you say that it works:", *sheets(ways, media, plan.with_suffix("")), change, *commands(pack, ways, to, target, plan, paint, out)]
+    write(plan, json.dumps({"id": mark, "to": to, "size": target, "ground": ground, "asked": asked, "made": bool(made or making), "shots": [saved(w) for w in ways]}, ensure_ascii=False, indent=1))
+    answer = "\n".join([*lines, *rows, "", *after])
+    return Planned(answer) if out and not making else answer
 
 
-def commands(pack: Pack, ways: list[Way], to: str, target: tuple[int, int], plan: Path, paint: str) -> list[str]:
+def commands(pack: Pack, ways: list[Way], to: str, target: tuple[int, int], plan: Path, paint: str, out: Path | None = None) -> list[str]:
     """How to make the video: with pavfmt, or with ffmpeg."""
     media = pack.media
-    name = f"{media.path.stem}-{plan.stem}.mp4"
-    lines = [f'Make it: pavfmt reframe {typed(pack.folder)} --to {to} --out {typed(name)}']
+    name = out or f"{media.path.stem}-{plan.stem}.mp4"
+    ours = f"Nothing is made yet. Did the user say “first”, “before you make it”, “only tell me” or “I decide”? Then stop here and answer. Else make it: pavfmt reframe {typed(pack.folder)} --to {to} --out {typed(name)}"
     if not media.jumps:  # ffmpeg counts the time of such a file in its own way
-        return lines
+        return [ours]
     kind = kind_of(media)._replace(upright=[], ground=paint)
     graph = written(chains(ways, media, kind, target, media.origin / 1000 - start_of(media)))
     how, file = f'-vf "{graph}"', plan.with_suffix(".ffmpeg.txt")
@@ -1185,4 +1195,4 @@ def commands(pack: Pack, ways: list[Way], to: str, target: tuple[int, int], plan
     sound = f" -map 0:{media.sound} -c:a {'copy' if kind.plays else 'aac -b:a 256k'}" if media.has_audio else ""
     code = "libx265 -tag:v hvc1" if kind.deep else "libx264"
     write(file, f'ffmpeg -i {typed(media.path)} -map 0:{media.picture}{sound} {how} -fps_mode passthrough -c:v {code} -crf 17 -preset veryfast -movflags +faststart {typed(name)}\n')
-    return [*lines, f"The same as a command for ffmpeg 7 or newer: {file}"]
+    return [f"As a command for ffmpeg 7 or newer: {file}", ours]

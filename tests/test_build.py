@@ -173,7 +173,7 @@ def test_a_film_of_a_page_takes_no_file_of_the_user(tmp_path, monkeypatch, taken
         """A browser that shows a page of half a second."""
 
         def __init__(self, path):
-            super().__init__(path=path, width=160, height=90, fps=10, length=0.5, start=0, sound=lambda: None, frame=lambda t: None)
+            super().__init__(path=path, width=160, height=90, fps=10, length=0.5, start=0, sound=lambda: None, frame=lambda t: None, js=lambda code: ["“A” lies on “B”"])
 
         __enter__, __exit__ = lambda self: self, lambda self, *_: None
 
@@ -186,6 +186,7 @@ def test_a_film_of_a_page_takes_no_file_of_the_user(tmp_path, monkeypatch, taken
     if not taken_out:
         (tmp_path / "a.mp4.pavfmt/timeline.json").write_text("{}", "utf-8")
     told = [render(str(folder), []) for _ in range(2)]
+    assert told[0].endswith("\nLook at this first: “A” lies on “B”")
     if taken_out:  # without a pack nobody knows whose the first one is
         assert "the new one is index-2.mp4" in told[1] and (folder / "index.mp4").read_bytes() == b"first"
         return
@@ -245,11 +246,93 @@ def test_what_lies_over_a_text_after_the_stretch_keeps_it_from_nothing(tmp_path,
     assert "0 texts" in build(str(pack.folder)) and "1 text (“Say more”)" in build(str(pack.folder), "0-1")
 
 
+@needs_font
+def test_a_line_between_two_others_is_neither_mixed_with_them_nor_larger_than_it_was(tmp_path, monkeypatch):
+    monkeypatch.setattr(lettering, "faces", lambda: FEW)
+    font, rows = lettering.face(*FONT, 30), (("SIGNAL", 42), ("SABER", 74), ("GUARDS", 106))
+
+    def stack(image, n):
+        for word, y in rows:
+            ImageDraw.Draw(image).text((120, y), word, font=font, fill=(255, 204, 0), anchor="mm")
+        return image
+
+    texts = []
+    for k, (word, y) in enumerate(rows):
+        a, b, c, d = font.getbbox(word, anchor="mm")
+        loose = 10 if word == "SABER" else 2  # the middle one was measured with a piece of its neighbours
+        texts.append(event("text", 0, 1500, "text", id=f"text{k}", text=word, box=[120 + a - 2, y + b - loose, c - a + 4, d - b + 2 * loose], height=d - b, colour="#ffcc00", role="title", enter="cut", exit="cut"))
+    pack = made(tmp_path, stack, texts)
+    build(str(pack.folder))
+    scene, film = read(pack)
+    by = {t["text"]: t for t in scene["texts"]}
+    assert set(by) == {"SIGNAL", "SABER", "GUARDS"} and len({t["font"] for t in by.values()}) == 1
+    assert abs(by["SABER"]["size"] - 30) < 1.5 and abs(by["SABER"]["x"] - 120) < 3 and by["SABER"]["align"] == "center"
+    assert abs(by["SABER"]["y"] - (by["SIGNAL"]["y"] + by["GUARDS"]["y"]) / 2) < 1.5
+    yellow = lambda image: (image[..., 0] > 190) & (image[..., 1] > 150) & (image[..., 2] < 90)
+    assert yellow(film[10])[62:86].mean() < 0.002  # nothing of the old word is left
+
+
+@needs_font
+def test_a_title_goes_with_the_picture_that_fades_under_it(tmp_path, monkeypatch):
+    monkeypatch.setattr(lettering, "faces", lambda: FEW)
+    title = written(lambda n: 40)
+    dark = lambda n: min(1, n / 6) * min(1, max(0, (29 - n) / 9))
+    pack = made(tmp_path, lambda image, n: Image.fromarray((np.asarray(title(image, n)) * dark(n)).astype(np.uint8)), [words(0), event("transition", 0, 300, type="fade_in"), event("transition", 1000, 1450, type="fade_out")])
+    build(str(pack.folder))
+    (text,) = read(pack)[0]["texts"]
+    assert text["enter"]["style"] == text["exit"]["style"] == "fade"
+    assert abs(text["enter"]["lasts"] - 0.3) < 0.06 and abs(text["exit"]["lasts"] - 0.5) < 0.06
+
+
+@needs_font
+def test_a_small_line_above_stays_and_what_moves_under_a_title_is_not_from_another_moment(tmp_path, monkeypatch):
+    monkeypatch.setattr(lettering, "faces", lambda: FEW)
+    title = written(lambda n: 40 if n >= 12 else 0)
+
+    def draw(image, n):
+        image = Image.fromarray(np.full((H, W, 3), 30, np.uint8))
+        x = 70 + 4 * n
+        ImageDraw.Draw(image).ellipse((x - 9, 72, x + 9, 90), fill=(200, 60, 40))  # moves behind the letters, never at the edge of their box
+        if n >= 12:
+            ImageDraw.Draw(image).text((120, 52), "SINCE 1907", font=lettering.face(*FONT, 9), fill="white", anchor="mm")
+        return title(image, n)
+
+    pack = made(tmp_path, draw, [words(600)])
+    build(str(pack.folder))
+    scene, film = read(pack)
+    (text,) = scene["texts"]
+    assert abs(text["size"] - 40) < 2
+    small = np.s_[46:58, 90:150]
+    bare = np.asarray(draw(None, 20))[small].astype(int)
+    assert np.abs(film[20][small].astype(int) - bare).mean() < 12  # nobody wanted that one changed
+    red = lambda image: np.median(np.flatnonzero((image[60:100, :, 0] > 120) & (image[60:100, :, 1] < 110)) % W)
+    assert abs(red(film[20]) - 150) < 6
+
+
 def test_scraps_are_not_told_as_live(tmp_path):
     letter, spark = words(400), event("appear", 300, 350, id="a1", box=[70, 50, 60, 40], style="cut")
     letter["data"]["text"] = "A"
     pack = made(tmp_path, sliding, [letter, spark, event("vanish", 500, 500, id="v1", box=[70, 50, 60, 40], style="cut")])
     assert "0 texts, 0 things" in build(str(pack.folder))
+
+
+@pytest.mark.skipif(not shutil.which("node"), reason="the player runs in a browser, and node stands in for one")
+def test_a_page_says_what_is_wrong_with_its_texts():
+    texts = [
+        {"text": "Row slower", "x": 500, "y": 200, "size": 100, "font": "Here", "start": 0, "end": 3},
+        {"text": "KETTLE", "x": 500, "y": 260, "size": 120, "font": "Here", "start": 1, "end": 2},
+        {"text": "later", "x": 500, "y": 260, "size": 100, "font": "Gone", "start": 4, "end": 5},
+        {"text": "far too long for this", "x": 500, "y": 600, "size": 100, "font": "Here", "start": 0, "end": 3},
+        {"text": "on the move", "x": 980, "y": 800, "size": 100, "font": "Here", "start": 0, "end": 3, "withCamera": True},
+    ]
+    code = f"""import {{ faults }} from {json.dumps((PLAYER / "motion.js").as_uri())};
+    const box = (t) => [t.x - t.text.length * t.size * 0.3, t.y - 0.7 * t.size, t.x + t.text.length * t.size * 0.3, t.y];
+    console.log(JSON.stringify(faults({{ width: 1000, height: 1000, texts: {json.dumps(texts)} }}, box, (font) => font === "Gone")));"""
+    told = json.loads(subprocess.run(["node", "--input-type=module", "-e", code], capture_output=True, text=True, encoding="utf-8", check=True).stdout)
+    assert len(told) == 3
+    assert told[0].startswith("The font Gone is not on this computer, so “later”")
+    assert told[1] == "“Row slower” and “KETTLE” lie on each other from 1.00-2.00, 24 px high. Move one of them or make it smaller."
+    assert told[2] == "“far too long for this” 0.00-3.00 reaches 130 px out of the picture. With size 76 it fits."
 
 
 @pytest.mark.skipif(not shutil.which("node"), reason="the player runs in a browser, and node stands in for one")

@@ -102,7 +102,7 @@ def test_somebody_who_walks_is_followed():
     (pane,) = way.panes
     assert way.way == "crop" and pane.moves and not lost(way)
     x = np.interp(there.ms, pane.path[:, 0], pane.path[:, 1])
-    assert np.abs(np.diff(x, 2)).max() < 30 and "glides" in told(way, TALL)
+    assert np.abs(np.diff(x, 2)).max() < 30 and "glides right, " in told(way, TALL)
 
 
 def test_two_people_far_apart_get_a_half_each():
@@ -162,6 +162,7 @@ def test_the_one_who_talks_gets_the_crop_and_the_other_is_told():
     way = decide(shot([lambda k: (300, 300, 160), lambda k: (1500, 340, 160)]), TALL, talks=1)
     assert way.way == "crop" and way.panes[0].path[0, 1] > 1100
     assert told(way, TALL).endswith("the face that talks. Cut off: 1 face")
+    assert verdict([way], TALL).endswith("Smaller, all of it is kept: --set S01=fit")
 
 
 def test_a_caption_too_wide_for_a_crop_goes_into_a_strip_below_it():
@@ -214,7 +215,7 @@ def test_marks_and_signs_do_not_hold_a_crop_back():
 def test_without_a_face_it_goes_where_something_moves_and_says_that_it_is_not_sure():
     way = decide(shot(draws=lambda k: 1500), TALL)
     assert way.way == "crop" and unsure(way) and way.panes[0].path[0, 1] + 50 < 1500 < way.panes[0].path[0, 1] + 558
-    assert told(way, TALL).startswith("S01 0.00-4.00 ? crop, still at ")
+    assert told(way, TALL).startswith("S01 0.00-4.00 s ? crop, still at ")
     empty = decide(shot(), TALL).panes[0]
     assert abs(empty.path[0, 1] + 304 - 960) < 20
 
@@ -380,17 +381,33 @@ def test_the_command_says_what_it_keeps_and_remembers_what_was_asked(clip, tmp_p
     monkeypatch.setattr("pavfmt.cli.ready", lambda _: pack)
     main(["reframe", "clip.mp4", "--set", "S02=whole"])
     said = capsys.readouterr().out
-    assert "S01 0.00-0.20 ? crop, still at 15" in said and "S02 0.20-0.40 whole picture, 32% of the height (as asked)" in said
+    assert "S01 0.00-0.20 s ? crop, still at 15" in said and "S02 0.20-0.40 s whole picture, 32% of the height (as asked)" in said
+    assert said.splitlines()[-1].startswith("Nothing is made yet.")  # what is read last is done: one who wants to decide first must not get a film
     assert (pack.folder / "reframe/9x16.webp").is_file() and "overlay=0:656" in (pack.folder / "reframe/9x16.ffmpeg.txt").read_text("utf-8")
+    main(["reframe", "clip.mp4", "--set", "S01-S02=talks"])
+    said = capsys.readouterr().out
+    assert "S01, S02 cannot go from one who talks to the next" in said and "S02 0.20-0.40 s ? crop" in said and "(as asked)" not in said
+    with pytest.raises(SystemExit, match="S01 cannot go .* Nothing was made"):
+        main(["reframe", "clip.mp4", "--set", "S01=talks", "--out", str(tmp_path / "no.mp4")])
+    main(["reframe", "clip.mp4", "--set", "S02=whole"])
     main(["reframe", "clip.mp4"])
-    assert "(as asked)" in capsys.readouterr().out
+    assert "(as asked)" in capsys.readouterr().out.rpartition("(320x180) as")[2]
     main(["reframe", "clip.mp4", "--to", "16:9"])
     assert "is 16:9 already" in capsys.readouterr().out
     with pytest.raises(SystemExit, match="is there already"):
         main(["reframe", "clip.mp4", "--out", str(clip.path)])
     new = tmp_path / "new.mp4"
+    with pytest.raises(SystemExit, match="^3$"):
+        main(["reframe", "clip.mp4", "--set", "S02=fit", "--out", str(new)])
+    last = capsys.readouterr().out.splitlines()[-1]
+    assert not new.exists() and last.startswith("Nothing is made yet.") and "--out " in last and "new.mp4" in last  # nobody has seen this plan yet
     for _ in range(2):  # the next try takes the place of the last
         main(["reframe", "clip.mp4", "--out", str(new)])
+    main(["reframe", "clip.mp4", "--set", "S02=whole", "--out", str(new)])
+    assert "Made " in capsys.readouterr().out.rpartition("(320x180) as")[2]  # who mends a film has seen one
+    at_once = tmp_path / "at once.mp4"
+    main(["reframe", "clip.mp4", "--to", "1:1", "--out", str(at_once), "--now"])
+    assert at_once.is_file()
     new.write_bytes(b"cut further by somebody")
     with pytest.raises(SystemExit, match="nothing is overwritten"):
         main(["reframe", "clip.mp4", "--out", str(new)])

@@ -159,6 +159,8 @@ def choose(prints: list[Print]) -> None:
         unsure = [p for p in unsure if p not in alike]
         tried = {f: [fit(*p.main, f, len(p.main[1]) > 3) for p in alike] for f in {*common, *used, *(p.font.face for p in alike)}}
         off = {f: sum(x.error if x else 0.6 for x in row) / len(row) for f, row in tried.items() if any(row)}
+        if not off:
+            continue
         best = usual([next(filter(None, tried[f]))._replace(error=off[f]) for f in off], min(off.values()), used)
         size = median(x.size for x in tried[best.face] if x)
         for p in alike:  # of one size, and each as long as it is in the picture
@@ -300,6 +302,11 @@ class Print:
         ink = ink_of(crop, self.rgb)
         if behind is not None:
             ink *= np.clip((gap(crop, behind[part]).astype(np.float32) - 10) / 20, 0, 1)
+        _, parts = cv2.connectedComponents((ink > 0.3).astype(np.uint8))
+        cut = [row for row, more in ((0, y0 > 0), (-1, part[0].stop < image.shape[0])) if more]  # there is air around a text, so what is cut off there belongs to the lines above and below
+        mine = np.unique(parts[max(0, int(y - y0)) : int(y - y0 + h) + 1])  # and what does not touch the box at all is another line
+        beside = np.r_[np.unique(parts[cut]), np.setdiff1d(np.unique(parts), mine)]
+        ink[cv2.dilate(np.isin(parts, beside[beside > 0]).astype(np.uint8), np.ones((3, 3), np.uint8)) > 0] = 0
         full = cv2.morphologyEx((ink > 0.5).astype(np.uint8), cv2.MORPH_OPEN, np.ones((3, 3), np.uint8))
         if full.sum() > 0.93 * (ink > 0.5).sum():  # thick letters: a hairline is where their rim happens to have their colour
             ink *= cv2.dilate(full, np.ones((3, 3), np.uint8))

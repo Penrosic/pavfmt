@@ -119,6 +119,7 @@ async function start(media) {
     draw(t);
     await Promise.all(shots.filter((s) => s.picture?.seeking).map((s) => new Promise((done) => s.picture.addEventListener("seeked", done, { once: true }))));
   };
+  window.wrong = () => faults(scene);
   window.sound = () => scene.sound.src || media["film.mp4"] || null;
   const turn = (on) => {
     playing = on;

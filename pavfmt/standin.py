@@ -574,30 +574,36 @@ class Film:
         if not layers:
             return image
         step = self.step(shot, t, self.view(image)) if shot["id"] in self.seen else None
-        out = image.copy()
+        out, letters, spots = image.copy(), np.zeros(image.shape[:2], np.uint8), []
         for layer in layers:
             x, y, w, h = screen.box(layer, t, self.margin(layer) + 3)
             if w < 2 or h < 2:
                 continue
             plate, now = layer.plates.get(shot["id"]), out[y : y + h, x : x + w]
-            behind = None
+            behind = ink = None
+            if layer.text:
+                put = shift((-x, -y)) @ screen.place(layer, t) @ shift(layer.corner)
+                ink = cv2.warpAffine(layer.marks.astype(np.uint8) * 255, put[:2].astype(np.float32), (w, h)) > 60
+                ink = cv2.dilate(ink.astype(np.uint8), np.ones((3, 3), np.uint8), iterations=max(1, round(layer.words["bold"] * screen.k)))
             if plate and step is not None:
                 behind = plate.at(screen.path(step, self.small), (x, y, w, h))
                 edge = np.ones((h, w), bool)
                 edge[3:-3, 3:-3] = False
+                off = gap(now, behind)
                 shade = np.abs(np.median(now[edge].astype(np.int16) - behind[edge], 0)).max()  # a card may have come under it meanwhile
-                if shade < 2.5 and np.median(gap(now, behind)[edge]) <= STILL:
+                stirs = ink is not None and "ground" not in layer.words and (off[ink == 0] > 3 * STILL).mean() > 0.02  # or something moves between its letters: then that moment shows something else
+                if shade < 2.5 and np.median(off[edge]) <= STILL and not stirs:
                     now[:] = behind
                     continue
-            if not layer.text:
+            if ink is None:
                 if behind is not None:
                     covered = cv2.dilate(screen.draw(layer, t, (x, y, w, h))[..., 3], np.ones((5, 5), np.uint8)) > 0
                     now[covered] = behind[covered]
             else:
-                put = shift((-x, -y)) @ screen.place(layer, t) @ shift(layer.corner)
-                ink = cv2.warpAffine(layer.marks.astype(np.uint8) * 255, put[:2].astype(np.float32), (w, h)) > 60
-                ink = cv2.dilate(ink.astype(np.uint8), np.ones((3, 3), np.uint8), iterations=max(1, round(layer.words["bold"] * screen.k)))
-                now[:] = cv2.inpaint(now, ink, 4, cv2.INPAINT_TELEA)
+                letters[y : y + h, x : x + w] |= ink
+                spots.append(np.s_[y : y + h, x : x + w])
+        for spot in spots:  # all of them at once: else the colour of a line close by runs into the gap
+            out[spot] = cv2.inpaint(out[spot], letters[spot], 4, cv2.INPAINT_TELEA)
         return out
 
     def write(self, path: Path) -> None:

@@ -41,7 +41,7 @@ ASKED = {
     "talk": [{"video": "{v}"}],
     "export": [{"video": "{v}", "out": "{out}"}],
     "report": [{"video": "{v}"}],
-    "reframe": [{"video": "{v}", "to": "1:1", "set": ["S01=whole", "S02=fit"], "out": "{out}/square.mp4"}],
+    "reframe": [{"video": "{v}", "to": "1:1", "set": ["S01=whole", "S02=fit"]}, {"video": "{v}", "to": "1:1", "set": ["S01=whole", "S02=fit"], "out": "{out}/square.mp4"}],
     "build": [{"video": "{v}", "stretch": "3-5"}],
     "render": [{"page": "{out}/nothing.html"}],  # a page that plays needs a browser: test_build has it
     "style": [{"videos": ["{v}", "{w}"]}, {"videos": ["{dir}"], "check": "{w}"}],

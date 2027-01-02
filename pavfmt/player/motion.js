@@ -130,6 +130,50 @@ export const ground = (text) => {
   return { position: "absolute", zIndex: -1, left: `${-sides}px`, right: `${-sides}px`, top: `${top}px`, height: `${up + (text.text.split("\n").length - 1) * leading + down}px`, background: colour, borderRadius: `${round}px` };
 };
 
+/** The box of the letters themselves where a text rests: left, top, right, bottom. */
+function ink(text) {
+  pen.font = face(text);
+  pen.letterSpacing = `${text.spacing || 0}px`;
+  pen.textAlign = text.align || "center";
+  const lines = text.text.split("\n").map((line) => pen.measureText(line));
+  const leading = text.leading || text.size * 1.2;
+  const box = [
+    text.x - Math.max(...lines.map((l) => l.actualBoundingBoxLeft)), text.y - lines[0].actualBoundingBoxAscent,
+    text.x + Math.max(...lines.map((l) => l.actualBoundingBoxRight)), text.y + (lines.length - 1) * leading + lines.at(-1).actualBoundingBoxDescent,
+  ];
+  pen.letterSpacing = "0px";
+  return box;
+}
+
+/** Whether this computer lacks a font: then the letters come out as those that were named in its place. */
+function lacks(font) {
+  const wide = (names) => { pen.font = `72px ${names}`; return pen.measureText("mmmmmmmlli0O@").width; };
+  return ["monospace", "serif"].every((other) => wide(`"${font}", ${other}`) === wide(other));
+}
+
+/** What is wrong with the texts of a page, each in a line that says what to do. Where they rest: what they pass on their way is meant. */
+export function faults({ width, height, texts }, box = ink, missing = lacks) {
+  const name = (t) => `“${t.text.replaceAll("\n", " ")}”`;
+  const when = (from, to) => `${from.toFixed(2)}-${to.toFixed(2)}`;
+  const boxes = texts.map(box), found = [];
+  for (const font of new Set(texts.map((t) => t.font)))
+    if (missing(font)) found.push(`The font ${font} is not on this computer, so ${name(texts.find((t) => t.font === font))} is drawn in other letters, and its size does not fit. Take one that is here.`);
+  texts.forEach((t, i) => {
+    const [left, top, right, bottom] = boxes[i];
+    const over = Math.max(-left, -top, right - width, bottom - height);
+    if (!t.withCamera && over > 0.01 * width) {
+      const fits = t.align === "left" ? (width - t.x) / (right - t.x) : t.align === "right" ? t.x / (t.x - left) : Math.min(t.x, width - t.x) / Math.max(t.x - left, right - t.x);
+      found.push(`${name(t)} ${when(t.start, t.end)} reaches ${Math.round(over)} px out of the picture.${fits > 0 && fits < 1 ? ` With size ${Math.floor(t.size * fits * 0.97)} it fits.` : " Give it another place."}`);
+    }
+    texts.slice(i + 1).forEach((o, k) => {
+      const [l, u, r, b] = boxes[i + 1 + k], from = Math.max(t.start, o.start), to = Math.min(t.end, o.end);
+      const wide = Math.min(right, r) - Math.max(left, l), high = Math.min(bottom, b) - Math.max(top, u);
+      if (!t.withCamera === !o.withCamera && to - from > 0.1 && wide > 0 && high > 0.1 * Math.min(bottom - top, b - u)) found.push(`${name(t)} and ${name(o)} lie on each other from ${when(from, to)}, ${Math.round(high)} px high. Move one of them or make it smaller.`);
+    });
+  });
+  return found;
+}
+
 /** What the camera does to a picture at t, as a CSS transform about the top left corner. */
 export function camera(shot, t) {
   return (shot?.camera || [])

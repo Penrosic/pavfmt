@@ -175,13 +175,14 @@ def render(given: str, moments: list[str]) -> str:
     if path.suffix != ".html" or not path.is_file():
         raise SystemExit(f"{given} is no page. Give the index.html that `pavfmt build` wrote.")
     with Page(path) as page:
+        wrong = [f"Look at this first: {fault}" for fault in page.js("typeof wrong === 'function' ? wrong() : []")]  # a page of an earlier version cannot tell
         if moments:
-            return glimpse(page, moments)
+            return "\n".join([glimpse(page, moments), *wrong])
         asked, home, samples = path.with_suffix(".mp4"), pack_of(path), page.sound()
         frames = ((n * 1000 / page.fps, page.frame(n / page.fps)) for n in range(round(page.length * page.fps)))
         with new(made := spot(asked, home), (".mp4",), home) as part:
             encode(part, (page.width, page.height), page.fps, frames, samples)
-    return "\n".join([f"{made} · {page.length:.2f} s, {page.width}x{page.height}, {page.fps:g} frames a second, {'with' if samples is not None else 'without'} sound", *stays(asked, made)])
+    return "\n".join([f"{made} · {page.length:.2f} s, {page.width}x{page.height}, {page.fps:g} frames a second, {'with' if samples is not None else 'without'} sound", *stays(asked, made), *wrong])
 
 
 def pack_of(page: Path) -> Path | None:

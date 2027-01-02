@@ -16,7 +16,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, NoReturn
 
 from . import brief, notes
-from .pack import SCHEMA, Pack, describe_source, folder_for, identity, number, patient, tool, write
+from .pack import SCHEMA, Pack, Planned, describe_source, folder_for, identity, number, patient, tool, write
 from .times import told, when, within
 
 if TYPE_CHECKING:  # so that `at` and `note` answer at once
@@ -77,7 +77,8 @@ pavfmt build PACK [2-7]                   a web page that plays the edit as meas
 pavfmt render PAGE [1.2 3.4]              that page as an mp4, or moments of it beside the original
 pavfmt report PACK                        one page for a person: the video with all that was measured, in one file
 pavfmt reframe PACK [--to 9:16]           a vertical version that keeps people and words in the picture: where each shot is cropped; also 1:1, 4:5, 16:9
-            [--out FILE.mp4]              and make it
+            [--out FILE.mp4]              and make it. Before its plan was shown: the plan and exit code 3, and the same line once more makes it
+            [--now]                       with --out: make it at once, for scripts
             [--set S03=fit S05=640]       another way for a shot
             [--ground black]              what lies under a smaller picture, instead of a blurred copy of it
 pavfmt tidy VIDEO                         a talk to a camera without its pauses, "um"s and broken starts: a list of cuts to agree on
@@ -871,6 +872,7 @@ def reshaped(args: list[str]) -> str:
     p.add_argument("--set", nargs="+", default=[], action="extend")
     p.add_argument("--ground")
     p.add_argument("--out", type=Path)
+    p.add_argument("--now", action="store_true")
     a = p.parse_args(args)
     pack = ready(a.pack)
     refuse_parts(pack)
@@ -878,7 +880,7 @@ def reshaped(args: list[str]) -> str:
 
     at_work.add("the new video" if a.out else "looking for faces and movement")
     with signs_of_life():
-        return reframe(pack, a.to, a.set, a.out, a.ground)
+        return reframe(pack, a.to, a.set, a.out, a.ground, a.now)
 
 
 def started(args: list[str]) -> str:
@@ -932,7 +934,9 @@ def main(args: list[str] | None = None) -> None:
         print(job.read_text("utf-8"))
         args = args[1:] + ["--quick"] * (args[0] == "quick")
     try:
-        print(does.get(args[0], analyse)(args))
+        print(answer := does.get(args[0], analyse)(args))
+        if isinstance(answer, Planned):
+            raise SystemExit(Planned.code)
     except KeyboardInterrupt:
         raise SystemExit("Stopped.") from None
     except OSError as problem:

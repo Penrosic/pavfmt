@@ -23,7 +23,7 @@ Files you name are looked for beside the page.
 
 1. Build the stretch. It names the texts that are live and those that stayed in the picture. Hold both against the sheets: a text that was misread stays in the picture or comes out wrong. Build again with each put right, `pavfmt build VIDEO 2-7 --fix "Sumer sale=Summer sale"`, then read the lines of `scene`.
 2. Change what the user wants changed, and nothing else. A longer text may need a smaller `size`.
-3. `pavfmt render PAGE` with one moment in each text and each move. Open the picture it names. Repair, look once more.
+3. `pavfmt render PAGE` with one moment in each text and each move. First mend what it says in words: a text that leaves the picture or lies on another, a font that is not on this computer. Then open the picture it names. Repair, look once more.
 4. Hand over the page, or the mp4.
 
 ## Tell the user

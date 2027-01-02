@@ -32,6 +32,12 @@ PATIENCE, TRIES = 1.0, 5  # s. So long, and so often at least, a file that anoth
 BREAK = re.compile(r"\\\\|\\[nrf]|\\u(?:000[a-d]|001[c-e]|0085|202[89])|[\x85\u2028\u2029]", re.I)  # as JSON writes them, and "\\\\" to pass over it
 
 
+class Planned(str):
+    """The answer where a file was asked for and only its plan is shown: nothing is made yet."""
+
+    code = 3  # with which the program ends then: a script must not go on as if the file was there
+
+
 def tool() -> str:
     from importlib.metadata import version
 
