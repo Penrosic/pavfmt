@@ -11,6 +11,7 @@ import sys
 import time
 from contextlib import contextmanager, suppress
 from functools import cached_property
+from itertools import count
 from pathlib import Path
 from threading import Lock
 from typing import TYPE_CHECKING
@@ -18,13 +19,15 @@ from typing import TYPE_CHECKING
 from . import brief
 
 if TYPE_CHECKING:  # reading a pack must not wait for the video libraries
+    from collections.abc import Iterator
+
     from .core import Event, Job
     from .media import Media
 
 SCHEMA = 4  # one more whenever older packs lack something: their videos are measured again
 
 
-PATIENCE = 1.0  # s. So long a file that another program has open is tried again: a virus scanner or a cloud folder lets go of it soon
+PATIENCE, TRIES = 1.0, 5  # s. So long, and so often at least, a file that another program has open is tried again: a virus scanner or a cloud folder lets go of it soon
 
 BREAK = re.compile(r"\\\\|\\[nrf]|\\u(?:000[a-d]|001[c-e]|0085|202[89])|[\x85\u2028\u2029]", re.I)  # as JSON writes them, and "\\\\" to pass over it
 
@@ -84,20 +87,27 @@ def number(events: list[Event]) -> list[Event]:
     return events
 
 
+def patient() -> Iterator[bool]:
+    """Whether to try once more, after a short rest. On a busy computer the time may be over before the second try, so the tries count too."""
+    until = time.monotonic() + PATIENCE
+    for tried in count(1):
+        if more := tried < TRIES or time.monotonic() < until:
+            time.sleep(0.05)
+        yield more
+
+
 def write(path: Path, text: str) -> None:
     """Replace a file in one step, so nobody reads half of it."""
     path.parent.mkdir(parents=True, exist_ok=True)
-    part, until = path.with_name(f"{path.name}.{os.getpid()}"), time.monotonic() + PATIENCE
+    part, again = path.with_name(f"{path.name}.{os.getpid()}"), patient()
     part.write_text(text, "utf-8", newline="\n")
     while part.exists():
         try:
             os.replace(part, path)
         except PermissionError:  # on Windows a file that another program has open cannot be replaced, but mostly it can be written
-            if time.monotonic() > until:
+            if not next(again):
                 part.unlink()
                 path.write_text(text, "utf-8", newline="\n")
-            else:
-                time.sleep(0.05)
 
 
 def typed(what: Path | str) -> str:

@@ -16,7 +16,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, NoReturn
 
 from . import brief, notes
-from .pack import PATIENCE, SCHEMA, Pack, describe_source, folder_for, identity, number, tool, write
+from .pack import SCHEMA, Pack, describe_source, folder_for, identity, number, patient, tool, write
 from .times import told, when, within
 
 if TYPE_CHECKING:  # so that `at` and `note` answer at once
@@ -451,7 +451,7 @@ def put_in_place(new: Path, folder: Path) -> list[str]:
 
     files = lambda place: {f.relative_to(place) for f in place.rglob("*") if f.is_file()}
     kinds = [folder / kind for kind in ("sheets", "film", "sound", "stills", "parts")]
-    fresh, until = files(new), time.monotonic() + PATIENCE
+    fresh, again = files(new), patient()
     left = [*fresh, *({f.relative_to(folder) for kind in kinds for f in kind.rglob("*") if f.is_file()} - fresh)]
     while left:
         todo, left = left, []
@@ -464,9 +464,8 @@ def put_in_place(new: Path, folder: Path) -> list[str]:
                     (folder / name).unlink(missing_ok=True)
             except OSError:
                 left.append(name)
-        if time.monotonic() > until:
+        if left and not next(again):
             break
-        time.sleep(0.05 if left else 0)
     shutil.rmtree(new, ignore_errors=True)
     for kind in kinds:
         with suppress(OSError):  # not empty

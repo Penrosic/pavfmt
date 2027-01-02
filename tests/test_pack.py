@@ -1848,6 +1848,30 @@ def held_open(monkeypatch, name, tries):
     monkeypatch.setattr(Path, "unlink", lambda path, missing_ok=False: refused(path) or unlink(path, missing_ok=missing_ok))
 
 
+@pytest.fixture
+def starved(monkeypatch):
+    """A computer so busy that a second has gone by whenever somebody looks at the clock."""
+    now = iter(range(10**9))
+    monkeypatch.setattr(time, "monotonic", lambda: next(now))
+
+
+def test_a_busy_computer_does_not_use_up_the_patience_for_a_file_that_is_open(tmp_path, monkeypatch, starved):
+    from pavfmt import cli, pack
+
+    (tmp_path / ".new" / "sheets").mkdir(parents=True)
+    (tmp_path / ".new" / "sheets" / "01.webp").write_bytes(b"new")
+    (tmp_path / "sheets").mkdir()
+    for file in (tmp_path / "sheets" / "01.webp", tmp_path / "brief.md"):
+        file.write_bytes(b"old")
+    written = []
+    monkeypatch.setattr(Path, "write_text", lambda path, text, *_, write=Path.write_text, **how: written.append(path.name) or write(path, text, *_, **how))
+    held_open(monkeypatch, "01.webp", 4)
+    assert cli.put_in_place(tmp_path / ".new", tmp_path) == [] and (tmp_path / "sheets" / "01.webp").read_bytes() == b"new"
+    held_open(monkeypatch, "brief.md", 4)
+    pack.write(tmp_path / "brief.md", "new\n")
+    assert (tmp_path / "brief.md").read_bytes() == b"new\n" and written == [f"brief.md.{os.getpid()}"]  # replaced in one step, not written over
+
+
 @pytest.mark.parametrize("name, tries, stays", [("01.webp", 2, False), ("01.webp", 10**6, True), ("07.webp", 10**6, True), ("frames.npz", 10**6, True)])
 def test_a_picture_that_is_open_elsewhere_never_costs_the_measurement(pack, video, tmp_path, monkeypatch, name, tries, stays):
     from pavfmt import cli
@@ -1858,7 +1882,7 @@ def test_a_picture_that_is_open_elsewhere_never_costs_the_measurement(pack, vide
     (folder / "sheets" / "07.webp").write_bytes(b"a page more than there will be")
     file = folder / name if name == "frames.npz" else folder / "sheets" / name
     file.write_bytes(b"old")
-    monkeypatch.setattr(cli, "PATIENCE", 0.3 if stays else 30)  # a busy computer may need a while for two tries
+    monkeypatch.setattr("pavfmt.pack.PATIENCE", 0.3)
     held_open(monkeypatch, name, tries)
     made = cli.finish(timeline(SHOTS), Job(video, folder), folder)
     told, shown = [w for w in made["warnings"] if "another program" in w], [p["file"] for p in made["pictures"]]
