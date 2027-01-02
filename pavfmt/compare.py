@@ -19,11 +19,12 @@ from statistics import median, median_low
 import cv2
 import numpy as np
 
-from .brief import CLEAR, STAGES, UNSURE, Brief, _covers, box, clock, colour, ease, many, shots_of, span, tell
+from .brief import CLEAR, STAGES, UNSURE, Brief, _covers, box, clock, colour, ease, listed, many, shots_of, span, tell
 from .hearing import RATE, bridged, db, levels, mean_near, mel, rank_near, runs
+from .library import path
 from .links import POINT
 from .look import against, sound_against
-from .pack import Pack
+from .pack import SCHEMA, Pack, tool
 from .scan import BLOCK, block_likeness, likeness, tiles
 from .sheets import stands_for
 from .words import tokens
@@ -45,6 +46,7 @@ class Side:
         brief = Brief(self.timeline, [], 1, 0, float("inf"))
         self.notice = {e["id"]: 0 if brief.faint(e) else brief.notice(e) for e in self.timeline["events"] if e["track"] == "picture"}
         self.links = brief.links
+        self.single = singly(self.timeline["events"])
         self.fit(1, 1, 1)
 
     def fit(self, time: float, x: float, y: float, sound: float = 1) -> None:
@@ -60,8 +62,8 @@ class Side:
             return e | {"start": e["start"] * time, "end": e["end"] * time, "data": d}
 
         self.time, self.scale, self.sound = time, (x, y), sound
-        self.events = [moved(e) for e in self.timeline["events"]]
-        self.by_id = {e["id"]: e for e in self.events}
+        self.events = [moved(e) for e in self.single]
+        self.by_id = {e["id"]: moved(e) for e in self.timeline["events"]}
         self.shots = shots_of({"events": self.events, "source": self.source | {"duration": self.source["duration"] * time}})
         self.starts = [s["start"] for s in self.shots]
         self.length = self.source["duration"] * time
@@ -93,10 +95,12 @@ class Side:
         """One picture of each shot in colour, (n, h, w, 3), or None when neither the pack nor the video has them."""
         shots, w, h = shots_of(self.timeline), self.source["width"], self.source["height"]
         size = [round(STILL * side / max(w, h)) for side in (w, h)]
-        files = {p["start"]: self.pack.folder / p["file"] for p in self.timeline.get("pictures", []) if p["kind"] == "stills"}
-        files = [files.get(round(s["start"], 1)) for s in shots]
+        drawn = {p["start"]: p for p in self.timeline.get("pictures", []) if p["kind"] == "stills"}
+        drawn = [drawn.get(round(s["start"], 1)) for s in shots]
+        files = [p and self.pack.folder / p["file"] for p in drawn]
         if all(f and f.is_file() for f in files):
             images = [cv2.imdecode(np.fromfile(f, np.uint8), cv2.IMREAD_COLOR) for f in files]
+            self.taken = [(p.get("times") or [(s["start"] + s["end"]) / 2])[0] for p, s in zip(drawn, shots)]
         else:
             try:
                 media = self.pack.media
@@ -107,6 +111,7 @@ class Side:
             if not got.keys() >= set(wanted):  # the file is damaged there
                 return None
             images = [got[i] for i in wanted]
+            self.taken = [float(media.times[i]) for i in wanted]
         return np.stack([cv2.resize(image, size, interpolation=cv2.INTER_AREA) for image in images])
 
 
@@ -130,6 +135,29 @@ class Fault:
 @lru_cache(100_000)
 def plain(text: str) -> str:
     return " ".join(tokens(text))
+
+
+def singly(events: list[dict]) -> list[dict]:
+    """A number that jumps as one text for each value. A little noise decides whether a pack has it so, or as one chain, or its last value twice."""
+    found, parts = [], []
+    for e in events:
+        counts = e["data"].get("counts") or {}
+        stays = counts.get("stays", ())
+        edges = [e["start"], *(start for _, start, _ in stays[1:]), e["end"]]
+        head, _, rest = e["data"].get("text", "").partition(f"{counts.get('from')} → ")
+        if len(stays) < 2 or not rest or any(abs(start - a) > 100 or b - end > 100 for (_, start, end), (a, b) in zip(stays[:-1], pairwise(edges))):  # between its stops it runs
+            found.append(e)
+            continue
+        tail, look = rest.rpartition("→ ")[2].removeprefix(counts["to"]), {k: v for k, v in e["data"].items() if k not in ("counts", "words", "enter", "exit")}
+        parts += [e | {"id": f"{e['id']}.{n}", "start": a, "end": b, "data": look | {"text": head + value + tail}} for n, ((value, *_), (a, b)) in enumerate(zip(stays, pairwise(edges)))]
+    for part in parts:
+        twice = [k for k, e in enumerate(found) if e["kind"] == "text" and plain(e["data"]["text"]) == plain(part["data"]["text"]) and e["start"] <= part["end"] and e["end"] >= part["start"] and _covers(e["data"].get("box"), part["data"].get("box") or [0] * 4)]
+        if twice:
+            e = found[twice[0]]
+            found[twice[0]] = e | {"start": min(e["start"], part["start"]), "end": max(e["end"], part["end"])}
+        else:
+            found.append(part)
+    return found
 
 
 def short(e: dict) -> str:
@@ -300,12 +328,34 @@ class Check:
         if not self.pictures:
             one, two = (np.array([lab((s["data"].get("colours") or ["#808080"])[0]) for s in side.shots]) for side in (self.a, self.b))
             return 0.45 * np.clip(1 - np.linalg.norm(one[:, None] - two, axis=2) / 40, 0, 1)
-        size = [BLOCK * max(1, round(12 * side / STILL)) for side in self.a.stills.shape[2:0:-1]]
-        one, two = (np.stack([cv2.resize(image, size, interpolation=cv2.INTER_AREA) for image in side.stills]) for side in (self.a, self.b))
+        return self.liken(self.a.stills, self.b.stills)
+
+    @staticmethod
+    def liken(one: np.ndarray, two: np.ndarray) -> np.ndarray:
+        """How much each picture of the one row is like each of the other."""
+        size = [BLOCK * max(1, round(12 * side / STILL)) for side in one.shape[2:0:-1]]
+        one, two = (np.stack([cv2.resize(image, size, interpolation=cv2.INTER_AREA) for image in row]) for row in (one, two))
         grey = [np.stack([cv2.cvtColor(image, cv2.COLOR_BGR2GRAY) for image in images]) for images in (one, two)]
         found = np.stack([likeness(np.repeat(image[None], len(two), 0), grey[1]) for image in grey[0]])
         tint = np.abs(one.mean((1, 2))[:, None] - two.mean((1, 2))).max(2)  # plain pictures have nothing but their colour
         return np.where(np.isnan(found), np.clip(1 - tint / 40, 0, 1), found)
+
+    def same_moment(self) -> None:
+        """Takes each still of the copy where that of its original was taken, counted from the start of the shot or from its end: in a drawing or a long take the picture is another one a second later."""
+        a, b, wanted = self.a, self.b, defaultdict(set)
+        try:
+            film = b.pack.media
+        except SystemExit:
+            return
+        for i, j in self.pairs.items():
+            for ms in (b.starts[j] + a.taken[i] - a.starts[i], b.shots[j]["end"] + a.taken[i] - a.shots[i]["end"]):
+                if b.starts[j] - 1 <= ms < b.shots[j]["end"] - 1 and abs(ms - b.taken[j]) > 0.5 * self.frame:  # a flash lasts one frame
+                    wanted[int(np.abs(film.times - ms).argmin())].add((i, j))
+        for frame in film.frames(width=b.stills.shape[2], pick=set(wanted)) if wanted else ():
+            image = cv2.resize(frame.image[..., ::-1], b.stills.shape[2:0:-1], interpolation=cv2.INTER_AREA)
+            for i, j in wanted[frame.index]:
+                if (found := self.liken(a.stills[i : i + 1], image[None])[0, 0]) >= self.alike[i, j]:  # a shot that was cut shorter has lost this moment
+                    self.alike[i, j], b.stills[j] = found, image
 
     def pair(self) -> None:
         a, b = self.a, self.b
@@ -321,8 +371,18 @@ class Check:
         self.row = []
         for i, j in row:
             self.row += [(i, j)] if i not in gone and j not in come else [(x, y) for x, y in ((i, None), (None, j)) if (x, y) != (None, None)]
+        for k, (i, j) in enumerate(self.row):  # of a shot that something short has split the first part is the partner, however long the second is
+            if self.pictures and i is not None and j is not None:
+                first = k
+                while first and self.row[first - 1][0] is None:
+                    first -= 1
+                if parts := [n for n in range(first, k) if self.row[n][1] not in come and self.runs_on(j, self.row[n][1])]:
+                    self.row[parts[0]], self.row[k] = (i, self.row[parts[0]][1]), (None, j)
         self.pairs = {i: j for i, j in self.row if i is not None and j is not None}
         self.origin = {j: i for i, j in (self.pairs | self.moved).items()}
+        if self.pictures:
+            self.same_moment()
+            same = np.maximum(self.alike, 0.8 * said)
         self.known = sum(same[i, j] >= ALIKE for i, j in self.pairs.items()) + len(self.moved)
         self.other = {i for i, j in self.pairs.items() if self.pictures and self.alike[i, j] < ALIKE and not self.framing(i, j)}
 
@@ -405,7 +465,7 @@ class Check:
             limit = self.near + self.frame * soft
             step, rest = late - level, late - level - due
             filled = bool(lone) and abs(step) <= limit and last is not None  # the shot before took the time of the missing one
-            told = [self.lone(x, y, last, filled) for x, y in lone]
+            told = [None if filled and x is None and self.runs_on(last, y) else self.lone(x, y, last, filled) for x, y in lone]
             if filled:
                 rest = 0
             if debt and not lone and abs(rest + debt[1]) <= limit:  # the shot after it gave or took the time, and is back on the clock now
@@ -435,6 +495,10 @@ class Check:
             elif self.pictures:
                 self.grade(i, j)
                 self.place(i, j)
+
+    def runs_on(self, last: int, j: int) -> bool:
+        """Is shot j of the copy only the rest of its shot `last`, which something short has split?"""
+        return self.pictures and self.liken(self.b.stills[last : last + 1], self.b.stills[j : j + 1])[0, 0] > 0.7
 
     def lone(self, i: int | None, j: int | None, last: int | None, filled: bool) -> Fault | None:
         """A shot that only one of the two has, or both in different places."""
@@ -888,6 +952,34 @@ class Check:
             text = f"The whole sound is {abs(two - one):.1f} dB too {'loud' if two > one else 'quiet'}: {two:.1f} LUFS, should be {one:.1f}."
             self.judge(("basics", "loudness"), two - one, 1.5, 8, "loudness", 0, text)
 
+    def sides(self) -> None:
+        """Left and right the other way round, or one sound on both sides where the original has two. Told from what differs between them, second by second."""
+        rate, slip = 4000, 80  # samples a second, and those the two may be apart
+        if abs(self.b.time - 1) > 0.01:
+            return
+        try:
+            one, two = (side.pack.media.audio(rate, 2, 0, min(side.source["duration"], 600_000)) for side in (self.a, self.b))
+        except SystemExit:
+            return
+        if one.shape[1] < 2 or two.shape[1] < 2:
+            return
+        apart, like, left = [side[:, 0] - side[:, 1] for side in (one, two)], [], []
+        for start in range(0, len(one) - rate, rate):
+            x = apart[0][start : start + rate]
+            if np.square(x).mean() < max(1e-8, 0.003 * np.square(one[start : start + rate]).mean()):  # hardly two sides
+                continue
+            went = round(self.shift.get(self.a.shot_at(1000 * start / rate + 500), 0) * rate / 1000)  # with its shot, or it stayed where it was
+            near = [apart[1][start + by - slip : start + by + rate + slip] for by in {0, went} if start + by >= slip and start + by + rate + slip <= len(two)]
+            if near:
+                fits = np.concatenate([np.correlate(y, x, "valid") for y in near]) / (np.square(x).sum() + 1e-12)  # 1: the same, -1: the other way round
+                like.append(float(fits[np.abs(fits).argmax()]))
+                left.append(max(float(np.square(y).mean()) for y in near) / float(np.square(x).mean()))
+        if len(like) < 5:
+            return
+        swapped, gone = np.median(like) < -0.4, np.median(left) < 0.05
+        text = "Left and right are the wrong way round: swap the two sides of the sound." if swapped else "The sound is the same on both sides, and the original has two different ones: export it in stereo."
+        self.judge(("basics", "sides"), float(swapped or gone), 0.5, 4, "sides", 0, text)
+
     @cached_property
     def loud(self) -> list[np.ndarray]:
         """How loud each of the two is in every step of its own time, or nothing when a video is gone."""
@@ -1056,6 +1148,7 @@ class Check:
             self.movements()
         if self.a.source["sound"] and self.b.source["sound"]:
             self.sound()
+            self.sides()
         self.prove()
         left = {id(f) for f in self.faults}
         self.faults = [f for f in self.faults if not any(id(c) in left for c in f.because)]
@@ -1098,7 +1191,7 @@ class Check:
         wrong = {f.thing for f in self.faults}
         fit = {kind: (sum((kind, n) not in wrong for n in names), len(names)) for kind, names in self.things.items()}
         good, all_ = map(sum, zip(*fit.values()))
-        name = f"{b.source['file']} against {a.source['file']}"
+        name = f"{b.source['file']} (the copy) against {a.source['file']} (the original)"
         if rows:
             lines = [f"{name}: {len(rows)} to fix, {good} of {all_} things fit."]
             if any(abs(s) > self.near for s in self.shift.values()):
@@ -1115,7 +1208,7 @@ class Check:
         lines.append(f"Fit: {', '.join(f'{n} of {of} {kind}' for kind, (n, of) in fit.items())}. Not compared: {', '.join([*self.blind, *(['how loud it is from moment to moment'] if self.a.source['sound'] and self.b.source['sound'] and not self.loud else []), 'fonts', 'fine detail', 'how loud each effect is and what it is like'])}.")
         if self.numbered:
             more = "" if len(rows) > MOST or len(unsure) > 4 else "Nothing else differs in what was compared, so the two briefs add nothing. "
-            lines.append(f"{more}To see a fault, the original above the copy: this command with --show {' or '.join(str(n) for n in range(1, len(self.numbered) + 1)[:2])}.")
+            lines.append(f"{more}To see a fault, the original above the copy: this command with --show 1{', or --show 1,2' if len(self.numbered) > 1 else ''}.")
         else:
             lines.append("There is nothing to fix in what was compared, and the two briefs add nothing.")
         return "\n".join(lines)
@@ -1179,16 +1272,19 @@ class Check:
         return [(share * a.length, share * b.length) for share in (0.1, 0.5, 0.9)]
 
 
-def compare(one: Pack, two: Pack, show: int | None = None) -> str:
-    if one.timeline["source"].get("tool") != two.timeline["source"].get("tool"):
-        raise SystemExit("The two packs were made by different versions of pavfmt. Make both again with --again.")
+def compare(one: Pack, two: Pack, *show: int) -> str:
+    """What differs. With numbers of faults to `show` these as pictures instead, 0 for all of them."""
+    made = [(p.timeline["version"], p.timeline["source"].get("tool")) for p in (one, two)]
+    if made[0] != made[1]:
+        again = [f"`pavfmt {path(p.places[0])} --again`" if p.places else f"{p.timeline['source']['file']}, whose video is gone" for p, by in zip((one, two), made) if by != (SCHEMA, tool())]
+        raise SystemExit(f"The two were measured by different versions of pavfmt, which would show as faults. Measure again what is old, then compare: {listed(again)}.")
     check = Check(Side(one), Side(two))
-    if show is None:
+    if not show:
         return check.run() if check.is_copy else beside(check)
     if not check.is_copy:
         raise SystemExit("These are two different edits, so there is no fault to show. Without --show they are set side by side in a table.")
     check.run()
-    return check.show(show)
+    return "\n".join(map(check.show, range(1, max(1, min(len(check.numbered), MOST)) + 1) if 0 in show else show))
 
 
 def beside(check: Check) -> str:

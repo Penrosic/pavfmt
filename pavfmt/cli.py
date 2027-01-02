@@ -67,7 +67,7 @@ pavfmt words PACK FILE ...                the user's own words: a script, subtit
 pavfmt steps VIDEO [--save FOLDER]        every slide, or state of a screen, once: a full-size PNG of each, and steps.md with what was said and done
             [--save slides.pdf]           all of them in one PDF, a page each
 pavfmt compare ORIGINAL COPY              what to change in a copy, causes first, or how two edits differ
-            [--show N]                    fault N as a picture: the original above, the copy below
+            [--show N]                    fault N as a picture: the original above, the copy below. Also 1,3 or all
 pavfmt check VIDEO                        before you publish: private things and how to blur them, hangs, stray frames, holes in the sound
             [--save NEW.mp4]              a copy in which what is private is blurred and silent, and nothing else travels along;
                                           --all: also an address in a title, which may be meant to be known
@@ -836,11 +836,14 @@ def finished(args: list[str]) -> str:
     p = Asked(args[0])
     p.add_argument("videos", nargs="*")
     if command == "compare":
-        p.add_argument("--show", type=int, metavar="N")
+        p.add_argument("--show", nargs="+", default=[])
     if command == "check":
         p.add_argument("--save", type=Path)
         p.add_argument("--all", action="store_true")
-    a = p.parse_args(given)
+    a = p.parse_intermixed_args(given)
+    if command == "compare":  # the numbers may stand before the videos
+        numbers = [word for word in a.show if re.fullmatch(r"all|[\d,]+", word)]
+        a.videos += [word for word in a.show if word not in numbers]
     if len(a.videos) != (2 if command == "compare" else 1):
         raise SystemExit("Give two videos or packs: pavfmt compare ORIGINAL COPY" if command == "compare" else f"Give one video or pack: pavfmt {command} VIDEO")
     packs = [ready(video) for video in a.videos]
@@ -848,7 +851,7 @@ def finished(args: list[str]) -> str:
         from .compare import compare
 
         refuse_parts(*packs)
-        return compare(*packs, a.show)
+        return compare(*packs, *(0 if n == "all" else int(n) for n in ",".join(numbers).split(",") if n))
     if command == "report":
         from .report import report
 

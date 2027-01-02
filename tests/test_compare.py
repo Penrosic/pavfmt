@@ -9,7 +9,7 @@ from PIL import Image
 from pavfmt.brief import STAGES
 from pavfmt.cli import main
 from pavfmt.compare import Check, compare, looks_same
-from pavfmt.pack import Pack
+from pavfmt.pack import SCHEMA, Pack, tool
 
 SHOTS = [(1, 2000), (2, 3000), (3, 1500), (4, 2500), (5, 1000), (6, 2000)]  # picture, ms
 
@@ -123,9 +123,8 @@ def test_another_picture_in_the_same_place(pack):
 
 
 def test_a_picture_120_times_as_wide_as_high_can_be_compared():
-    rng = np.random.default_rng(1)
-    strip = SimpleNamespace(stills=rng.integers(0, 255, (2, 2, 240, 3), np.uint8), shots=[1, 2])
-    alike = Check.alike.func(SimpleNamespace(pictures=True, a=strip, b=strip))
+    strips = np.random.default_rng(1).integers(0, 255, (2, 2, 240, 3), np.uint8)
+    alike = Check.liken(strips, strips)
     assert alike.shape == (2, 2) and np.isfinite(alike).all()
 
 
@@ -144,6 +143,14 @@ def test_a_picture_that_is_scaled_or_darker(pack):
     del a.media, b.media
     told = compare(a, b)
     assert "S02 is" in told and "too dark: raise its brightness" in told and "framed" not in told
+
+
+def test_a_stray_frame_that_splits_a_shot_is_one_fault(pack):
+    """What comes after it is the rest of the shot, and nobody should take that out."""
+    split = [*SHOTS[:2], (3, 700), (9, 40), (3, 760), *SHOTS[3:]]
+    told = compare(pack("a"), pack("b", split))
+    assert len(faults(told)) == 1 and "S04 (5.70-5.74) is not in the original: take it out and let your S03 run on." in told, told
+    assert told.startswith("b.mp4 (the copy) against a.mp4 (the original): 1 to fix")
 
 
 def test_print_in_a_wrong_picture_belongs_to_the_picture(pack):
@@ -234,6 +241,18 @@ def test_texts(pack):
     told = "\n".join(faults(compare(a, pack("wrong", things=wrong + THINGS[2:]))))
     assert "comes 0.40 s late: start it at 2.50, not 2.90" in told and "move it 30 px up" in told
     assert "is yellow: make it white" in told and "should read “buy now”" in told and len(told.splitlines()) == 4
+
+
+def test_a_counter_read_as_one_chain_or_as_single_texts_is_the_same(pack):
+    single = [text("LIVES 9 of 4", 0, 2600), text("LIVES 7 of 4", 2600, 5200), text("LIVES 4 of 4", 5200, 9800)]
+    chain = text("LIVES 9 → 7 → 4 of 4", 0, 6400, counts={"from": "9", "to": "4", "stays": [["9", 8, 2600], ["7", 2600, 5200], ["4", 5200, 5300]]})
+    a, b = pack("a", things=single), pack("b", things=[chain, text("LIVES 4 of 4", 5200, 9800)])  # the last number was read twice
+    assert "same. All" in compare(a, b) and "same. All" in compare(b, a)
+    late = [text("LIVES 9 of 4", 0, 2600), text("LIVES 7 of 4", 2600, 6200), text("LIVES 4 of 4", 6200, 9800)]
+    told = compare(pack("c", things=late), b)
+    assert "“LIVES 4 of 4”" in told and "should read" not in told, told
+    runs = text("0 → 100", 1000, 3000, counts={"from": "0", "to": "100", "stays": [["100", 2400, 3000]]})  # it runs, and only the end stands still
+    assert "same. All" in compare(pack("d", things=[runs]), pack("e", things=[runs]))
 
 
 class Film:
@@ -406,6 +425,59 @@ def test_what_a_quieter_stretch_hides_is_not_missing_and_a_missing_sound_is_no_q
     assert "There is no sound from 5.00 to 8.00" in compare(a, b)
 
 
+class Drawn(Film):
+    """A drawing in which one thing comes after the other: `until` then it shows what nothing later shows."""
+
+    def __init__(self, until=1000):
+        super().__init__()
+        self.until = until
+
+    def frames(self, start=0, end=12000, pick=(), width=None):
+        for i in sorted(pick):
+            if start <= self.times[i] < end:
+                yield SimpleNamespace(index=i, ms=self.times[i], image=self.image if self.times[i] >= self.until else 255 - self.image[::-1, ::-1])
+
+
+@pytest.mark.parametrize("moment, other", [(1480.0, 0.0), (1000.0, 960.0)])
+def test_two_stills_are_held_against_each_other_at_the_same_moment(pack, moment, other):
+    a, b = pack("a"), pack("b")
+    for p, first in ((a, moment), (b, other)):  # the sheets of each pack show their own moment of the first shot
+        p.timeline["pictures"] = [{"file": "sheets/01.webp", "kind": "sheets", "start": 0, "end": 12000, "times": [first, 3000.0, 6000.0, 9000.0]}]
+    a.media = b.media = Drawn()
+    told = compare(a, b)
+    assert "same. All" in told, told
+    b.media = Drawn(until=2000)  # and where it really is another picture, that is told
+    assert "S01 (0.00-2.00) shows another picture" in compare(a, b)
+
+
+class Wide(Film):
+    """The same hum with something else on each side, `swapped` or the same on both."""
+
+    def __init__(self, swapped=False, mono=False):
+        super().__init__()
+        apart = np.random.default_rng(5).normal(0, 0.01, len(self.sound)).astype(np.float32) * (not mono)
+        self.both = np.stack([self.sound + apart, self.sound - apart], 1)[:, :: -1 if swapped else 1]
+
+    def audio(self, rate, channels, start=0, end=12000):
+        both = self.both[round(start * 48) : round(end * 48)]
+        return both[:: 48000 // rate] if channels == 2 else both.mean(1, keepdims=True)
+
+
+def test_sides_that_are_swapped_or_gone(pack):
+    a, b = pack("a"), pack("b")
+    a.media, b.media = Wide(), Wide()
+    assert "same. All" in compare(a, b)
+    b.media = Wide(swapped=True)
+    assert "1 to fix" in compare(a, b) and "Left and right are the wrong way round" in compare(a, b)
+    b.media = Wide(mono=True)
+    assert "1 to fix" in compare(a, b) and "the same on both sides" in compare(a, b)
+    a.media = Wide(mono=True)
+    assert "same. All" in compare(a, b)
+    a.media, b.media = Wide(), Wide()
+    b.media.both = np.roll(b.media.both, 9600, 0)  # all of it comes 0.2 s late: two sides it still has
+    assert "both sides" not in compare(a, b)
+
+
 def test_sound_right_after_a_missing_shot_is_compared_on_its_own_side_of_the_edit(pack):
     a, b = pack("a", things=[]), pack("b", SHOTS[:2] + SHOTS[3:], [effect(5030)])
     a.media, b.media = Film(), Film(without=(5000, 6500))
@@ -505,11 +577,36 @@ def test_a_fault_is_shown_side_by_side(pack):
     assert above[200:400].mean() > 1.1 * below[200:400].mean()
     with pytest.raises(SystemExit, match="no fault 9"):
         compare(a, b, 9)
+    assert [line[:3] for line in compare(a, b, 0).splitlines()[::2]] == ["1. ", "2. "] == [line[:3] for line in compare(a, b, 1, 2).splitlines()[::2]]
 
 
 def test_when_nothing_is_wrong_no_picture_is_offered(pack):
     told = compare(pack("a"), pack("b"))
     assert "--show" not in told and "Nothing else differs" not in told and "the two briefs add nothing" in told
+
+
+def test_faults_to_show_are_named_in_any_way(pack, capsys, monkeypatch):
+    a, b = (str(pack(name).folder) for name in "ab")
+    monkeypatch.setattr("pavfmt.compare.compare", lambda one, two, *show: f"{one.folder.name[0]}{two.folder.name[0]} {show}")
+    for words, meant in ((["--show", "2", a, b], (2,)), ([a, b, "--show", "1", "3"], (1, 3)), ([a, b, "--show", "1,3"], (1, 3)), ([a, "--show=all", b], (0,)), ([a, b], ())):
+        main(["compare", *words])
+        assert capsys.readouterr().out.strip() == f"ab {meant}", words
+
+
+def test_packs_of_two_versions_are_not_compared_and_the_old_one_is_named(pack, tmp_path):
+    """What only one version can measure would be told as a fault of the copy."""
+    a, b = pack("it's a"), pack("b", tool=tool())
+    b.timeline["version"] = SCHEMA
+    (tmp_path / "it's a.mp4").write_bytes(b"film")
+    with pytest.raises(SystemExit) as told:
+        compare(a, b)
+    (line,) = re.findall("`(.+?)`", str(told.value))
+    assert line.startswith("pavfmt ") and "it's a.mp4" in line and line.endswith(" --again") and "b.mp4" not in line, told.value
+    (tmp_path / "it's a.mp4").unlink()
+    with pytest.raises(SystemExit, match="it's a.mp4, whose video is gone"):
+        compare(a, b)
+    a.timeline["version"], a.timeline["source"]["tool"] = SCHEMA, tool()
+    assert "same. All" in compare(a, b)
 
 
 def test_command(pack, capsys):
