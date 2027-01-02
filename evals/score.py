@@ -14,6 +14,8 @@ import json
 import re
 from collections import Counter, defaultdict
 from difflib import SequenceMatcher
+from functools import cache
+from itertools import islice, product
 from pathlib import Path
 
 import numpy as np
@@ -35,6 +37,7 @@ REACH = {
 REACH |= {"text": 400, "transition": 250, "move": 250, "camera": 400, "speed": 400, "section": 1000, "music": 2500, "speech": 500}
 REACH |= {"duck": 300, "silence": 200, "fade_in": 700, "fade_out": 700}
 NAMES = {"transition": "type", "camera": "move", "appear": "style", "effect": "shape", "section": "label", "text": "enter"}
+CLAIMED = {"transition", "camera", "effect"}  # kinds whose name is half of what is told: a pan that is a zoom was not found
 SPANS = {"transition", "camera", "move", "freeze", "speed", "text", "duck", "silence", "pause", "fade_in", "fade_out"}
 LINK_REACH, SIGN_FROM = (150, 25)  # ms: how far each side of a link may be off, and the smallest offset whose sign matters
 
@@ -83,6 +86,99 @@ def distance(a, b):
     return edits
 
 
+ONES = "zero one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen seventeen eighteen nineteen".split()
+TENS = "twenty thirty forty fifty sixty seventy eighty ninety".split()
+ORDINAL = {"one": "first", "two": "second", "three": "third", "five": "fifth", "eight": "eighth", "nine": "ninth", "twelve": "twelfth"}
+SHORT = {"'re": ["are"], "'ll": ["will"], "'ve": ["have"], "'m": ["am"], "'d": ["would", "had"], "'s": ["is", "has", "us"]}
+DEGREES = {"c": ["degreescelsius", "celsius"], "f": ["degreesfahrenheit", "fahrenheit"]}
+UNITS = {"%": ["percent"], "°": ["degrees"], "km": ["kilometers", "kilometres"], "m": ["meters", "metres"], "kg": ["kilograms", "kilos"], "$": ["dollars"], "€": ["euros"], "£": ["pounds"]} | {d + k: v for k, v in DEGREES.items() for d in ("", "°")}
+
+
+def cardinal(n):
+    """Every way a number is said, without spaces: 2026 is two thousand twenty six, with an "and", or twenty twenty six."""
+    if n < 20:
+        return [ONES[n]]
+    if n < 100:
+        return [TENS[n // 10 - 2] + (ONES[n % 10] if n % 10 else "")]
+    size, name = next(x for x in ((10**9, "billion"), (10**6, "million"), (1000, "thousand"), (100, "hundred")) if n >= x[0])
+    heads, rest = [h + name for h in cardinal(n // size)] + ["a" + name] * (n // size == 1), n % size
+    said = heads if not rest else [h + join + r for h in heads for r in cardinal(rest) for join in (("", "and") if rest < 100 else ("",))]
+    return said + [a + b for a in cardinal(n // 100) for b in cardinal(n % 100)] * (1100 <= n < 2100 and n % 100 > 9)
+
+
+@cache
+def spoken_as(word, after_number=False):
+    """What a written word can sound like, as letters without spaces. "10" and "ten" share one, "it's" and "it is", "55C" and "55 degrees Celsius"."""
+    raw = re.sub(r"^[^\w$€£]+|[^\w%°]+$", "", word.lower().replace("’", "'"))
+    forms = {re.sub(r"[^\w%°$€£]|_", "", raw)}
+    if m := re.fullmatch(r"([$€£]?)(\d{1,3}(?:,\d{3})+|\d{1,12})(\.\d+)?(st|nd|rd|th)?(%|°[cf]?|[cf]|km|kg|m)?", raw):
+        money, whole, part, place, unit = m.groups()
+        numbers = cardinal(int(whole.replace(",", "")))
+        if place:
+            last = lambda n: next((n.removesuffix(k) + v for k, v in ORDINAL.items() if n.endswith(k)), n[:-1] + "ieth" if n.endswith("y") else n + "th")
+            numbers = [last(n) for n in numbers]
+        numbers = [n + ("point" + "".join(ONES[int(d)] for d in part[1:]) if part else "") for n in numbers]
+        forms |= {n + u for n in numbers for u in UNITS.get(unit or money, [""])}
+    if "'" in raw:
+        for end, full in SHORT.items():
+            forms |= {re.sub(r"\W", "", raw.removesuffix(end)) + f for f in full if raw.endswith(end)}
+        if raw.endswith("n't"):
+            forms.add({"can't": "cannot", "won't": "willnot", "shan't": "shallnot"}.get(raw, raw[:-3] + "not"))
+    if after_number:
+        forms |= {f for f in DEGREES.get(raw.lstrip("°"), ())} | set(UNITS.get(raw, ()))
+    return frozenset(forms - {""})
+
+
+def together(words, most=5):
+    """(first, count, sound) for every one to `most` words in a row."""
+    each = [spoken_as(w, i > 0 and (words[i - 1][-1:].isdigit() or words[i - 1].lower() == "degrees")) for i, w in enumerate(words)]
+    return [(i, n, "".join(p)) for i in range(len(words)) for n in range(1, min(most, len(words) - i) + 1) for p in islice(product(*each[i : i + n]), 64)]
+
+
+def hear(real, said):
+    """Two rows of words laid beside each other. One word may be written as several: then none of them is wrong.
+
+    Returns (place among `real`, kind of mistake) for every wrong, missing or invented word, and (i, count, j, count) for what is the same."""
+    ones, others = ([row for row in together(side) if row[1] == 1] for side in (real, said))
+    sounds = defaultdict(set)
+    for j, n, sound in together(said):
+        sounds[sound].add((j, n))
+    equal = defaultdict(set)  # (where both end) -> how many words on each side
+    for i, _, sound in ones:
+        for j, n in sounds.get(sound, ()):
+            equal[i + 1, j + n].add((1, n))
+    sounds = defaultdict(set)
+    for j, _, sound in others:
+        sounds[sound].add(j)
+    for i, n, sound in together(real):
+        for j in sounds.get(sound, ()):
+            equal[i + n, j + 1].add((n, 1))
+    cost = [[*range(len(said) + 1)]]
+    for i in range(1, len(real) + 1):
+        row, above = [i], cost[-1]
+        cost.append(row)
+        for j in range(1, len(said) + 1):
+            least = min(above[j - 1], above[j], row[-1]) + 1
+            if (i, j) in equal:
+                least = min(least, *(cost[i - a][j - b] for a, b in equal[i, j]))
+            row.append(least)
+    i, j, wrong, same = len(real), len(said), [], []
+    while i or j:
+        if pair_ := next(((a, b) for a, b in sorted(equal.get((i, j), ())) if cost[i][j] == cost[i - a][j - b]), None):
+            i, j = i - pair_[0], j - pair_[1]
+            same.append((i, pair_[0], j, pair_[1]))
+        elif i and j and cost[i][j] == cost[i - 1][j - 1] + 1:
+            i, j = i - 1, j - 1
+            wrong.append((i, "misheard"))
+        elif i and cost[i][j] == cost[i - 1][j] + 1:
+            i -= 1
+            wrong.append((i, "missing"))
+        else:
+            j -= 1
+            wrong.append((max(i - 1, 0), "invented"))
+    return wrong, same[::-1]
+
+
 def late(true, guess, side):
     """Signed error in ms. The designed edge and the visible one (2 % of the travel away from rest) are both right."""
     edges = [true[side]] + ([true["data"]["seen"][side == "end"]] if "seen" in true["data"] else [])
@@ -123,6 +219,13 @@ def unlike(true, guess):
     gap = np.hypot(*[(box[i] + box[i + 2] / 2 - other[i] - other[i + 2] / 2) / 500 for i in (0, 1)]) if box and other else 0
     name = NAMES.get(true["kind"])
     return min(gap, 2) + (0.3 if name and a.get(name) != b.get(name) else 0)
+
+
+def same_name(true, guess):
+    """Whether a report calls the event what it is. Who names nothing, or where the truth has no name for it, calls it nothing wrong."""
+    name = NAMES[true["kind"]]
+    a, b = true["data"].get(name), guess["data"].get(name)
+    return a == b or None in (a, b) or "other" in (a, b)
 
 
 def excused(true, guess):
@@ -176,9 +279,16 @@ def judged(truth, guess):
     for kind in ({e["kind"] for side in (truth, guess) for e in side["events"]} & set(REACH)) - left_out:
         real = [e for e in truth["events"] if e["kind"] == kind]
         said = [{"data": {}, **e} for e in guess["events"] if e["kind"] == kind]
-        pairs = pair(real, said, REACH[kind], unlike if kind not in ("beat", "word") else None)
+        if kind == "word":  # by what they say, in their order: times of published subtitles are too rough to tell words apart
+            real, said = spoken(truth), spoken(guess, unknown)
+            groups = hear(*([e["data"]["text"] for e in side] for side in (real, said)))[1]
+            pairs = [(i + k, j + min(k, b - 1)) for i, a, j, b in groups for k in range(a)]
+        else:
+            pairs = pair(real, said, REACH[kind], lambda t, g: unlike(t, g) + 5 * bool(t["data"].get("optional")) if same_name(t, g) else 1e6) if kind in CLAIMED else []  # the right name first, and events that count before doubtful ones
+            i_left, j_left = ([n for n in range(len(side)) if n not in {p[k] for p in pairs}] for k, side in enumerate((real, said)))
+            pairs += [(i_left[i], j_left[j]) for i, j in pair([real[i] for i in i_left], [said[j] for j in j_left], REACH[kind], unlike if kind != "beat" else None)]
         spare = {i for i, e in enumerate(real) if e["data"].get("optional")}
-        more, fine = regrouped(kind, real, said, pairs) if kind in ("text", "speech") else ([], set())
+        more, fine = regrouped(kind, real, said, pairs) if kind in ("text", "speech") else ([], {j + k for _, _, j, b in groups for k in range(b)} if kind == "word" else set())
         hits = [(real[i], said[j]) for i, j in pairs if i not in spare] + [(real[i], g) for i, g in more if i not in spare]
         met = {i for i, _ in (*pairs, *more)}
         missed = [t for i, t in enumerate(real) if i not in spare and i not in met]
@@ -291,19 +401,28 @@ def overlap(a, b):
     return both / (a[2] * a[3] + b[2] * b[3] - both)
 
 
+def spoken(side, unknown=()):
+    """The words of a timeline in their order, without those told where the truth does not know."""
+    found = (e for e in side["events"] if e["kind"] == "word" and not any(k == "word" and a <= e["start"] <= b for k, a, b in unknown))
+    return sorted(({"data": {}, **e} for e in found), key=lambda e: e["start"])
+
+
 def words(truth, guess, more, count):
-    """Word error rate over the whole clip, and timing of the words that were heard right."""
-    real, said = ([e for e in side["events"] if e["kind"] == "word"] for side in (truth, guess))
-    real, said = sorted(real, key=lambda e: e["start"]), sorted(said, key=lambda e: e["start"])
-    edits, same = align([plain(e["data"]["text"]) for e in real], [plain(e["data"]["text"]) for e in said])
-    count["spoken words"] += len(real)
-    count["word edits"] += edits
-    for i, j in same:
-        count["fillers heard"] += bool(real[i]["data"].get("filler"))
+    """Word error rate over the whole clip, spoken and sung words apart, and timing of the words that were heard right. What is sung, the truth says (`sung`)."""
+    real, said = spoken(truth), spoken(guess, truth.get("unknown", ()))
+    wrong, same = hear(*([e["data"]["text"] for e in side] for side in (real, said)))
+    sung = lambda i: i < len(real) and bool(real[i]["data"].get("sung"))
+    for i, e in enumerate(real):
+        count["sung words" if sung(i) else "spoken words"] += 1
+    for i, _ in wrong:
+        count["sung edits" if sung(i) else "word edits"] += 1
+    for i, a, j, b in same:
+        count["sung words heard" if sung(i) else "words heard"] += a
+        count["fillers heard"] += sum(bool(e["data"].get("filler")) for e in real[i : i + a])
         if real[i]["data"].get("approx"):
             continue
         more["word_start_ms"].append(said[j]["start"] - real[i]["start"])
-        more["word_end_ms"].append(said[j]["end"] - real[i]["end"])
+        more["word_end_ms"].append(said[j + b - 1]["end"] - real[i + a - 1]["end"])
     count["fillers"] += sum(bool(e["data"].get("filler")) for e in real)
 
 
@@ -346,6 +465,9 @@ def detail(more, count):
         ("text_character_error", "character edits", "characters"),
         ("caption_words_found", "caption words found", "caption words"),
         ("word_error", "word edits", "spoken words"),
+        ("words_heard", "words heard", "spoken words"),
+        ("sung_word_error", "sung edits", "sung words"),
+        ("sung_words_heard", "sung words heard", "sung words"),
         ("fillers_heard", "fillers heard", "fillers"),
         ("tempo_right", "tempos right", "tempos"),
         ("tempo_right_or_octave", "tempos right or doubled or halved", "tempos"),
@@ -466,6 +588,23 @@ def self_check(truths=None):
     some = {"events": [shake(1000)], "links": [], "unscored": ["camera"], "unknown": [["camera", 3000, 5000]]}
     hits, _, false, _ = judged(some, {"events": [shake(1000), shake(3200), shake(7000)]})["camera"]
     assert len(hits) == 1 and [g["start"] for g in false] == [7000]
+    for one, two, edits in (
+        ("it is ten", "it's 10", 0), ("we have liftoff at 55C", "we have lift off at 55 degrees Celsius", 0), ("in 2026 we can't", "in twenty twenty six we cannot", 0), ("the 21st of May", "the twenty-first of May", 0),
+        ("cost 1,200 dollars", "cost $1,200", 0), ("55 °C", "fifty five degrees Celsius", 0), ("25% of it", "twenty five percent of it", 0), ("25% of it", "25 of it", 1), ("it's eleven", "it is twelve", 1), ("ten men", "two men", 1),
+        ("go now", "go on now please", 2), ("its tail", "it is tail", 2), ("50 years", "15 years", 1), ("", "hello", 1), ("東 京 へ", "東 京 に", 1),
+    ):
+        assert len(hear(one.split(), two.split())[0]) == len(hear(two.split(), one.split())[0]) == edits, (one, two, hear(one.split(), two.split()))
+    song = {"events": [event(f"word{i}", "voice", "word", 1000 * i, text=w, **({"sung": True} if i > 1 else {})) for i, w in enumerate(("say", "ten", "la", "li", "lo"))], "links": []}
+    heard = {"events": [event(f"word{i}", "voice", "word", 5000 + 10 * i, text=w) for i, w in enumerate(("say", "10", "la", "lu"))], "links": []}
+    d, (hits, missed, false, _) = score({"a": (song, heard)})["detail"], judged(song, heard)["word"]
+    assert (d["word_error"], d["sung_word_error"], d["sung_words_heard"]) == (0, 66.7, 33.3) and len(hits) == 3 and len(missed) == 2 and [g["data"]["text"] for g in false] == ["lu"], d
+    # Two moves at once: each report goes to the one it names, though the other is nearer. A report with a wrong name is paired last.
+    move = lambda n, at, way: event(f"camera{n}", "picture", "camera", at, at + 900, move=way)
+    hits, missed, false, _ = judged({"events": [move(1, 1000, "pan_left"), move(2, 1200, "tilt_up")]}, {"events": [move(1, 1020, "tilt_up"), move(2, 1180, "zoom_in")]})["camera"]
+    assert [(t["data"]["move"], g["data"]["move"], same_name(t, g)) for t, g in hits] == [("tilt_up", "tilt_up", True), ("pan_left", "zoom_in", False)] and not missed and not false
+    doubtful = move(3, 1010, "pan_left")
+    doubtful["data"]["optional"] = True
+    assert len(judged({"events": [doubtful, move(1, 1200, "pan_left")]}, {"events": [move(1, 1020, "pan_left")]})["camera"][0]) == 1  # the one that counts, though the doubtful one is nearer
     # An optional event may be told by another name, or come in another way. Other words in its time are an invention all the same.
     maybe = {"events": [{**line("a sign", 1000), "data": {"text": "a sign", "enter": "cut", "optional": True}}, event("t1", "picture", "transition", 5000, 5400, type="whip", optional=True)], "links": []}
     told = [{**line(text, 1000), "data": {"text": text, "enter": enter}} for text, enter in (("a sign", "fade"), ("nonsense", "cut"))]
