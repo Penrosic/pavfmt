@@ -11,7 +11,7 @@ from test_pack import event
 from pavfmt.cli import main
 from pavfmt import film as films
 from pavfmt.media import Media
-from pavfmt.tidy import Tidy, clipped, files, listing
+from pavfmt.tidy import Tidy, clipped, files, listing, summary
 
 FPS = 25
 TALK = [  # when each word is heard, in s
@@ -77,6 +77,7 @@ def test_a_short_version_keeps_what_is_named_and_no_more(talk):
     plan = Tidy(made(talk), keep=["7.5-9.8"])
     assert [w["data"]["text"] for i, w in enumerate(plan.words) if i not in plan.gone] == ["It", "is,", "easy."]
     assert plan.then(plan.length) < 3500 and times(plan)[0][:2] == (0, 7.2)
+    assert summary(Tidy(made(talk), only=["take"], also=["4-4.5", "8.6-8.9"])).endswith("2 cuts: 2 parts you asked for.")
     both = Tidy(made(talk), keep=["7.5-9.8", "want to bake"])
     assert [w["data"]["text"] for i, w in enumerate(both.words) if i not in both.gone] == ["want", "to", "bake.", "It", "is,", "easy."]
 

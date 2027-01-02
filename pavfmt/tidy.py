@@ -41,6 +41,7 @@ BEFORE, AFTER = 300, 600  # ms that stay before the first word and after the las
 CALM = 2000  # ms that a picture stays as large as it is
 BREATH = 300  # ms around a slip that belong to it
 ASKED = "part you asked for"
+MANY = {ASKED: "parts you asked for", "remark": "remarks to oneself"}
 HABITS = "you know", "like", "I mean", "okay", "right", "so", "well", "basically", "actually", "literally"  # what people say by habit. Who writes subtitles leaves out half of them: too few to cut them unasked
 
 
@@ -450,7 +451,7 @@ def summary(tidy: Tidy) -> str:
     if not sure:
         return f"{name}: {clock(tidy.length)} s, nothing that surely can go" + (", and something to decide." if tidy.cuts else ".")
     count = Counter(k for c in sure for k in c.kinds)
-    told = listed([many(count[k], what) for k, what in [*KINDS.items(), (ASKED, ASKED)] if count[k]])
+    told = listed([many(count[k], what, MANY.get(k)) for k, what in [*KINDS.items(), (ASKED, ASKED)] if count[k]])
     return f"{name}: {clock(tidy.length)} s, {clock(tidy.length - saved)} s after {many(len(sure), 'cut')}: {told}."
 
 
