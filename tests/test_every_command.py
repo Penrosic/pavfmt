@@ -1,0 +1,138 @@
+"""Every command on a pack that was really measured. Packs made up in the other tests lack what nobody thought of: a command can pass all of them and fail on every real video."""
+
+import json
+import re
+import shutil
+from fractions import Fraction
+from pathlib import Path
+
+import av
+import cv2
+import numpy as np
+import pytest
+
+from pavfmt import cli, mcp, reframe
+from pavfmt.core import Job
+from pavfmt.pack import SCHEMA, Pack, fingerprint, folder_for, stamp
+
+MEASURED = Path(__file__).with_name("measured.json")  # made by evals/measured.py
+
+# What each tool is asked, as an app would. {v} is the video, {w} another one, {out} a folder for what is made
+ASKED = {
+    "watch": [{"video": "{v}"}, {"video": "{v}", "part": "1-3"}, {"video": "{dir}"}],
+    "at": [{"video": "{v}", "what": ["1.2", "2-5", "lamp"]}],
+    "look": [{"video": "{v}", "what": ["1.2"]}, {"video": "{v}", "what": ["lamp"], "box": "10,10,200,100"}, {"video": "{v}", "what": ["3-3.2"], "every": True}, {"video": "{v}", "what": ["1", "6"], "diff": True}, {"video": "{v}", "what": ["1.2", "6"], "save": "{out}/frames"}],
+    "listen": [{"video": "{v}", "what": ["lamp"]}],
+    "open": [{"video": "{v}", "files": ["sheets/01.webp", "stills/S02.webp", "brief.md"]}],
+    "ask": [{"video": "{v}", "question": [one]} for one in (
+        "Which colours does the second shot have?", "Who talks, and what is said?", "What is written on the screen?", "How many cuts are there, and when?", "What is heard at the cut?",
+        "Does the camera move?", "What does the mouse click on?", "Is there a person in the picture?", "How fast is the music?", "What happens at 5 seconds?", "Is there a submarine?")],
+    "find": [{"where": "{v}", "words": ["lamp"]}, {"where": "{dir}"}, {"where": "{dir}", "words": ["a white page", "orange"]}, {"where": "{v}", "words": ["submarine"]}, {"where": "{v}", "image": "{v}.pavfmt/stills/S02.webp"}]
+    + [{"where": "{v}", "kind": kind} for kind in ("said", "shown", "sound", "music", "person", "picture", "note")],
+    "words": [{"video": "{v}", "words": ["Nora Kettleby", "lamp -> Lampe", "V1 is Nora"]}],
+    "steps": [{"video": "{v}", "save": "{out}/slides.pdf"}],
+    "compare": [{"original": "{v}", "copy": "{w}"}],
+    "check": [{"video": "{v}", "save": "{out}/safe.mp4", "all": True}],
+    "tidy": [{"video": "{v}"}, {"video": "{v}", "also": ["0.5-1"], "save": "{out}/tidy.mp4"}],
+    "captions": [{"video": "{v}", "as": kind} for kind in ("srt", "vtt", "ass", "txt")] + [{"video": "{v}", "look": "words", "fix": ["lamp=lantern"], "save": "{out}/said.mp4"}],
+    "chapters": [{"video": "{v}"}, {"video": "{v}", "titles": ["0:00 One", "0:04 Two"]}],
+    "talk": [{"video": "{v}"}],
+    "export": [{"video": "{v}", "out": "{out}"}],
+    "report": [{"video": "{v}"}],
+    "reframe": [{"video": "{v}", "to": "1:1", "set": ["S01=whole", "S02=fit"], "out": "{out}/square.mp4"}],
+    "build": [{"video": "{v}", "stretch": "3-5"}],
+    "render": [{"page": "{out}/nothing.html"}],  # a page that plays needs a browser: test_build has it
+    "style": [{"videos": ["{v}", "{w}"]}, {"videos": ["{dir}"], "check": "{w}"}],
+    "note": [{"video": "{v}"}, {"video": "{v}", "lines": ["A lamp is shown", "S01 a woman smiles", "4-5 a page opens"]}],
+    "answer": [{"video": "{v}"}, {"video": "{v}", "said": ["1 yes, rest no"], "by": "Test 9"}],
+    "help": [{"page": name} for name in ("find", "tidy", "breakdown")],
+}  # fmt: skip
+REFUSED = {  # a sentence is the right end here. All others must answer, or a command that gives up too early would pass
+    "chapters": "no three parts of 10 s|has to last 10 s",
+    "render": "There is no file .*nothing.html",
+}
+
+
+def film(path: Path, source: dict, cut: float) -> None:
+    """Something to look at and to hear as long and as large as what was measured: a bar that moves, then pages that stand still, and a hum."""
+    with av.open(str(path), "w") as box:
+        rate = Fraction(source["fps"]).limit_denominator(1001)
+        wide, high = source["width"], source["height"]
+        pictures, sound = box.add_stream("libx264", rate, width=wide, height=high, pix_fmt="yuv420p", options={"preset": "ultrafast"}), box.add_stream("aac", 48000, layout="stereo")
+        grounds = [cv2.resize(np.random.default_rng(0).integers(40, 130, (9, 16, 3), np.uint8), (wide, high)), np.full((high, wide, 3), 240, np.uint8)]
+        for row in range(high // 10, high - 40, high // 12):  # lines of a page
+            cv2.putText(grounds[1], "Lamp settings and more " * 2, (wide // 12, row + 20), cv2.FONT_HERSHEY_SIMPLEX, high / 700, (40, 44, 60), 1, cv2.LINE_AA)
+        cv2.rectangle(grounds[1], (wide // 2, high // 2), (wide * 3 // 4, high * 5 // 8), (60, 110, 240), -1)
+        for i in range(source["frames"]):
+            image = grounds[i * 1000 / source["fps"] >= cut].copy()
+            if i * 1000 / source["fps"] < cut:
+                cv2.rectangle(image, (40 + 2 * (i % 90), 200), (120 + 2 * (i % 90), 240), (30, 60, 160), -1)
+            box.mux(pictures.encode(av.VideoFrame.from_ndarray(image, "rgb24")))
+        t = np.arange(round(source["duration"] * 48)) / 48000
+        block = av.AudioFrame.from_ndarray(np.tile(np.float32(0.2 * np.sin(880 * np.pi * t) * (np.sin(7 * t) > 0)), (2, 1)), "fltp", "stereo")
+        block.sample_rate, block.pts = 48000, 0
+        box.mux([*sound.encode(block), *pictures.encode(None), *sound.encode(None)])
+
+
+@pytest.fixture(scope="module")
+def measured(tmp_path_factory) -> Path:
+    """A folder with three videos and their packs. The others are other edits of the first: the last cut comes later, and texts are gone."""
+    timeline, place = json.loads(MEASURED.read_text("utf-8")), tmp_path_factory.mktemp("measured")
+    cut = next(e["start"] for e in timeline["events"] if e["kind"] == "cut")
+    for n, name in enumerate(("one.mp4", "two.mp4", "three.mp4")):
+        video, folder = place / name, folder_for(place / name)
+        film(video, timeline["source"], cut) if name == "one.mp4" else video.write_bytes((place / "one.mp4").read_bytes() + bytes(8 * n))  # another file
+        folder.mkdir()
+        made = json.loads(json.dumps(timeline))
+        made["source"] |= {"file": name, "path": f"../{name}", "stamp": stamp(video), "id": fingerprint(video)}
+        if not n:
+            next(e for e in reversed(made["events"]) if e["kind"] == "text")["conf"] = 0.5  # something to settle with `answer`
+            made = cli.finish(made, Job(video, folder), folder)
+        else:
+            last = max(e["start"] for e in made["events"] if e["kind"] == "cut")
+            for e in made["events"]:
+                if e["kind"] in ("shot", "cut"):
+                    e |= {side: e[side] + 700 * n for side in ("start", "end") if e[side] == last}
+            made["events"] = [e for e in made["events"] if e["id"] not in [e["id"] for e in made["events"] if e["kind"] == "text"][-n:]]
+            shutil.copytree(folder_for(place / "one.mp4"), folder, dirs_exist_ok=True)
+            made["pictures"] = json.loads((folder / "timeline.json").read_text("utf-8"))["pictures"]
+        Pack(folder, made).save()
+    return place
+
+
+def test_the_measured_pack_is_as_the_analysers_make_them_now_and_says_nothing_of_where_it_was_made():
+    text = MEASURED.read_text("utf-8")
+    timeline = json.loads(text)
+    assert timeline["version"] == SCHEMA, "packs hold something new: python evals/measured.py"
+    assert {"shot", "cut", "text", "word", "speech", "effect", "music", "beat", "loudness"} <= {e["kind"] for e in timeline["events"]}
+    assert {"colours", "living", "setup", "people", "camera", "brightness"} <= set().union(*(e["data"] for e in timeline["events"] if e["kind"] == "shot"))
+    assert not re.search(r"[A-Za-z]:[\\/]|/home/|/Users/|\\\\", text) and len(text) < 60_000
+
+
+def test_every_tool_is_asked_something():
+    assert ASKED.keys() == mcp.TOOLS.keys(), "give a new command its line in ASKED"
+
+
+@pytest.mark.parametrize("name", ASKED)
+def test_a_command_answers_or_refuses_in_a_sentence(measured, tmp_path, monkeypatch, capsys, name):
+    shutil.copytree(measured, tmp_path / "films")
+    (tmp_path / "out").mkdir()
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(reframe, "watch", lambda *_: reframe.Seen(np.arange(0, 8000, 100.0), np.zeros((0, 16)), np.zeros((80, 18, 32), np.uint8)))  # the model that looks for faces is no part of this
+    places = {"v": tmp_path / "films" / "one.mp4", "w": tmp_path / "films" / "two.mp4", "dir": tmp_path / "films", "out": tmp_path / "out"}
+    fill = lambda x: [fill(y) for y in x] if isinstance(x, list) else re.sub(r"\{(\w+)\}", lambda m: str(places[m[1]]), x) if isinstance(x, str) else x
+    for given in ASKED[name]:
+        try:
+            options, rest = mcp.command(name, {key: fill(value) for key, value in given.items()})
+            if name == "open":
+                told = str(mcp.opened(rest[0], rest[1:]))
+            elif name == "help":
+                told = mcp.page(rest[0])
+            else:
+                cli.main([*([] if name == "watch" else [name]), *options, *rest])
+                told = capsys.readouterr().out
+        except SystemExit as said:
+            assert isinstance(said.code, str) and len(said.code.split()) > 3 and "Error" not in said.code, f"{given}: {said.code!r}"
+            assert re.search(REFUSED.get(name, "^never$"), said.code), f"{given}: {said.code}"
+        else:
+            assert len(told.strip()) > 20, f"{given}: {told!r}"
