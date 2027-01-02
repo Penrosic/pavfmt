@@ -2706,7 +2706,8 @@ def _rest_of(part: Track, whole: Track) -> bool:
     a, b = part.full, whole.full
     k = b.text.find(a.text) if len(a.text) < len(b.text) else -1
     level = abs(a.middle[1] - b.middle[1]) < 0.3 * b.height
-    there = _begins(a, b) or k >= 0 and level and abs(b.at[k] - a.at[0]) < 0.5 * b.height
+    placed = len(a.at) == len(a.text) and len(b.at) == len(b.text)  # the letters of a text that runs through the picture stand nowhere
+    there = _begins(a, b) or k >= 0 and level and (bool(whole.rolls) or placed and abs(b.at[k] - a.at[0]) < 0.5 * b.height)
     return bool(there and part.first - 8 <= whole.last < part.last and whole.first < part.first)
 
 

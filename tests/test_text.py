@@ -1340,6 +1340,19 @@ def drawn(says: list[tuple[str, int]], height=12) -> tuple[Screen, list[Track]]:
 BLIND = type("Blind", (), {"read": lambda self, crops, model: [("", 0.0, None)] * len(crops), "find": lambda self, bgr, ratio: []})()
 
 
+def test_what_is_left_of_a_ticker_belongs_to_it():
+    """What runs through the picture stands nowhere, so its letters have no places."""
+    news = "Ferry strike enters day 12 +++ Council sells the old velodrome"
+    ticker = Track([text.replace(line(news, (0, 300, 480, 330), 10), at=[])], first=0, last=50, rolls={"to": "left"})
+    left = Track([line("velodrome", (20, 301, 160, 331), 50)], first=46, last=58)
+    elsewhere = Track([line("velodrome", (20, 100, 160, 130), 50)], first=46, last=58)
+    assert [t.last for t in text._whole([ticker, left], 30, 10)] == [58]
+    assert len(text._whole([ticker, elsewhere], 30, 10)) == 2
+    runs = Track([text.replace(line("velodrome", (20, 301, 160, 331), 50), at=[])], first=46, last=58, rolls={"to": "left"})
+    stands = Track([line(news, (0, 300, 480, 330), 10)], first=0, last=50)
+    assert len(text._whole([stands, runs], 30, 10)) == 2
+
+
 def test_a_number_that_steps_in_small_print_is_one_text_with_all_its_values():
     screen, tracks = drawn([("HP 100", 0), ("HP 83", 78), ("HP 46", 156), ("HP 58", 294)])
     screen.frames = lambda pick: iter(())
