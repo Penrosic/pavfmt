@@ -429,7 +429,7 @@ def test_notes_reach_the_brief_and_unsupported_ones_do_not(pack, tmp_path):
 def test_several_times_at_once_and_a_box_in_any_shell(pack, capsys, box):
     main(["look", str(pack.folder), *box, "1.2", "1.4-1.6", "--every"] if len(box) == 2 else ["look", str(pack.folder), "1.2", "1.4-1.6", "--every", *box])
     found = capsys.readouterr().out
-    assert "1.20_40-20-100-40.webp" in found and "5 frames, 1.40 to 1.56" in found
+    assert "1.20_40-20-100-40.webp" in found and " frames, 1.40 to 1.5" in found
     main(["at", str(pack.folder), "0.5,1.0-1.2"])
     assert capsys.readouterr().out.count("· S0") == 2
 
@@ -457,7 +457,7 @@ def test_look_and_listen_take_words_for_the_time_they_are_said(tmp_path, monkeyp
 def test_three_and_more_frames_share_a_sheet_and_one_or_two_come_full_size(pack):
     two, seven = look.look(pack, "0.5,1.5"), look.look(pack, "0.2,0.6,1.0,1.4,1.8,2.2,2.6")
     assert two.count("frame ") == 2 and "look/0.48.webp" in two.replace("\\", "/")
-    assert "6 frames, 0.20 to 2" in seven and "1 frame, 2.60" in seven and "alone, or with --box" in seven
+    assert " frames, 0.20 to 2.20" in seven and "Left out, because they show nothing new" in seven and "alone, or with --box" in seven  # the bar has stopped by then
     assert look.look(pack, "0.2,0.6,1.0", [40, 20, 60, 60]).count("frame ") == 3  # a crop is cheap by itself
 
 
@@ -472,8 +472,8 @@ def test_frames_are_saved_as_pictures_of_their_own_in_the_order_they_were_asked_
     one, two = (np.array(Image.open(folder / name)) for name in ("01_1.52.png", "02_0.20.png"))
     assert one.shape == (SIZE[1], SIZE[0], 3) and one[300, 20, 2] > 120 > two[300, 20, 2]  # blue, then grey, at full size
     main(["look", str(pack.folder), "--save", str(folder / "crops"), "1.4-1.52", "--every", "--box", "40,20,60,60"])
-    assert [p.name for p in sorted((folder / "crops").iterdir())] == ["01_1.40.png", "02_1.44.png", "03_1.48.png"]
-    assert Image.open(folder / "crops/01_1.40.png").size == (60, 60) and "tokens" not in capsys.readouterr().out
+    assert [p.name for p in sorted((folder / "crops").iterdir())] == ["01_1.40_40-20-60-60.png", "02_1.44_40-20-60-60.png", "03_1.48_40-20-60-60.png"]
+    assert Image.open(folder / "crops/01_1.40_40-20-60-60.png").size == (60, 60) and "tokens" not in capsys.readouterr().out
 
 
 def test_saving_needs_a_folder_and_goes_with_look_alone(pack, tmp_path):
@@ -490,7 +490,14 @@ def test_saving_needs_a_folder_and_goes_with_look_alone(pack, tmp_path):
 def test_many_short_stretches_share_sheets(pack, capsys):
     main(["look", str(pack.folder), "0.9-1.1", "1.4-1.6", "2.0-2.2", "2.5-2.7", "--every"])
     found = capsys.readouterr().out.strip().splitlines()
-    assert len(found) == 1 and "22 frames, 0.88 to 2.68" in found[0]
+    assert len(found) == 2 and "frames, 0.88 to 2.48" in found[0] and "nothing new: 13 frames" in found[1]
+
+
+def test_a_sheet_costs_by_what_it_shows(pack):
+    cost = lambda told: int(re.search(r"([\d,]+) tokens", told)[1].replace(",", ""))
+    assert cost(look.look(pack, "1.4-1.8", every=True)) < 1_900 and cost(look.look(pack, "1.5")) < 1_300
+    still = look.look(pack, "0.1-0.9", every=True)  # a grey wall: one frame says it all
+    assert "1 frame, 0.08 to 0.08" in still and "nothing new: 20 frames" in still and cost(still) < 700
     look.look(pack, "0.9-1.1 2.5-2.7", fps=5)
 
 

@@ -535,11 +535,11 @@ def frame_at(media: Media, ms: float) -> int:
     return max(0, int(np.searchsorted(media.times, ms + min(5.5, media.frame_ms / 2), side="right")) - 1)
 
 
-def full(image: np.ndarray) -> Image.Image:
-    """A frame as large as every reader takes it."""
+def full(image: np.ndarray, most: int = TOKENS) -> Image.Image:
+    """A frame as large as every reader takes it, and for at most so many tokens."""
     h, w = image.shape[:2]
     scale = 1.0
-    while not fits(round(w * scale), round(h * scale)):
+    while not fits(round(w * scale), round(h * scale)) or tokens(round(w * scale), round(h * scale)) > most:
         scale -= 0.01
     return Image.fromarray(image if scale == 1 else shrink(image, round(w * scale), round(h * scale)))
 

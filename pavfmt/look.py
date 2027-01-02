@@ -21,6 +21,9 @@ if TYPE_CHECKING:
     from .media import Media
 
 SHEETS = 4  # the most one `look` may write
+FRAME = 1_300  # tokens of one frame alone: 1280x720. Small print wants --box
+MANY, FEW, TOGETHER = 64, 400, 1_600  # tiles of a frame on a sheet: with many, with few, and of all of them as long as they are few
+SAME = 6  # grey levels by which a patch of 16 px must change before a frame shows something new
 
 
 def crop(image: np.ndarray, box: list[int] | None) -> np.ndarray:
@@ -63,7 +66,7 @@ def look(pack: Pack, given: str, box: list[int] | None = None, every: bool = Fal
         picks = {frame_at(media, ms): ms for ms in points}
         if len(picks) > 2 and not box and not diff:
             name = f"look/{clock(min(picks.values()))}-{clock(max(picks.values()))}_{len(picks)}frames-{digest(sorted(picks))}"
-            return drawn(pack, [sorted(picks)], None, name, most=6) + "\nOne or two frames alone, or with --box, come at full size."
+            return drawn(pack, [sorted(picks)], None, name) + "\nOne or two frames alone, or with --box, come larger."
         frames = {f.index: f for f in media.frames(pick=set(picks))}
         if diff:
             if len(frames) != 2:
@@ -79,7 +82,7 @@ def look(pack: Pack, given: str, box: list[int] | None = None, every: bool = Fal
                 continue
             image = enlarge(crop(f.image, box)) if box else f.image
             name = f"look/{clock(f.ms)}{tail}.webp"
-            cost = save(full(image), pack.folder / name)
+            cost = save(full(image, FRAME), pack.folder / name)
             moved = "" if abs(f.ms - asked) < 6 else f" (asked {clock(asked)})"
             lines.append(f"{pack.folder / name} · {cost:,} tokens · frame {f.index} at {clock(f.ms)}{on_clock(f.ms)}{moved}")
         return "\n".join(lines)
@@ -97,7 +100,7 @@ def save_frames(pack: Pack, wanted: list[int], folder: Path, box: list[int] | No
     rows = {}
     for f in pack.media.frames(pick=set(wanted)):
         for n in (n for n, i in enumerate(wanted) if i == f.index):
-            path = folder / f"{n + 1:02d}_{clock(f.ms)}.png"
+            path = folder / f"{n + 1:0{max(2, len(str(len(wanted))))}d}_{clock(f.ms)}{'_' + '-'.join(map(str, box)) if box else ''}.png"
             Image.fromarray(crop(f.image, box)).save(path)
             rows[n] = path, f.ms, shot_of(pack, f.ms)[0]
     return [rows[n] for n in sorted(rows)]
@@ -144,19 +147,33 @@ def digest(asked: list) -> str:
     return hashlib.sha1(repr(asked).encode()).hexdigest()[:4]
 
 
-def drawn(pack: Pack, rows: list[list[int]], box, name: str, most: int = 1000) -> str:
-    """Rows of frames on as few sheets as they take, at most so many on each."""
+def fresh(old: np.ndarray, new: np.ndarray) -> bool:
+    """Does a frame show anything that the one before did not?"""
+    gap = cv2.absdiff(old, new).max(2)
+    return cv2.resize(gap, (max(1, gap.shape[1] // 16), max(1, gap.shape[0] // 16)), interpolation=cv2.INTER_AREA).max() > SAME
+
+
+def drawn(pack: Pack, rows: list[list[int]], box, name: str) -> str:
+    """Rows of frames on as few sheets as they take. A frame that shows nothing new is left out, and the one before says until when it stands."""
     media = pack.media
     shape = box[2:] if box else (media.width, media.height)
     ratio = shape[0] / shape[1]
     grown = growth(*shape) if box else 1
-    w, h, cols, per = layout([min(len(r), most) for r in rows], ratio, media.fps, tokens(shape[0] * grown, shape[1] * grown))
-    seen = {}
+    count = sum(map(len, rows))
+    w, h, cols, per = layout([len(r) for r in rows], ratio, media.fps, min(tokens(shape[0] * grown, shape[1] * grown), min(FEW, max(MANY, TOGETHER // count))))
+    seen: dict[int, Cell] = {}
+    begins, last, held = {r[0] for r in rows}, None, 0
     for f in media.frames(pick={i for r in rows for i in r}):
         part = crop(f.image, box)
+        if last and f.index not in begins and not fresh(last[1], part):
+            held += 1
+            seen[last[0]] = seen[last[0]]._replace(note=f"to {clock(f.ms)}")
+            continue
+        last = f.index, part.copy()
         seen[f.index] = Cell(f.ms, shrink(enlarge(part) if box else part, w - 2, h).copy(), *shot_of(pack, f.ms))
     if not seen:
         raise SystemExit("No frame of that stretch can be read: the file is damaged there.")
+    rows = [[i for i in r if i in seen] for r in rows]
     cells = [seen.get(i) for r in rows for i in r + [-1] * (-len(r) % cols if len(rows) > 1 else 0)]
     lines = []
     for n in range(0, len(cells), per):
@@ -166,7 +183,7 @@ def drawn(pack: Pack, rows: list[list[int]], box, name: str, most: int = 1000) -
         file = pack.folder / f"{name}{f'_{n // per + 1}' if len(cells) > per else ''}.webp"
         cost = save(sheet(page, w, h, cols), file)
         lines.append(f"{file} · {cost:,} tokens · {many(len(shown), 'frame')}, {clock(shown[0].ms)} to {clock(shown[-1].ms)}{on_clock(shown[0].ms)}")
-    return "\n".join(lines)
+    return "\n".join(lines + [f"Left out, because they show nothing new: {many(held, 'frame')}. “to 1.50” above a frame: it stands until then."] * bool(held))
 
 
 def layout(counts: list[int], ratio: float, rate: float, largest: int) -> tuple[int, int, int, int]:
