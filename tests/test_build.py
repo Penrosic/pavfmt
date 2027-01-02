@@ -272,7 +272,7 @@ def test_what_was_misread_is_put_right_before_it_is_drawn(tmp_path, monkeypatch)
     pack.timeline["events"][1]["data"]["text"] = "Say more"
     pack.save()
     told = build(str(pack.folder), None, ["Say more=Nora Tiller"])
-    assert "1 text (“Say more”)" in told and "Not done: “Nora Tiller” does not stand in the picture" in told
+    assert "1 text (“Say more”)" in told and "Not done: “Nora Tiller” stays part of the picture with this --fix too. If these words stand there, they cannot be taken out" in told
     pack.timeline["events"][1]["data"]["text"] = "Sav m0re"
     pack.save()
     main(["build", str(pack.folder), "--fix", "sav m0re=Say more"])

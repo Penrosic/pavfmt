@@ -265,7 +265,7 @@ def build(given: str, stretch: str | None = None, fixes: list[str] = ()) -> str:
     film = Film(scene)
     if odd := {e["data"]["text"] for e in baked(scene) if "read" in e["data"]}:  # its letters are others: without the fix the text may be live
         fitting = [fix for fix in fixes if fix.partition("=")[2].strip() not in odd]
-        return build(given, stretch, fitting) + f"\nNot done: {listed([f'“{named(text)}”' for text in sorted(odd)])} does not stand in the picture, and --fix is for a text that was misread. The page has the text as it was read. Other words go into `texts` of the page, where the text is live. One that is part of the picture cannot be changed here: tell the user."
+        return build(given, stretch, fitting) + f"\nNot done: {listed([f'“{named(text)}”' for text in sorted(odd)])} stays part of the picture with this --fix too. If these words stand there, they cannot be taken out cleanly and so not be changed here: tell the user. If others stand there, --fix is the wrong way, it is for a text that was misread: the words you want go into `texts` of the page, where the text is live."
     folder = free(pack.folder / "build" / "html")
     film.write(folder / "film.mp4")
     writer = Writer(scene, film)
