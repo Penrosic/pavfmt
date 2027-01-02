@@ -842,7 +842,7 @@ class Brief:
         hidden = self.left_out["effect"]
         told = [e for e in self.of("effect") if e not in hidden]
         loose = [e for e in told if (link := self.links.get(e["id"])) and link.get("conf", 1) >= 0.25 and self.by_luck(link)]
-        rows = [str(e["data"]["count"]) for e in told if "strokes" in e["data"]]
+        rows = [str(sum(self.start <= t <= self.end for t in e["data"]["strokes"])) for e in told if "strokes" in e["data"]]
         line = counted(told, "sound effect") + (f", {'' if len(told) == 1 else 'one of them ' if len(rows) == 1 else f'{len(rows)} of them '}a row of {listed(rows)} strokes" if rows else "")
         line += ", not counting soft ones under words or music" * any(e["track"] == "sound" for e in self.of("gap"))
         line += f"; {len(hidden)} more under words or music, mostly only these: `pavfmt find PACK --kind effect`" * bool(hidden)

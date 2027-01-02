@@ -198,6 +198,8 @@ def test_a_row_of_strokes_is_one_line_and_tells_where_it_breaks():
     bang = event("effect", 7000, 7100, "sound", id="bang", shape="impact", level=20)
     assert "2 sound effects, one of them a row of 12 strokes" in brief.render(timeline([event("shot", 0, 8000, id="S01", n=1), row, bang], 8000), [])
     assert "1 sound effect, a row of 12 strokes" in brief.render(timeline([event("shot", 0, 8000, id="S01", n=1), row], 8000), [])
+    inside = sum(3000 <= t <= 5000 for t in times)
+    assert 0 < inside < 12 and f"a row of {inside} strokes" in brief.Brief(timeline([event("shot", 0, 8000, id="S01", n=1), row], 8000), [], brief.FULL, 3000, 5000).effects()
     assert "1.00-5.90 the same short sound" in brief.render(timeline([event("shot", 0, 8000, id="S01", n=1), row], 8000), [])
 
 
