@@ -5,7 +5,8 @@
     pavfmt tidy VIDEO                          what could go, and how long it is then. Nothing is cut
     pavfmt tidy VIDEO --also 18.6 41-44.5 "so what I" --skip 7.2     the same list with your changes
     pavfmt tidy VIDEO ... --save NEW.mp4       makes it: .mp4, or .m4a, .mp3, .wav for the sound alone. --closer: see below
-    --only filler     "only the ums": one kind alone, and the pauses stay: silence filler stutter start take remark. --skip filler: all but that kind
+    --only filler     "only the ums": one kind alone, and the pauses stay: silence filler stutter start take remark
+    --skip silence    "the ums, stutters and false starts": every slip, and the pauses stay as they were. Pauses go only when the user wants it tighter or shorter
     --every "you know" "okay"     habits of speech, wherever they stand by themselves: it names those it heard often. Take them out when the user asks for fillers or a tight cut
     --pause 0.3       tighter: seconds of a long pause that stay, 0.5 without this
 
