@@ -149,6 +149,7 @@ def right(check: dict, said: str) -> bool:
 def ask(command: str, model: str, effort: str, how: str, prompt: str, box: Path, env: dict | None = None) -> dict:
     call = [shutil.which(command) or command, "-p", "--model", model, "--effort", effort, "--output-format", "stream-json", "--verbose"]
     call += ["--strict-mcp-config", "--no-session-persistence", "--setting-sources", "project", "--add-dir", str(box)]
+    call += ["--permission-mode", "dontAsk"]  # what is not allowed below is refused, and nothing else decides
     # Reading is allowed only inside the box: the answers are on the same disk.
     inside = f"(//{box.as_posix().replace(':', '', 1)}/**)"
     allowed = [t + inside if t in ("Read", "Glob", "Write") else t for t in TOOLS[how]]
@@ -161,17 +162,18 @@ def ask(command: str, model: str, effort: str, how: str, prompt: str, box: Path,
     if not reply:
         raise RuntimeError(f"reader failed: {done.stdout[-500:]} {done.stderr[-500:]}")
     steps = [
-        f"{part['name']} {json.dumps(part['input'])[:300]}"
+        f"{part['name']} {json.dumps(part['input'])[:4000]}"
         for row in lines
         if row.get("type") == "assistant"
         for part in row["message"]["content"]
         if part["type"] == "tool_use"
     ]
-    use = reply["usage"]
+    ends = [row["usage"] for row in lines if row.get("type") == "result"]  # one each time it went on after a command that ran beside it
+    use = {k: sum(u[k] for u in ends) for k in ("input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens", "output_tokens")}
     return {
         "text": reply.get("result") or "",
         "seconds": round(time.time() - start),
-        "turns": reply["num_turns"],
+        "turns": sum(row["num_turns"] for row in lines if row.get("type") == "result"),
         "tokens_in": use["input_tokens"] + use["cache_creation_input_tokens"],
         "tokens_reread": use["cache_read_input_tokens"],
         "tokens_out": use["output_tokens"],
@@ -210,7 +212,7 @@ def test(clip: str, a: argparse.Namespace) -> str:
         f"{q['id']}. {q['question']}" + "".join(f"\n   {k}) {v}" for k, v in q["check"].get("options", {}).items())
         for q in questions
     )
-    with tempfile.TemporaryDirectory(prefix="reader-") as tmp:
+    with tempfile.TemporaryDirectory(prefix="reader-", ignore_cleanup_errors=True) as tmp:  # a command that still runs may hold a file
         box = Path(tmp)
         material = prepare(a.how, clip, a.data, a.packs, box)
         spent = {}
