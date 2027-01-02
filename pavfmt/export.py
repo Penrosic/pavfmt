@@ -298,6 +298,7 @@ def export(given: str, out: Path | None = None) -> str:
         got[name] = out / name if out else put(own / name, text, pack.folder)
     names = {"speed": "speed change", "transition": "join", "text": "text", "speech": "sentence", "effect": "sound effect", "beat": "beat"}
     told = ", ".join(many(edit.counts[kind], name) for kind, name in names.items() if edit.counts[kind])
+    told += "; what comes at the same moment shares one" * (edit.counts.total() > len(edit.markers))
     lines = [
         f"In {out or own}: {', '.join(f'{got[name].name} ({what})' for name, (what, _) in made.items())}.",
         *(line for name in made for line in stays((out or own) / name, got[name])),

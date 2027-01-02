@@ -197,7 +197,9 @@ def test_things_on_one_frame_share_a_marker(tmp_path):
         event("speech", 990, 2000, "voice", text="Half price.", speaker="V1"),
         event("effect", 2799, 2800, "sound", shape="click"),
     ]
-    old, new = read(pack_of(media, [*shots(media), *events]))
+    pack = pack_of(media, [*shots(media), *events])
+    assert "what comes at the same moment shares one." in export.export(str(pack.folder))  # 2 markers for 4 things looks like a fault
+    old, new = read(pack)
     assert old["markers"][0][:3] == (25, 38, "text: “50% <OFF> & more”, title +2")
     assert old["markers"][0][3].count(" · ") == 2 and "first of bar 2" in old["markers"][0][3]
     assert [m[0] for m in old["markers"]] == [25, 69] == [m[0] for m in new["markers"]]
