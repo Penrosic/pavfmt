@@ -5,6 +5,7 @@ A video does not say which font it was made with. The installed one whose letter
 
 from __future__ import annotations
 
+import re
 from functools import cache
 from itertools import combinations, pairwise
 from pathlib import Path
@@ -314,7 +315,7 @@ class Print:
         for top, bottom in rows_of(ink):
             across = np.flatnonzero((ink[top:bottom] > 0.5).any(0))
             self.lines.append((int(across[0]), top, int(across[-1]) + 1, bottom))
-        words = broken(d["text"], [right - left for left, _, right, _ in self.lines])
+        words = broken(re.sub(r"(?<!\.)\.\.$", "...", d["text"]), [right - left for left, _, right, _ in self.lines])
         if self.lines and len(words) == len(self.lines):
             self.words = words
             self.long = max(range(len(words)), key=lambda i: len(words[i]))

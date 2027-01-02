@@ -282,6 +282,22 @@ def test_what_was_misread_is_put_right_before_it_is_drawn(tmp_path, monkeypatch)
 
 
 @needs_font
+def test_two_dots_at_the_end_are_three_of_which_one_was_not_read(tmp_path, monkeypatch):
+    monkeypatch.setattr(lettering, "faces", lambda: FEW)
+
+    def title(image, n):
+        if n >= 8:
+            ImageDraw.Draw(image).text((120, 80), "Say more...", font=lettering.face(*FONT, 34), fill=(255, 255, 255), anchor="mm")
+        return image
+
+    read_as = words(400)
+    read_as["data"] |= {"text": "Say more..", "box": [26, 62, 188, 42], "height": 30}
+    pack = made(tmp_path, title, [read_as])
+    build(str(pack.folder))
+    assert [t["text"] for t in read(pack)[0]["texts"]] == ["Say more..."]
+
+
+@needs_font
 def test_what_lies_over_a_text_after_the_stretch_keeps_it_from_nothing(tmp_path, monkeypatch):
     monkeypatch.setattr(lettering, "faces", lambda: FEW)
 

@@ -297,14 +297,14 @@ def report(folder: Path, scene: Scene, told: dict, files: dict) -> str:
     lines = [f"{main} · {told['length'][1]:.2f} s from {clock(scene.start)}, {scene.size[0]}x{scene.size[1]}, {told['fps'][1]:g} frames a second, {size:.1f} MB"]
     rows = files["index.html"].split("\n")
     first, last = rows.index("const scene = {") + 1, rows.index("};") + 1
-    lines.append(f"Read and change only lines {first} to {last}, the `scene`. From line {next(n for n, row in enumerate(rows, 1) if row.startswith('window.ready'))} on the file holds pictures and sound as text: never print them.")
-    words = ", ".join(f"“{named(x.event['data']['text'])}”" for x in live[0][:12]) + f" and {len(live[0]) - 12} more" * (len(live[0]) > 12)
+    lines.append(f"Read and change only lines {first} to {last}, the `scene`. From line {next(n for n, row in enumerate(rows, 1) if row.startswith('window.ready'))} on the file holds pictures and sound as text: never print them. Without a tool that writes files you can change, cover or redraw nothing in it: say so, and offer nothing of the kind.")
+    words = ", ".join(f"“{named(x.words['text'])}”" for x in live[0][:12]) + f" and {len(live[0]) - 12} more" * (len(live[0]) > 12)
     cut = ", ".join(f"{x.event['id']} at {x.box[0]:.0f},{x.box[1]:.0f}, {x.box[2]:.0f}x{x.box[3]:.0f} px" for x in live[1][:6]) + f" and {len(live[1]) - 6} more" * (len(live[1]) > 6)
     lines.append(f"Drawn live, yours to change: {many(len(live[0]), 'text')}{f' ({words})' * bool(words)}, {many(len(live[1]), 'thing')} cut out of the picture with their moves{f' ({cut})' * bool(cut)}.")
     if stay:
         names = ", ".join(f"{named(e['data']['text'])} {span(e)}" for e in stay[:6])
         lines.append(f"Still part of the picture, because they could not be taken out cleanly: {names}{f' and {len(stay) - 6} more' if len(stay) > 6 else ''}.")
-        lines.append('A text that was misread cannot be drawn. Compare these with the picture, and build again with what was misread put right: --fix "read=as it is"')
+        lines.append('If one of them was misread, that may be why: compare them with the picture, and where a letter is wrong build again with --fix "read=as it is".')
     if not live[0] and not live[1]:
         lines.append("So there is hardly anything to change in it. To draw it anew from the measured numbers: pavfmt help rebuild")
     lines.append("The rest is the original as a stand-in. Give a shot a `src` of your own and it is gone. Nobody may publish a copy of what is not theirs: tell the user.")
