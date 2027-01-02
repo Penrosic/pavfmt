@@ -333,6 +333,9 @@ class Film:
             lit, left = (self.tone[peak] - self.tone[a - 1]) * np.sign(rise), (250 - self.tone[a - 1]) if rise > 0 else self.tone[a - 1]
             whole = k == 0 and (lit > np.minimum(8, 0.4 * left)).mean() > 0.85  # a light over everything, not another picture
             blank = self.spread[peak] < 12 and not 15 < self.mean[peak] < 225
+            dimmed, after = self.unlike(np.array([a - 1, a - 1]), np.array([peak, b]))
+            if self.spread[peak] > 25 and dimmed > 0.85 and after > 0.5:
+                continue  # what is bright is another picture, and the one after it is not quite the old one
             if (blank or whole or self.unlike(np.full(b - a, a - 1), np.arange(a, b)).min() < 0.5) and self.same(a - 1, b):
                 strong, was = (np.abs(tint[i] - 128).max() for i in (peak, a - 1))
                 plain = "white" if self.mean[peak] > self.mean[a - 1] else "black"

@@ -347,6 +347,14 @@ def test_a_film_that_rises_out_of_black_begins_with_its_first_shot(tmp_path):
     assert [e[:3] for e in events if e[0] == "shot"] == [("shot", 0, 50)]
 
 
+def test_bright_pictures_shown_quickly_between_dark_ones_are_cuts_and_no_flash(tmp_path):
+    night, street, beach = textured(150), view(textured(151)), view(textured(152))
+    dark = lambda dx: (view(night, 1.3, dx=dx) * 0.25).astype(np.uint8)
+    bright = [np.clip(picture * 0.8 + 70, 0, 255).astype(np.uint8) for picture in (street, beach)]
+    events, _ = found(tmp_path / "a.mp4", [dark(0)] * 20 + [bright[0]] * 3 + [bright[1]] * 3 + [bright[0]] * 3 + [dark(70)] * 20)
+    assert [e[:2] for e in events if e[0] != "shot"] == [("cut", 20), ("cut", 23), ("cut", 26), ("cut", 29)]
+
+
 def test_lamps_that_go_by_are_no_flashes_but_a_light_over_everything_is(tmp_path):
     street, rng = textured(31), np.random.default_rng(2)
     light = np.repeat(rng.uniform(0.7, 1.25, 45), 2)  # it goes up and down all the time
