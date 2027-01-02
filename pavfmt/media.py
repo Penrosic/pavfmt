@@ -194,6 +194,7 @@ class Media:
         else:
             times = np.array([r[self.counted] * tick for r in rows])
         shown = np.sort(times) if self.counted else np.unique(times)  # where recordings overlap, the later frame covers the earlier
+        self.covered = len(times) - len(shown)  # frames that nobody sees, because another has the same time
         self.jumps = len(self.shifts) == 1 and not self.counted
         doors = [Door(int(np.searchsorted(shown, t)), r[0], min(x for x in r[:2] if x is not None)) for t, r in zip(times, rows) if r[2] and self.jumps]
         self.doors = [Door(0, 0, 0), *sorted(d for d in doors if d.index)]  # the first is the start of the file

@@ -199,6 +199,8 @@ def luggage(path: Path, track: int = 1) -> tuple[list[tuple[bool, str]], str]:
     import av
 
     found: list[tuple[bool, str]] = []
+    path = path.resolve()
+    near = Path(os.path.relpath(path)) if path.drive == Path.cwd().drive else path
     try:
         with av.open(str(path)) as box:
             notes = {key.lower(): value.strip() for stream in box.streams for key, value in stream.metadata.items()} | {key.lower(): value.strip() for key, value in box.metadata.items() if value.strip()}
@@ -209,7 +211,7 @@ def luggage(path: Path, track: int = 1) -> tuple[list[tuple[bool, str]], str]:
             for n, stream in enumerate(box.streams.audio, 1):
                 if n != track:
                     long = float((stream.duration or 0) * stream.time_base) or (box.duration or 0) / 1e6
-                    found.append((False, f"The file has a second sound track of {long:.0f} s{'' if _heard(box, stream) else ', silent'}, number {n}. Most players do not play it, but everybody gets it. Measure it: pavfmt {typed(path)} --sound {n}."))
+                    found.append((False, f"The file has a second sound track of {long:.0f} s{'' if _heard(box, stream) else ', silent'}, number {n}. Most players do not play it, but everybody gets it. Measure it: pavfmt {typed(near)} --sound {n}."))
             if subtitles := [stream.metadata.get("language", "") for stream in box.streams.subtitles]:
                 found.append((False, f"The file has subtitles ({', '.join(filter(None, subtitles)) or len(subtitles)}): are they right and meant to go along?"))
     except (av.FFmpegError, OSError, ValueError):
@@ -218,8 +220,6 @@ def luggage(path: Path, track: int = 1) -> tuple[list[tuple[bool, str]], str]:
     written = [f"{key} {quoted(notes[key][:80])}" for key in ("title", "artist", "author", "copyright", "comment", "description") if key in notes]
     if device or written:
         found.append((False, f"In the file's own data, for everybody who gets it: {', '.join([f'filmed with {device}'] * bool(device) + written)}."))
-    path = path.resolve()
-    near = Path(os.path.relpath(path)) if path.drive == Path.cwd().drive else path
     return found, f"ffmpeg -i {typed(near)} -map 0:V:0? -map 0:a:{track - 1}? -map_metadata -1 -map_chapters -1 -c copy {typed(near.with_name(path.stem + '-clean' + path.suffix))}" if found else ""
 
 

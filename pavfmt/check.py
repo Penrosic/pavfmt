@@ -11,7 +11,8 @@ import cv2
 import numpy as np
 
 from . import private
-from .brief import STAGES, UNSURE, clock, hanging, listed, many, measured, shots_of, span
+from .alike import kept
+from .brief import STAGES, UNSURE, _covers, clock, hanging, listed, many, measured, shots_of, span
 from .faint import contrasts
 from .flicker import LIMIT
 from .library import path
@@ -31,8 +32,6 @@ def changed(one: np.ndarray, two: np.ndarray) -> float:
     """Share of the picture that is another one, 0 to 1. In cuts most of it is, in cartoons, glares and passing things less than half. 0 when it is too dark to tell."""
     one, two = (cv2.resize(image, (96, 96), interpolation=cv2.INTER_AREA).astype(np.int16).reshape(12, 8, 12, 8, 3) for image in (one, two))
     light = np.maximum(one.mean((1, 3, 4)), two.mean((1, 3, 4))) > 16
-    if np.corrcoef(one.mean(4).ravel(), two.mean(4).ravel() + 1e-6 * np.arange(96 * 96))[0, 1] > 0.9:  # the same picture, and the light went on
-        return 0.0
     return float((np.abs(one - two).mean((1, 3, 4)) > 12)[light].mean()) if light.mean() > 0.5 else 0.0
 
 
@@ -75,7 +74,7 @@ class Check:
             edges = [(i, i + 1) for i in (first - 1, first + frames - 1) if 0 <= i < len(film.times) - 1]
             pick = {i for edge in edges for i in edge}
             seen = {f.index: f.image for f in film.frames(film.times[min(pick)] - 1, film.times[max(pick)] + 1, width=320, pick=pick)}
-            if pick <= seen.keys() and all(changed(seen[a], seen[b]) > 0.65 for a, b in edges):  # a damaged frame cannot be judged
+            if pick <= seen.keys() and all(changed(seen[a], seen[b]) > 0.65 for a, b in edges) and (dark or not self.beside(k, seen[max(first, min(pick))])):  # a damaged frame cannot be judged
                 before, after = (self.shots[n]["id"] if 0 <= n < len(self.shots) else None for n in (k - 1, k + 1))
                 where = f"between {before} and {after}" if before and after else "at the start" if after else "at the end"
                 found.append((s, f"{many(frames, 'black frame')} {where}" if dark else f"{s['id']} is only {many(frames, 'frame')} long, {where}"))
@@ -86,14 +85,28 @@ class Check:
                 self.tell(s["start"], f"{text}: a leftover? Look at it, and take it out if it is.")
         return True
 
+    def beside(self, k: int, image: np.ndarray) -> bool:
+        """Does a short shot show what the longer ones around it show, in another light, blurred or torn? Of 375 cuts to another picture 19 are as alike as that."""
+        if not (small := kept(self.pack.folder)):
+            return False
+        ms, frames = small
+        high, wide = frames.shape[1:]
+        one = cv2.resize(cv2.cvtColor(image, cv2.COLOR_RGB2GRAY), (wide, high), interpolation=cv2.INTER_AREA).astype(float)
+        long = lambda s: s["end"] - s["start"] > 2.5 * self.tick
+        around = [next(filter(long, row), None) for row in (reversed(self.shots[:k]), self.shots[k + 1 :])]
+        nearest = [(s, int(np.searchsorted(ms, (s["start"] + s["end"]) / 2)) - 1) for s in around if s]
+        looks = [frames[i].astype(float) for s, i in nearest if i >= 0 and ms[i] >= s["start"] - self.tick / 2]  # right after a jump a frame may not have been kept
+        return any(min(one.std(), two.std()) > 2 and np.corrcoef(one.ravel(), two.ravel())[0, 1] > 0.7 for two in looks)
+
     def hangs(self) -> bool:
         """Found while the pack was made. Older packs do not say."""
         try:
-            twice = int((np.diff(self.pack.media.times) < 0.5).sum())
+            film = self.pack.media
+            twice, all_ = getattr(film, "covered", 0), len(film.times)
         except SystemExit:
-            twice = 0
-        if twice > 0.02 * self.source["frames"] if "frames" in self.source else twice > 9:
-            self.tell(self.begin, f"{twice} of {self.source.get('frames', len(self.pack.media.times))} pictures come at the same time as the one before: the file was converted badly, and it stutters all along. Make it again from the original.")
+            twice = all_ = 0
+        if twice > max(4, 0.02 * all_):
+            self.tell(self.begin, f"{twice} of {all_ + twice} pictures come at the same time as another and are never seen: the file was converted badly, and it stutters all along. Make it again from the original.")
             return True
         if "hangs" not in self.timeline:
             return False
@@ -119,7 +132,8 @@ class Check:
                 self.tell(e["start"], f"Text {private.quoted(d['text'])} ({span(e)}) touches the {' and '.join(sides)} edge: is part of it cut off?", SMALL)
             words = len(tokens(d["text"]))
             real = sum(len(w) > 1 and w[0].isalpha() for w in tokens(d["text"]))  # a smear read as letters has hardly any
-            if d["role"] == "title" and real > 2 and words < 13 and long < words / READ / 2:
+            comes = any(o["end"] - o["start"] > e["end"] - e["start"] and e["start"] <= o["start"] <= e["end"] + 300 and "box" in o["data"] and _covers(d["box"], o["data"]["box"]) for o in texts)  # read while it fades in
+            if d["role"] == "title" and real > 2 and words < 13 and long < words / READ / 2 and not comes:
                 self.tell(e["start"], f"Text {private.quoted(d['text'])} stays {long:.2f} s: too short to read, {many(words, 'word')} need about {max(0.5, words / READ):.1f} s.", SMALL)
         captions = (self.timeline.get("sync") or {}).get("captions") or {"median_offset": 0}
         gap = captions["median_offset"]
@@ -137,6 +151,8 @@ class Check:
             return False
         self.contrast = f"contrast of {sum(map(bool, found))} of {many(len(laid), 'title, caption or label', 'titles, captions and labels')}" if laid else self.contrast
         weak = [(ratio, e) for ratio, e in zip(found, laid) if ratio and ratio < LEAST]
+        rows = [e["data"]["height"] for _, e in weak if e["data"].get("role") == "label"]
+        weak = [(ratio, e) for ratio, e in weak if e["data"].get("role") != "label" or sum(abs(e["data"]["height"] / high - 1) < 0.2 for high in rows) > 1]  # one alone may be print on a shirt or a sign
         if weak:
             ratio, e = min(weak, key=lambda one: one[0])
             more = f", and {many(len(weak) - 1, 'more text')}" if len(weak) > 1 else ""
@@ -259,10 +275,13 @@ class Check:
         self.gaps(level)
         self.jumps(level)
         for e in self.of("loudness"):
-            if not -24 <= (lufs := e["data"].get("lufs", -14)) <= -9:
-                self.tell(self.begin, f"It is at {lufs:.0f} LUFS: " + (f"most platforms turn it down by about {lufs + 14:.0f} dB, and its peaks were squeezed for nothing." if lufs > -9 else "quieter than most, and players do not turn it up. About -14 is usual."), SMALL)
-            if e["data"].get("peak", -9) > 0.5:
-                self.tell(self.begin, f"The sound peaks at {e['data']['peak']:+.1f} dBTP, which can crackle on some players. Turn it down until the peak is under -1.", SMALL)
+            lufs, peak = e["data"].get("lufs", -14), e["data"].get("peak", -9)
+            if lufs < -24:
+                self.tell(self.begin, f"It is at {lufs:.0f} LUFS: quieter than most, and players do not turn it up. About -14 is usual.", SMALL)
+            if lufs > -9 or peak > 0.5:
+                is_ = [f"is at {lufs:.0f} LUFS"] * (lufs > -9) + [f"peaks at {peak:+.1f} dBTP"] * (peak > 0.5)
+                so = [f"most platforms turn it down by about {lufs + 14:.0f} dB"] * (lufs > -9) + ["the peaks can crackle on some players"] * (peak > 0.5)
+                self.tell(self.begin, f"The sound {' and '.join(is_)}: {', and '.join(so)}. Turn it down{' until the peak is under -1' * (peak > 0.5)}.", SMALL)
         words = [w for w in self.of("word") if not w["data"].get("doubt")]
         if words and words[-1]["end"] > self.source["duration"] - 40 and level[-3:].max() > level.max() - 30:
             self.tell(words[-1]["start"], f"The last word, “{words[-1]['data']['text']}”, runs into the end: is it cut off?")

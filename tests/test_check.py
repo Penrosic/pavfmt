@@ -4,12 +4,14 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import av
+import cv2
 import numpy as np
 import pytest
 
+from pavfmt import alike
 from pavfmt.brief import STAGES
 from pavfmt.check import Check
-from pavfmt.media import _agree
+from pavfmt.media import Media, _agree
 from pavfmt.pack import Pack
 
 
@@ -149,6 +151,10 @@ def test_texts_that_nobody_can_read(tmp_path):
     names = [event("text", "text", 5100, 5900, text=f"name {k}", role="title", box=[100, 10 * k, 60, 3]) for k in range(4)]  # a list that runs out of the picture
     rows = told(tmp_path, Film(), [short, edge, *names])
     assert len(rows) == 2
+    coming = event("text", "text", 1000, 1160, text="OPN EVRY DAE", role="title", box=[40, 40, 60, 10])
+    there = event("text", "text", 1160, 4000, text="OPEN EVERY DAY", role="title", box=[38, 38, 66, 14])
+    assert told(tmp_path, Film(), [coming, there]) == []  # it fades in, and is read before it stands
+    assert len(told(tmp_path, Film(), [coming, there | {"data": there["data"] | {"box": [40, 70, 60, 10]}}])) == 1
     garbled = event("text", "text", 1000, 1040, text="k@<x]3z (q", role="title", box=[40, 40, 60, 10])
     assert told(tmp_path, Film(), [garbled]) == []  # no words, so nothing anybody should have read
     assert "too short to read, 4 words need about 0.8 s" in rows[0] and "touches the right edge" in rows[1]
@@ -198,6 +204,8 @@ def test_how_loud_it_is_against_what_platforms_play(tmp_path):
     assert "-6 LUFS" in loud(-6.2)[0] and "turn it down by about 8 dB" in loud(-6.2)[0]
     assert "-30 LUFS" in loud(-30.0)[0] and "quiet" in loud(-30.0)[0]
     assert loud(-14) == [] == loud(-20)
+    (row,) = told(tmp_path, Film(), [event("voice", "loudness", 0, 6000, lufs=-6.2, peak=2.7)])
+    assert "-6 LUFS and peaks at +2.7 dBTP" in row and "crackle" in row  # one cause, one line
 
 
 def test_faces_are_told_also_when_nobody_was_known_again(tmp_path):
@@ -224,34 +232,74 @@ def test_what_else_travels_in_the_file(tmp_path):
         for stream in (film, *tracks):
             box.mux(stream.encode())
     film = Film()
-    film.path = file
+    film.path = tmp_path / "trip.mp4.pavfmt" / ".." / "trip.mp4"  # as a pack knows it
     rows = told(tmp_path, film)
     assert "the place where it was filmed" in rows[0] and "48.8" not in rows[0]
-    assert any("a second sound track of 1 s" in row and "--sound 2" in row for row in rows)
+    assert any("a second sound track of 1 s" in row and "--sound 2" in row for row in rows) and ".pavfmt/.." not in " ".join(rows)
     assert any("Nokla N9" in row and "“Draft for Aunt Mo”" in row for row in rows)
     from pavfmt.private import luggage
 
     assert luggage(tmp_path / "gone.mp4") == ([], "")
 
 
-def test_a_frame_in_the_dark_before_the_light_comes_is_no_leftover(tmp_path):
-    film = Film(pictures=((0, picture(1)), (2000, picture(2, 0.3)), (2040, picture(2))))
-    assert told(tmp_path, film, shots=((0, 2000), (2000, 2040), (2040, 6000))) == []
+def test_a_short_shot_that_shows_what_stands_beside_it_is_no_leftover(tmp_path):
+    """A rocket lights the field up one frame after the cut: dark, burnt out, lit. Cuts are seen there, but nothing was left over."""
+    small = lambda image: cv2.cvtColor(cv2.resize(image, (96, 54), interpolation=cv2.INTER_AREA), cv2.COLOR_RGB2GRAY)
+    keep = lambda parts: alike.keep(tmp_path, np.arange(150) * 40.0, np.stack([small([image for ms, image in parts if ms <= 40 * k][-1]) for k in range(150)]))
+    burnt = (190 + 0.25 * picture(2)).astype(np.uint8)
+    parts = (0, picture(1)), (2000, picture(2, 0.3)), (2040, burnt), (2080, picture(2))
+    shots = (0, 2000), (2000, 2040), (2040, 2080), (2080, 6000)
+    keep(parts)
+    rows = told(tmp_path, Film(pictures=parts), shots=shots)
+    assert not any("S02" in row for row in rows), rows
+    other = (0, picture(1)), (2000, picture(3)), (2040, picture(2))
+    keep(other)
+    (row,) = told(tmp_path, Film(pictures=other), shots=((0, 2000), (2000, 2040), (2040, 6000)))
+    assert "S02 is only 1 frame long" in row
+
+
+def filmed(tmp_path, right: float = 1, twice: int = 0) -> Check:
+    """A real file, as the stand-in above cannot show what reading one does: four seconds of hum, on the right `right` times as on the left, and every `twice`-th frame at the time of the next one."""
+    file, steps = tmp_path / "real.mkv", np.arange(100)
+    with av.open(str(file), "w") as box:
+        film, track = box.add_stream("mpeg4", 25), box.add_stream("pcm_s16le", 48000, layout="stereo")
+        film.width, film.height, film.pix_fmt = 64, 48, "yuv420p"
+        packets = [p for k in steps for p in film.encode(av.VideoFrame.from_ndarray(np.full((48, 64, 3), 2 * k + 20, np.uint8), "rgb24"))] + film.encode(None)
+        for k, packet in enumerate(packets):
+            if twice and k % twice == twice - 2:
+                packet.pts = packet.dts = packets[k + 1].pts
+            box.mux(packet)
+        hum = np.random.default_rng(1).normal(0, 0.1, 4 * 48000)
+        sound = av.AudioFrame.from_ndarray((np.stack([hum, right * hum], 1) * 20000).astype(np.int16).reshape(1, -1), "s16", "stereo")
+        sound.sample_rate, sound.pts, sound.time_base = 48000, 0, Fraction(1, 48000)
+        for stream in (sound, None):
+            box.mux(track.encode(stream))
+    media = Media(file)
+    about = {"file": "real.mkv", "path": "real.mkv", "width": 64, "height": 48, "fps": 25, "frames": len(media.times), "duration": 4000, "sound": True, "measured": list(STAGES)}
+    shot = event("picture", "shot", 0, 4000, n=1, setup=1, brightness=50) | {"id": "S01"}
+    pack = Pack(tmp_path, {"source": about, "events": [shot], "links": [], "sync": {}, "pictures": [], "hangs": [[1200, 80, "ahead"]], "flicker": []})
+    pack.media = media
+    return Check(pack)
 
 
 def test_a_file_whose_times_are_broken_all_along_is_one_line(tmp_path):
-    film = Film()
-    film.times = np.repeat(film.times[::2], 2)[:150]  # every second picture comes at the time of the one before
-    (row,) = told(tmp_path, film, hangs=[[1200, 80, "ahead"]])
-    assert "75 of 150 pictures come at the same time as the one before" in row
+    broken = filmed(tmp_path, twice=8).run()
+    assert "12 of 100 pictures come at the same time as another" in broken and "hangs while" not in broken, broken
+    assert "hangs while" in filmed(tmp_path).run()
+
+
+def test_music_that_is_gone_in_a_real_file(tmp_path):
+    assert "On a phone with one loudspeaker" in filmed(tmp_path, right=-1).run()
+    assert "loudspeaker" not in filmed(tmp_path, right=0.5).run()
 
 
 def test_a_dim_label_is_hard_to_read_too(tmp_path, monkeypatch):
     dim = event("text", "text", 1000, 5000, text="Price on request", role="label", box=[40, 40, 60, 10], colour="#555", height=9)
     monkeypatch.setattr("pavfmt.check.contrasts", lambda media, texts: [2.2 if e["data"]["role"] == "label" else None for e in texts])
     other = event("text", "text", 1500, 5000, text="On a busy ground", role="caption", box=[40, 60, 60, 10], colour="#fff", height=9)
-    (row,) = told(tmp_path, Film(), [dim, other])
-    assert "“Price on request”" in row and "contrast is 2.2 to 1" in row
+    assert told(tmp_path, Film(), [dim, other]) == []  # one alone may be print on a shirt or a sign
+    (row,) = told(tmp_path, Film(), [dim, other, dim | {"id": "t2", "data": dim["data"] | {"text": "Uptime", "box": [40, 20, 60, 10], "height": 9.4}}])
+    assert "“Price on request”" in row and "1 more text" in row and "contrast is 2.2 to 1" in row
 
 
 @pytest.fixture
