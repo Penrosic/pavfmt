@@ -59,6 +59,14 @@ def test_joins_get_their_type_and_span(tmp_path):
         assert abs(start - true[0]) <= 1 and abs(end - true[1]) <= 1
 
 
+def test_a_push_is_told_with_doubt_and_a_dissolve_is_sure(tmp_path):
+    a, b, c = (view(textured(k)) for k in (5, 6, 7))
+    mix = [cv2.addWeighted(a, 1 - k / 13, b, k / 13, 0) for k in range(1, 13)]
+    push = [np.hstack([b, c])[:, x : x + b.shape[1]] for x in (10, 60, 160, 260, 360, 440, 475)]
+    joins = {e.data["type"]: e.conf for e in told(tmp_path / "a.mp4", [a] * 20 + mix + [b] * 20 + push + [c] * 20).events if e.kind == "transition"}
+    assert joins["push"] < 0.6 <= joins["dissolve"]
+
+
 def test_a_tall_picture_between_black_bars_is_judged_on_its_own_size(tmp_path):
     def barred(picture):
         frame = np.zeros((360, 640), np.uint8)

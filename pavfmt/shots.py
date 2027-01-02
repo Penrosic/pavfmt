@@ -20,6 +20,7 @@ INSERT = 5  # frames
 RESTS = 500  # ms: a frame that stands this long, and much longer than the others, is a picture of its own, as a slide in a talk
 SLIDES = 2000  # ms: nobody shows a moving view one picture at a time this slowly
 STILL = 0.5  # levels from frame to frame: a screen or a drawn page that stands
+GUESSED = ("wipe", "push")  # told with doubt: of 9 that were sure in 40 films nobody had tuned on, none was true. Letters or a flame went over one picture, or the camera turned. True ones lose their certainty by it until a second witness parts them
 PAGE = 0.25  # share of the picture that must be plain for it to be a page with things on it
 NEW = 0.15  # how much more of the picture is new at a cut than in the steps beside it, or it is unsure. 8 of 14 false ones on film lie under it, and 6 of 349 true ones
 CHUNK = 500  # frames worked on at once, so memory does not grow with the video
@@ -35,6 +36,7 @@ def run(job: Job) -> None:
     joins += film.emptied(flashes + joins, cuts)
     joins += film.blends(sorted(flashes + joins + film.arrivals + [(t, t) for t in cuts], key=lambda j: j[:2]))
     joins = sorted((j for j in joins if "fade" in j[3]["type"] or not film.moved_inside(max(0, j[0] - 1), min(j[1], film.n - 1))), key=lambda j: j[0])
+    joins = [(a, b, min(conf, 0.55) if data["type"] in GUESSED else conf, data) for a, b, conf, data in joins]
     film.dress(cuts, joins + flashes)
     found = [film.event("flash", a, b, conf, **data) for a, b, conf, data in flashes]
     found += [film.event("transition", a, b, conf, **data) for a, b, conf, data in joins]
