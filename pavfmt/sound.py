@@ -880,8 +880,7 @@ def name_effects(found: list[dict], mono16: np.ndarray, words: list[Event]) -> N
             f["sure"] *= 0.5
         gain = np.where(dull, 0, score - np.maximum(old - 0.02, 0))
         best = [i for i in gain.argsort()[::-1][:2] if gain[i] > 0.2]
-        f["labels"] = [[names[i], round(float(score[i]), 2)] for i in best]
-        f["names"] = [[names[i], round(float(score[i]), 3)] for i in np.where(dull, 0, score).argsort()[::-1][:10] if score[i] >= 0.005]  # to be asked for, not to be told
+        f["names"] = [[names[i], round(float(score[i]), 3)] for i in np.where(dull, 0, score).argsort()[::-1][:10] if score[i] >= 0.005]  # to be asked for, not to be told: on film 3 of 11 from 0.3 on were right
         told = next((TELLS[names[i]] for i in best if names[i] in TELLS), None)
         if told and (f["shape"] == "other" or {f["shape"], told} in ({"pop", "click"}, {"pop", "tone"}, {"impact", "tone"}) and gain[best[0]] > 0.4):
             f["shape"] = told
@@ -1068,7 +1067,7 @@ def run(job: Job) -> None:
     used_again([f for f in kept if not f["doubt"]])
     for f in kept:
         data = {"shape": f["shape"], "onset": round(f["start"], 1), "peak": round(f["peak"], 1), "level": round(f["level"], 1), "pan": f["pan"]} | ({"band": f["band"]} if f["shape"] == "other" else {}) | ({"sudden": True} if f["hit"] and f["shape"] == "other" else {})
-        add("effect", f["start"], f["end"], min(f["sure"], 0.5) if f["doubt"] else 0.5 if f["towers"] else f["sure"], 5 if f["hit"] else 25, "sound over its bed", **data, **{k: f[k] for k in ("steady", "earlier", "same", "labels", "names") if f.get(k)})
+        add("effect", f["start"], f["end"], min(f["sure"], 0.5) if f["doubt"] else 0.5 if f["towers"] else f["sure"], 5 if f["hit"] else 25, "sound over its bed", **data, **{k: f[k] for k in ("steady", "earlier", "same", "names") if f.get(k)})
     hidden, much = [f for f in found if f["hidden"]], music.talked_over(job)
     what = f"{len(hidden)} short sound{'s' * (len(hidden) > 1)} under the words: effects or syllables, not told" if hidden else "sound effects under the words: short and soft ones are missed"
     if much:

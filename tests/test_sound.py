@@ -569,7 +569,7 @@ def test_a_shape_is_named_only_when_the_sound_names_bear_it_out(monkeypatch, sha
     track[5 * 16000 :][:4000] = 1
     one = {"start": 5000, "end": 5250, "sure": 0.97, "music": False, "talk": 0, "hit": False, "shape": shape}
     sound.name_effects([one], track, [])
-    assert one["shape"] == told
+    assert one["shape"] == told and [name for name, _ in one["names"]] == list(heard) and "labels" not in one  # to be asked for, not to be told
 
 
 @pytest.mark.parametrize("beside", (False, True))
