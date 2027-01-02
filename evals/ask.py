@@ -31,6 +31,9 @@ from pathlib import Path
 import av
 from PIL import Image
 
+sys.path.insert(0, str(Path(__file__).parent))
+from terminal import NOT_RUN  # noqa: E402
+
 ASK = """You are given material made from one video{sound}. {material}
 
 Answer the questions below about the video. Look at as much of the material as you need. If the material does not let you
@@ -62,12 +65,14 @@ TOOLS = {
     "nothing": [],
     "frames": ["Read", "Glob"],
     "transcript": ["Read", "Glob"],
-    "agent": ["Read", "Glob", "Write", "Bash(ffmpeg:*)", "Bash(ffprobe:*)", "Bash(ls:*)"],
+    "agent": ["Read", "Glob", "Write"],
     "notes": [],
     "brief": [],
     "glance": ["Read", "Glob"],
-    "pack": ["Read", "Glob", "Bash(pavfmt:*)"],
+    "pack": ["Read", "Glob"],
 }
+PROGRAMS = {"agent": ["ffmpeg", "ffprobe"], "pack": ["pavfmt"]}
+TERMINAL = Path(__file__).with_name("terminal.py")
 
 
 def pictures(video: Path, box: Path, rate: float) -> None:
@@ -146,14 +151,24 @@ def right(check: dict, said: str) -> bool:
     return all(map(found, check.get("must", []))) and not any(map(found, check.get("never", [])))
 
 
+def stranded(commands: list[dict]) -> bool:
+    """A line was refused and none ran after it: the reader answered without the commands it asked for."""
+    last = max((n for n, c in enumerate(commands) if c["failed"] and NOT_RUN in c["told"]), default=None)
+    return last is not None and all(c["failed"] for c in commands[last:])
+
+
 def ask(command: str, model: str, effort: str, how: str, prompt: str, box: Path, env: dict | None = None) -> dict:
     call = [shutil.which(command) or command, "-p", "--model", model, "--effort", effort, "--output-format", "stream-json", "--verbose"]
     call += ["--strict-mcp-config", "--no-session-persistence", "--setting-sources", "project", "--add-dir", str(box)]
     call += ["--permission-mode", "dontAsk"]  # what is not allowed below is refused, and nothing else decides
     # Reading is allowed only inside the box: the answers are on the same disk.
     inside = f"(//{box.as_posix().replace(':', '', 1)}/**)"
-    allowed = [t + inside if t in ("Read", "Glob", "Write") else t for t in TOOLS[how]]
-    call += ["--tools=" + ",".join(sorted({t.split("(")[0] for t in allowed}))]
+    allowed = [t + inside for t in TOOLS[how]]
+    call += ["--tools=" + ",".join(TOOLS[how])]
+    if how in PROGRAMS:
+        allowed.append("mcp__box__terminal")
+        call += ["--mcp-config", json.dumps({"mcpServers": {"box": {"command": sys.executable, "args": [str(TERMINAL), str(box), *PROGRAMS[how]]}}})]
+        prompt = f"Programs such as {PROGRAMS[how][0]} run with the tool mcp__box__terminal.\n\n{prompt}"
     call += ["--allowedTools=" + ",".join(allowed)] if allowed else []
     start = time.time()
     done = subprocess.run(call, input=prompt, capture_output=True, text=True, encoding="utf-8", cwd=box, timeout=1500, env=env)
@@ -161,12 +176,20 @@ def ask(command: str, model: str, effort: str, how: str, prompt: str, box: Path,
     reply = next((row for row in reversed(lines) if row.get("type") == "result"), None)  # an earlier one may only say that it waits
     if not reply:
         raise RuntimeError(f"reader failed: {done.stdout[-500:]} {done.stderr[-500:]}")
+    if how in PROGRAMS and not any(m["status"] == "connected" for row in lines for m in row.get("mcp_servers", [])):
+        raise RuntimeError("reader failed: it had no terminal")
+    parts = [part for row in lines if row.get("type") in ("assistant", "user") for part in row["message"]["content"] if isinstance(part, dict)]
     steps = [
         f"{part['name']} {json.dumps(part['input'])[:4000]}"
-        for row in lines
-        if row.get("type") == "assistant"
-        for part in row["message"]["content"]
+        for part in parts
         if part["type"] == "tool_use"
+    ]
+    told = {part["tool_use_id"]: part for part in parts if part["type"] == "tool_result"}
+    commands = [
+        {"line": part["input"].get("command", ""), "told": json.dumps(back.get("content"), ensure_ascii=False), "failed": bool(back.get("is_error"))}
+        for part in parts
+        if part["type"] == "tool_use" and part["name"] == "mcp__box__terminal"
+        for back in [told.get(part["id"], {"is_error": True})]
     ]
     ends = [row["usage"] for row in lines if row.get("type") == "result"]  # one each time it went on after a command that ran beside it
     use = {k: sum(u[k] for u in ends) for k in ("input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens", "output_tokens")}
@@ -179,7 +202,8 @@ def ask(command: str, model: str, effort: str, how: str, prompt: str, box: Path,
         "tokens_out": use["output_tokens"],
         "dollars": round(reply["total_cost_usd"], 3),
         "steps": steps,
-        "refused": len(reply.get("permission_denials", [])),
+        "refused": [f"{d.get('tool_name')} {json.dumps(d.get('tool_input'))[:600]}" for d in reply.get("permission_denials", [])] + [c["line"] for c in commands if NOT_RUN in c["told"]],
+        "commands": commands,
     }
 
 
@@ -233,6 +257,8 @@ def test(clip: str, a: argparse.Namespace) -> str:
         q["right"] = right(q["check"], q["said"] if q["said"] is not None else "")
     if not reply["tokens_in"] or not answers:  # a limit cut it off: that is no wrong answer, it is none
         return f"{clip} {a.how}: EMPTY, {reply['tokens_in']} tokens, not kept"
+    if stranded(reply["commands"]):
+        return f"{clip} {a.how}: GAVE UP after a refusal, not kept: {reply['refused'][-1]}"
     target.write_text(json.dumps({"clip": clip, "how": a.how, **reply, "questions": questions}, indent=1), "utf-8")
     score = sum(q["right"] for q in questions)
     return f"{clip} {a.how}: {score}/{len(questions)} right, {reply['seconds']} s, {reply['tokens_in']} tokens"
