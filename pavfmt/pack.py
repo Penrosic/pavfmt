@@ -24,7 +24,7 @@ if TYPE_CHECKING:  # reading a pack must not wait for the video libraries
     from .core import Event, Job
     from .media import Media
 
-SCHEMA = 4  # one more whenever older packs lack something: their videos are measured again
+SCHEMA = 5  # one more whenever older packs lack something: their videos are measured again
 
 
 PATIENCE, TRIES = 1.0, 5  # s. So long, and so often at least, a file that another program has open is tried again: a virus scanner or a cloud folder lets go of it soon

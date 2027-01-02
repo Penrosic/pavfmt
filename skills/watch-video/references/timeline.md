@@ -3,7 +3,7 @@
 One clock: milliseconds from the first shown frame, or from the first sound where that comes over 0.2 s before it. `end` is when the thing is gone, so `end - start` is its length.
 
 ```
-{"version": 4, "source": {...}, "events": [...], "links": [...], "sync": {...}, "absent": [...], "warnings": [...], "pictures": [...]}
+{"version": 5, "source": {...}, "events": [...], "links": [...], "sync": {...}, "absent": [...], "warnings": [...], "pictures": [...]}
 ```
 
 `source` has the file's name, size, `fps`, `frames`, `duration`, and `measured`: the analysers that ran. What is not in that list was not looked for.
