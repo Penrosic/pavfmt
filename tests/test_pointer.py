@@ -106,6 +106,14 @@ def test_a_bar_over_a_text_is_a_pointer_too():
     assert sum(any(np.abs(np.subtract(at, r.data["place"])).max() <= 4 and r.conf > 0.6 for r in rests) for at in ways) >= 5
 
 
+def test_an_arrow_is_not_lost_because_a_bar_fits_its_edge(monkeypatch):
+    group, bar, turns = pointer.Hunt._group, pointer.draw("bar", 24, False), iter(range(99))
+    fits = lambda self, sprite, least, cuts: (bar, [(c, 0, 0) for c in cuts] * 2) if next(turns) == 1 else group(self, sprite, least, cuts)
+    monkeypatch.setattr(pointer.Hunt, "_group", fits)  # the second look tried is a bar that fits more often than the arrow
+    rests = Film((15, LIST, None), (20, LIST, (920, 190)), (30, LIST, None), (20, LIST, (500, 620)), (15, LIST, None)).job().of("pointer")
+    assert [r.data["shape"] for r in rests] == ["arrow"] * 3
+
+
 def test_a_page_that_changes_under_a_resting_pointer_does_not_move_it():
     other = page(("Another page", 100, 100), ("with other words", 400, 400), ("and more of them", 700, 300), grey=20)
     rests = Film((15, LIST, None), (20, LIST, (920, 190)), (20, LIST, None), (30, other, None), (20, other, (300, 300)), (10, other, None)).job().of("pointer")

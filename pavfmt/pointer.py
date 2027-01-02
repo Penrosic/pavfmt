@@ -37,6 +37,7 @@ SHAPES = {"arrow": ARROW, "hand": HAND, "bar": BAR}  # bar: over a text or a fie
 LIKE = {"arrow": 0.45, "hand": 0.38, "bar": 0.38}  # how well a drawn shape must fit what was seen. The other two only count beside an arrow
 TIP = {"arrow": (0.0, 0.0), "hand": (0.33, 0.0), "bar": (0.21, 0.5)}  # the point that clicks, in heights
 WRITING = 4  # small texts a screen has at least: recordings of one had 7 and more, a drawn film without a mouse up to one
+CLEAR = 0.8  # how well a look may fit the page where it is not, and still be no piece of a letter: arrows of recordings 0.60 to 0.72, what fits letters 0.84 and more
 TRIED = 4  # ways in which a group of looks is told from the rest
 
 
@@ -220,7 +221,9 @@ class Hunt:
             few = cuts[:: -(-len(cuts) // 10)]
             tried = [(c.sprite, 0.85) for c in few] + [(s, 0.66) for s in drawn]
             tried.sort(key=lambda t: len(self._same(*t, few)), reverse=True)
-            groups = islice(filter(None, (self._group(*t, cuts) for t in tried)), TRIED)  # what looks like no pointer is passed over
+            groups = list(islice(filter(None, (self._group(*t, cuts) for t in tried)), TRIED))  # what looks like no pointer is passed over
+            if not known:  # a clear arrow goes before the rest: a bar fits its edge too, and would take its looks away
+                groups = [g for g in groups if g[0].shape == "arrow" and chance(g[0], pages) < CLEAR] or groups
             sprite, group = max(groups, key=lambda g: sum(1 + 3 * c.stays for c, _, _ in g[1]), default=(None, ()))
             if len(group) < 3:
                 break
