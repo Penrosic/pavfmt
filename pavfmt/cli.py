@@ -16,7 +16,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, NoReturn
 
 from . import brief, notes
-from .pack import SCHEMA, Pack, describe_source, folder_for, identity, number, tool, write
+from .pack import PATIENCE, SCHEMA, Pack, describe_source, folder_for, identity, number, tool, write
 from .times import told, when, within
 
 if TYPE_CHECKING:  # so that `at` and `note` answer at once
@@ -428,17 +428,44 @@ def finish(timeline: dict, job: Job, folder: Path) -> dict:
         remember(folder / ".work")
         if not any(str(problem) in w for w in timeline["warnings"]):
             timeline["warnings"].append(f"Hangs and flashing were not looked for: {type(problem).__name__}: {problem}"[:300])
-    for kind in ("sheets", "film", "sound", "stills", "parts"):
-        shutil.rmtree(folder / kind, ignore_errors=True)
-        if (new / kind).is_dir():
-            shutil.copytree(new / kind, folder / kind, copy_function=os.replace, dirs_exist_ok=True)
-    shutil.rmtree(new, ignore_errors=True)
     if timeline["pictures"]:
-        alike.keep(folder, job.scan.ms, job.scan.luma, start, end)
+        alike.keep(new, job.scan.ms, job.scan.luma, start, end)
+    if held := put_in_place(new, folder):
+        timeline["pictures"] = [p for p in timeline["pictures"] if p["file"] not in held]
+        timeline["warnings"].append(f"{brief.listed(held)} could not be replaced, because another program has {'it' if len(held) == 1 else 'them'} open: what stands there is from an earlier measurement. Close it and run `pavfmt VIDEO --again`.")
     # damage shows only while frames and sound are decoded, so this comes last
     timeline["warnings"] = list(dict.fromkeys([*job.media.warnings, *timeline["warnings"]]))
     say(f"  pictures: {time.time() - begun:.1f} s")
     return timeline
+
+
+def put_in_place(new: Path, folder: Path) -> list[str]:
+    """New pictures take the place of those of an earlier look. Names the old ones that stayed: on Windows a file that another program has open can be neither replaced nor deleted."""
+    import shutil
+
+    files = lambda place: {f.relative_to(place) for f in place.rglob("*") if f.is_file()}
+    kinds = [folder / kind for kind in ("sheets", "film", "sound", "stills", "parts")]
+    fresh, until = files(new), time.monotonic() + PATIENCE
+    left = [*fresh, *({f.relative_to(folder) for kind in kinds for f in kind.rglob("*") if f.is_file()} - fresh)]
+    while left:
+        todo, left = left, []
+        for name in todo:
+            try:
+                if name in fresh:
+                    (folder / name).parent.mkdir(parents=True, exist_ok=True)
+                    os.replace(new / name, folder / name)
+                else:
+                    (folder / name).unlink(missing_ok=True)
+            except OSError:
+                left.append(name)
+        if time.monotonic() > until:
+            break
+        time.sleep(0.05 if left else 0)
+    shutil.rmtree(new, ignore_errors=True)
+    for kind in kinds:
+        with suppress(OSError):  # not empty
+            kind.rmdir()
+    return sorted(name.as_posix() for name in left if name.suffix != ".md")  # those are written again with the brief
 
 
 def show(pack: Pack, part: tuple[float, float] | None = None, words: list[str] | None = None) -> str:

@@ -24,6 +24,9 @@ if TYPE_CHECKING:  # reading a pack must not wait for the video libraries
 SCHEMA = 4  # one more whenever older packs lack something: their videos are measured again
 
 
+PATIENCE = 1.0  # s. So long a file that another program has open is tried again: a virus scanner or a cloud folder lets go of it soon
+
+
 def tool() -> str:
     from importlib.metadata import version
 
@@ -82,9 +85,17 @@ def number(events: list[Event]) -> list[Event]:
 def write(path: Path, text: str) -> None:
     """Replace a file in one step, so nobody reads half of it."""
     path.parent.mkdir(parents=True, exist_ok=True)
-    part = path.with_name(f"{path.name}.{os.getpid()}")
+    part, until = path.with_name(f"{path.name}.{os.getpid()}"), time.monotonic() + PATIENCE
     part.write_text(text, "utf-8", newline="\n")
-    os.replace(part, path)
+    while part.exists():
+        try:
+            os.replace(part, path)
+        except PermissionError:  # on Windows a file that another program has open cannot be replaced, but mostly it can be written
+            if time.monotonic() > until:
+                part.unlink()
+                path.write_text(text, "utf-8", newline="\n")
+            else:
+                time.sleep(0.05)
 
 
 def typed(what: Path | str) -> str:

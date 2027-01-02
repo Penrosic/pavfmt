@@ -1748,6 +1748,49 @@ def test_old_pictures_stay_until_the_new_ones_are_there(pack, video, tmp_path, m
     assert not (folder / ".new").exists()
 
 
+def held_open(monkeypatch, name, tries):
+    """As on Windows while another program has this file open: for so many `tries` it can be neither replaced nor deleted."""
+    replace, unlink, left = os.replace, Path.unlink, [tries]
+
+    def refused(path):
+        if Path(path).name == name and left[0]:
+            left[0] -= 1
+            raise PermissionError(13, "The process cannot access the file because it is being used by another process", str(path))
+
+    monkeypatch.setattr(os, "replace", lambda a, b: refused(b) or replace(a, b))
+    monkeypatch.setattr(Path, "unlink", lambda path, missing_ok=False: refused(path) or unlink(path, missing_ok=missing_ok))
+
+
+@pytest.mark.parametrize("name, tries, stays", [("01.webp", 2, False), ("01.webp", 10**6, True), ("07.webp", 10**6, True), ("frames.npz", 10**6, True)])
+def test_a_picture_that_is_open_elsewhere_never_costs_the_measurement(pack, video, tmp_path, monkeypatch, name, tries, stays):
+    from pavfmt import cli
+    from pavfmt.core import Job
+
+    folder = tmp_path / "a.pavfmt"
+    shutil.copytree(pack.folder, folder)
+    (folder / "sheets" / "07.webp").write_bytes(b"a page more than there will be")
+    file = folder / name if name == "frames.npz" else folder / "sheets" / name
+    file.write_bytes(b"old")
+    monkeypatch.setattr(cli, "PATIENCE", 0.3)
+    held_open(monkeypatch, name, tries)
+    made = cli.finish(timeline(SHOTS), Job(video, folder), folder)
+    told, shown = [w for w in made["warnings"] if "another program" in w], [p["file"] for p in made["pictures"]]
+    assert (file.exists() and file.read_bytes() == b"old") == stays == bool(told) and not (folder / ".new").exists()
+    assert not stays or f"{file.relative_to(folder).as_posix()} " in told[0] and f"sheets/{name}" not in shown  # an old page is not told as a new one
+    assert shown and all((folder / file).read_bytes() != b"old" for file in shown) and "stills/S02.webp" in shown
+
+
+@pytest.mark.parametrize("tries", [3, 10**6])
+def test_the_brief_is_written_while_another_program_has_it_open(tmp_path, monkeypatch, tries):
+    from pavfmt import pack
+
+    (tmp_path / "brief.md").write_text("old", "utf-8")
+    monkeypatch.setattr(pack, "PATIENCE", 0.3)
+    held_open(monkeypatch, "brief.md", tries)
+    pack.write(tmp_path / "brief.md", "new\n")
+    assert (tmp_path / "brief.md").read_bytes() == b"new\n" and [p.name for p in tmp_path.iterdir()] == ["brief.md"]
+
+
 def raised(problem, *, by=None):
     try:
         raise problem from by
