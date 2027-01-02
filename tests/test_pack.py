@@ -718,6 +718,20 @@ def test_a_pack_far_from_its_video_opens_that_one_and_no_other(tmp_path, video, 
     assert there.places == [] and not there.replaced
 
 
+def test_a_pack_of_an_older_version_far_from_its_video_still_finds_it(tmp_path, pack):
+    clip = tmp_path / "films/clip.mp4"
+    clip.parent.mkdir()
+    clip.write_bytes(bytes(range(256)) * 300)
+    source = {**pack.timeline["source"], "file": "clip.mp4", "path": "../../films/clip.mp4", "id": "6fe9314dc4ab1d9d"}  # as version 3 reckoned it for these bytes
+    source.pop("stamp", None)
+    old = Pack(tmp_path / "packs/clip.mp4.pavfmt", pack.timeline | {"version": 3, "source": source})
+    old.folder.mkdir(parents=True)
+    assert [p.resolve() for p in old.places] == [clip.resolve()]
+    assert Pack(old.folder, old.timeline | {"version": SCHEMA}).places == []
+    clip.write_bytes(b"x" + clip.read_bytes()[1:])
+    assert old.places == []
+
+
 def test_a_path_to_another_computer_is_not_even_knocked_at(tmp_path, pack, monkeypatch):
     knocked = []
     real = Path.is_file

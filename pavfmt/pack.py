@@ -52,6 +52,17 @@ def fingerprint(video: Path) -> str:
     return found.hexdigest()[:16]
 
 
+def fingerprint_before_4(video: Path) -> str:
+    """The same as packs of versions 1 to 3 hold it: of the first and the last megabyte."""
+    size = video.stat().st_size
+    found = hashlib.sha256(str(size).encode())
+    with video.open("rb") as f:
+        found.update(f.read(1 << 20))
+        f.seek(max(0, size - (1 << 20)))
+        found.update(f.read())
+    return found.hexdigest()[:16]
+
+
 def identity(job: Job) -> dict:
     """What tells this video from another one of its name. Asked before it is read: it may be replaced meanwhile."""
     video = job.media.whole.path
@@ -219,8 +230,9 @@ class Pack:
         source = self.timeline["source"]
         beside, said = self.folder.resolve().parent / Path(source["file"]).name, Path(source["path"])
         found = [beside] if beside.is_file() else []
-        if not said.drive.startswith("\\\\") and (there := self.folder / said).is_file() and there.resolve() != beside and (source.get("stamp") == stamp(there) or source.get("id") == fingerprint(there)):
-            found.insert(0, there)
+        if not said.drive.startswith("\\\\") and (there := self.folder / said).is_file() and there.resolve() != beside:
+            if source.get("stamp") == stamp(there) or source.get("id") == fingerprint(there) or self.timeline["version"] < 4 and source.get("id") == fingerprint_before_4(there):
+                found.insert(0, there)
         return found
 
     @property
