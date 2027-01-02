@@ -1670,61 +1670,6 @@ def _speeds(s: Stretch, pace: np.ndarray, diff: np.ndarray) -> list[Event]:
     return out
 
 
-def _leaps(s: Stretch, thumbs: np.ndarray, freezes: list[Event]) -> list[Event]:
-    """Footage that goes on faster or slower from one frame to the next, or after a freeze.
-
-    Then every part of the picture changes so many times more at once and keeps to it, while the camera goes nowhere. When only something in it gets
-    busier, the rest does not follow.
-    """
-    reach, out = round(500 / s.frame_ms), []
-    if reach < 4:
-        return out  # too few frames to tell a pace by
-
-    def way(part: slice) -> float:
-        return float(np.abs((s.carry(part.start, part.stop - 1) @ s.middle - s.middle)[:2]).max())
-
-    stops = [(int(np.searchsorted(s.ms, f.start + 1)), int(np.searchsorted(s.ms, f.end - 1))) for f in freezes]
-    for a, b in stops:
-        if a > reach and b < len(s) - reach and way(slice(a - reach, a)) < 0.02 * s.w and (rate := _times_faster(thumbs[max(a - 3 * reach, 0) : a], thumbs[b + 1 : b + 3 * reach])):
-            out.append(_event("speed", s.ms[b], s.ms[b], 0.5, 2 * s.frame_ms, **{"from": 1.0, "to": round(rate, 1)}))
-    parts = tiles(thumbs)
-    change = np.concatenate([[0.0], np.abs(np.diff(parts, axis=0)).mean(2).mean(1)])
-    level = np.log(change + 0.1)
-    for t in sorted(range(reach + 1, len(s) - reach), key=lambda t: -abs(level[t] - level[t - 1])):
-        before, after = slice(t - reach, t), slice(t, t + reach)
-        low, high = np.median(level[before]), np.median(level[after])
-        if abs(level[t] - level[t - 1]) < 0.3:
-            break
-        if abs(high - low) < 0.7 or max(np.median(change[before]), np.median(change[after])) < 0.4:
-            continue
-        share = (level - low) / (high - low)
-        if (share[before] > 0.5).mean() > 0.1 or (share[after] < 0.5).mean() > 0.1 or max(way(before), way(after)) > 0.02 * s.w:
-            continue
-        one, two = (np.median(np.abs(np.diff(parts[x], axis=0)).mean(2), 0) + 0.15 for x in (before, after))
-        least, most = np.percentile(np.log(two / one) * np.sign(high - low), (20, 80))
-        near = any(a - reach < t < b + reach for a, b in stops) or any(abs(e.start - s.ms[t]) < 1000 for e in out)
-        if near or least < 0.6 or most - least > 0.8:
-            continue
-        rates = [rate for k in (1, 2, 3) if (rate := _times_faster(thumbs[max(t - k * reach, 0) : t], thumbs[t : t + k * reach]))]
-        if len(rates) > 1:  # what happens in the picture changes too, so no one stretch can be trusted
-            out.append(_event("speed", s.ms[t], s.ms[t], 0.5, 2 * s.frame_ms, **{"from": 1.0, "to": round(float(np.median(rates)), 1)}))
-    return out
-
-
-def _times_faster(before: np.ndarray, after: np.ndarray) -> float | None:
-    """How many times faster the second stretch runs: it changes as much in one frame as the first does in so many. None when that does not explain it."""
-    lags = np.array([1, 2, 3, 5, 8, 12, 18, 27, 40])
-    apart = [[np.log(np.median([cv2.mean(cv2.absdiff(*pair))[0] for pair in zip(x[k:], x)]) + 0.05) for k in lags if k <= 0.6 * len(x)] for x in (before, after)]
-    best = (0.25, 1.0)
-    for rate in np.exp(np.linspace(-2, 2, 81)):
-        at = np.log(lags[: len(apart[1])] * rate)
-        known = (at > -0.01) & (at < np.log(lags[len(apart[0]) - 1]) + 0.01)
-        if known.sum() > 1:
-            off = np.interp(at[known], np.log(lags[: len(apart[0])]), apart[0]) - np.array(apart[1])[known]
-            best = min(best, (float(np.sqrt((off**2).mean())), float(rate)))
-    return best[1] if abs(np.log(best[1])) > 0.5 else None
-
-
 def _camera(s: Stretch, job: Job) -> tuple[list[Event], bool]:
     """Pans, zooms, turns and shakes that a viewer would notice, and whether the picture sways as if hand-held."""
     centre = s.middle
@@ -2069,7 +2014,6 @@ def _stretch(job: Job, a: float, b: float) -> tuple[list[Event], dict]:
             for drift in drifts[:1]:
                 drift.end = max(e.end for e in drifts)
                 drift.data = {k: drift.data[k] for k in ("move", "made_by")} | {"amount": round(sum(e.data["amount"] for e in drifts), 1), "ease": "linear"}
-    speeds += [e for e in _leaps(s, job.scan.luma[s.index], freezes) if all(abs(e.start - x.start) > 1000 for x in speeds)]
     return camera + things + speeds + freezes, about | _paced(job.scan.repeat[within], job.scan.ms[within]) | ({} if camera else _rest(s))
 
 
@@ -2083,7 +2027,6 @@ def run(job: Job) -> None:
     for shot in job.of("shot"):
         if any(e.start < shot.end and e.end > shot.start for e in job.of("camera")):  # still in one part of it only
             shot.data = {k: v for k, v in shot.data.items() if k not in ("camera", "sway")}
-    moves = bool(job.of("camera"))
-    job.absent += [words for kind, words in (("camera", "camera movement"), ("freeze", "frozen footage"), ("speed", "sudden changes of playback speed")) if not job.of(kind) and not (kind == "speed" and moves)]
-    if moves and not job.of("speed"):
-        job.events.append(Event("picture", "gap", 0, job.media.duration_ms, by="motion", data={"what": "sudden changes of playback speed: none found, but most are missed while the camera moves"}))
+    job.absent += [words for kind, words in (("camera", "camera movement"), ("freeze", "frozen footage")) if not job.of(kind)]
+    # Only a steady drift of the whole picture tells it. Where people or things are filmed, a camera that turns faster looks the same to every measure tried.
+    job.events.append(Event("picture", "gap", 0, job.media.duration_ms, by="motion", data={"what": "changes of playback speed in filmed pictures, slow motion and time lapse are not read"}))

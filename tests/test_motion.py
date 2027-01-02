@@ -110,7 +110,7 @@ def test_footage_that_stops_dead_is_a_freeze(tmp_path):
 
 def test_a_still_picture_says_nothing(tmp_path):
     job = moved(tmp_path / "a.mp4", [view(textured(4))] * 30)
-    assert not job.events
+    assert [e.kind for e in job.events] == ["gap"]  # that speed is not read
 
 
 def test_a_wide_card_is_one_thing_though_its_two_sides_come_in_apart(tmp_path):
@@ -244,19 +244,13 @@ def test_stragglers_scattered_over_a_thing_do_not_split_it():
     assert motion._staggered(SimpleNamespace(ms=np.arange(12) * 33.3, w=48, h=48, apart=lambda a, b: np.zeros((48, 48), np.uint8)), active, tube) == [tube]
 
 
-def test_footage_that_suddenly_runs_faster_is_told_and_a_busier_corner_is_not(tmp_path):
-    rng, picture = np.random.default_rng(3), textured(12).astype(np.float32)
-    waves = [(rng.uniform(0.01, 0.04, 2), rng.uniform(0.5, 2.5), rng.uniform(0, 6)) for _ in range(12)]
-    y, x = np.mgrid[:H, :W]
-
-    def scene(clock: float, corner: float) -> np.ndarray:
-        there = np.where((y < 200) & (x < 160), corner, clock)
-        return np.clip(view(picture) + sum(9 * np.sin(a * x + b * y + speed * there + at) for (a, b), speed, at in waves), 0, 255).astype(np.uint8)
-
-    whole = moved(tmp_path / "a.mp4", [scene(t := (k if k < 40 else 40 + 4 * (k - 40)) / 30, t) for k in range(80)])
-    (speed,) = whole.of("speed")
-    assert speed.start == pytest.approx(40 / 30 * 1000, abs=67) and speed.data["to"] == pytest.approx(4, abs=1)
-    assert not moved(tmp_path / "b.mp4", [scene(k / 30, (k if k < 40 else 40 + 4 * (k - 40)) / 30) for k in range(80)]).of("speed")
+def test_that_something_only_gets_busier_is_no_change_of_speed_and_what_is_not_read_is_always_named(tmp_path):
+    """Footage that runs four times as fast from one moment on, and footage in which nothing happens: both say what is missing."""
+    picture, (y, x) = textured(12).astype(np.float32), np.mgrid[:H, :W]
+    scene = lambda clock: np.clip(view(picture) + 20 * np.sin(0.03 * x + 0.02 * y + 2 * clock), 0, 255).astype(np.uint8)
+    for name, clocks in (("a", [k if k < 30 else 30 + 4 * (k - 30) for k in range(60)]), ("b", [0] * 20)):
+        job = moved(tmp_path / f"{name}.mp4", [scene(clock / 30) for clock in clocks])
+        assert not job.of("speed") and [e.data["what"] for e in job.of("gap") if "speed" in e.data["what"]] == ["changes of playback speed in filmed pictures, slow motion and time lapse are not read"]
 
 
 def test_a_bar_that_grows_does_not_slide_and_a_flat_card_from_the_edge_does(tmp_path):
@@ -274,7 +268,7 @@ def test_a_camera_that_sways_is_not_still_and_makes_no_move(tmp_path):
     picture = textured(14)
     swaying = [view(picture, dx=1.5 * np.sin(k / 30 * 2 * np.pi / 1.2), dy=0.8 * np.cos(k / 30 * 2 * np.pi / 1.2)) for k in range(120)]
     job = moved(tmp_path / "a.mp4", swaying)
-    assert not job.events
+    assert [e.kind for e in job.events] == ["gap"]
     s = motion.Stretch(job, 0, 5000)
     rest = motion._rest(s)
     assert rest["camera"] == "sways" and rest["sway"]["across"] == pytest.approx(3, abs=0.6) and rest["sway"]["every"] == pytest.approx(1200, abs=250)
