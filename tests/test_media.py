@@ -400,12 +400,12 @@ def test_the_grey_plane_is_the_picture_in_full_range(tmp_path, pixels, wide, wid
     assert seen.shape == (240 * (width or 320) // 320 // 2 * 2, width or 320) and np.abs(seen - true).mean() < 1.2
 
 
-@pytest.mark.parametrize(("codec", "name"), [("libx264", "a.mp4"), ("libx264", "a.mkv"), ("libx264", "a.ts"), ("libx265", "a.mp4"), ("libvpx", "a.webm"), ("libvpx-vp9", "a.webm"), ("libsvtav1", "a.mp4"), ("mpeg2video", "a.mpg"), ("mpeg4", "a.avi")])
+@pytest.mark.parametrize(("codec", "name"), [("libx264", "a.mp4"), ("libx264", "a.mkv"), ("libx264", "a.ts"), ("libx265", "a.mp4"), ("libvpx", "a.webm"), ("libvpx-vp9", "a.webm"), ("libsvtav1", "a.mp4"), ("mpeg2video", "a.mpg"), ("mpeg4", "a.avi"), ("libsvtav1", "a.webm"), ("wmv2", "a.wmv"), ("mjpeg", "a.avi"), ("prores_ks", "a.mov")])
 def test_picked_frames_are_the_same_and_the_others_are_not_all_decoded(tmp_path, codec, name, monkeypatch):
     ground = np.random.default_rng(1).integers(0, 255, (180, 400, 3), np.uint8)
     with av.open(str(tmp_path / name), "w") as box:
         stream = box.add_stream(codec, rate=30, options={"g": "24"} if codec != "libx265" else {"x265-params": "keyint=24:log-level=none"})
-        stream.width, stream.height, stream.pix_fmt = 320, 180, "yuv420p"
+        stream.width, stream.height, stream.pix_fmt = 320, 180, {"prores_ks": "yuv422p10le", "mjpeg": "yuvj420p"}.get(codec, "yuv420p")
         if codec in ("mpeg2video", "mpeg4"):
             stream.codec_context.max_b_frames = 2
         for i in range(70):
@@ -414,7 +414,7 @@ def test_picked_frames_are_the_same_and_the_others_are_not_all_decoded(tmp_path,
     media, wanted = Media(tmp_path / name), {0, 7, 8, 30, 47, 48, 61, 69}
     every = {f.index: f.image for f in media.frames()}
     assert len(every) == 70
-    assert [[f.index for f in media.frames(pick={i})] for i in range(1, 70, 7)] == [[i] for i in range(1, 70, 7)]
+    assert [[(f.index, np.array_equal(f.image, every[f.index])) for f in media.frames(pick={i})] for i in range(1, 70, 7)] == [[(i, True)] for i in range(1, 70, 7)]
     out, real = [], Media._decoded
     monkeypatch.setattr(Media, "_decoded", lambda self, *a: (out.append(1) or f for f in real(self, *a)))
     picked = {f.index: f.image for f in media.frames(pick=wanted)}
