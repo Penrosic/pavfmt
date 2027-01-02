@@ -165,7 +165,7 @@ def test_captions_of_your_own_are_burnt_in(tmp_path, capsys):
     told = capsys.readouterr().out
     made = (tmp_path / "a.mp4.pavfmt/export/a.de.ass").read_text("utf-8")
     assert "Dialogue: 0,0:00:00.50,0:00:01.50,Words,,0,0,0,,Wir warten hier." in made and "We wait" not in made
-    assert (tmp_path / "de.mp4").is_file() and "1 caption" in told and "misheard" not in told
+    assert (tmp_path / "de.mp4").is_file() and "1 caption" in told and "misheard" not in told and "in the picture, in white." in told
     for more, says in ((["--look", "words"], "time of every word"), (["--fix", "a=b"], "as it is"), (["--as", "txt"], "as it is")):
         with pytest.raises(SystemExit, match=says):
             main(["captions", video, "--from", str(own), *more])
@@ -329,7 +329,8 @@ def test_your_own_captions_need_no_measuring(tmp_path, capsys, monkeypatch):
     film(tmp_path / "a.mp4", 25, seconds=2)
     (tmp_path / "mine.srt").write_text("1\n00:00:00,500 --> 00:00:01,500\nWir warten hier.\n", "utf-8")
     main(["captions", str(tmp_path / "a.mp4"), "--from", str(tmp_path / "mine.srt"), "--save", str(tmp_path / "b.mp4"), "--look", "box"])
-    assert (tmp_path / "b.mp4").is_file() and "whether they lie over text" in capsys.readouterr().out
+    told = capsys.readouterr().out
+    assert (tmp_path / "b.mp4").is_file() and "whether they lie over text" in told and "in the picture, white on a dark box." in told
     assert not (tmp_path / "a.mp4.pavfmt/timeline.json").exists()
 
 

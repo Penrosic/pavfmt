@@ -16,7 +16,7 @@ from .times import told as on_clock, within
 from .words import tokens
 
 KINDS = "srt", "vtt", "ass", "txt"
-LOOKS = "lit", "words", "plain", "box"  # the word that is said in yellow; the same with few large words at a time; white alone; white on a dark box
+LOOKS = {"lit": "the word that is said in yellow", "words": "a few large words at a time, the one that is said in yellow", "plain": "in white", "box": "white on a dark box"}
 PLACES = {"bottom": 2, "middle": 5, "top": 8}  # with their numbers in an .ass file
 TALL, WIDE = 24, 42  # signs in a line of an upright and of a wide picture
 DOUBT = 0.6  # words heard with less than this are told to be looked over
@@ -450,10 +450,10 @@ def save(pack: Pack, kind: str | None, fixes: list[str] = [], out: Path | None =
         with_captions(pack, [(c.start, c.end, _lines(c)) for c in cues], language.lower(), film)
         told.append(f"{film} has them as a track that players switch on and off. Picture and sound are those of {source['file']}.")
     elif film:
-        from .film import hdr
+        from .film import left_behind
 
         burn(pack, path, film)
-        told.append(f"{film} has them in the picture. {source['file']} is as it was.{hdr(pack.media)}")
+        told.append(f"{film} has them in the picture, {LOOKS[look]}. {source['file']} is as it was.{left_behind(pack.media)}")
     elif kind == "ass":
         told.append("To burn them into the picture: the same again with --save NEW.mp4.")
     return "\n".join(told)

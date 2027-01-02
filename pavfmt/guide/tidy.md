@@ -3,7 +3,7 @@
 `pavfmt tidy VIDEO` takes pauses, "um"s, stutters, starts that broke off and takes that were said again out of a talk. A podcast or voice note works too.
 
     pavfmt tidy VIDEO                          what could go, and how long it is then. Nothing is cut
-    pavfmt tidy VIDEO --also 18.6 41-44.5 "so what I" --skip 7.2     the same list with your changes
+    pavfmt tidy VIDEO --also 18.6 41-44.5 70-end "so what I" --skip 7.2     the same list with your changes
     pavfmt tidy VIDEO ... --save NEW.mp4       makes it: .mp4, or .m4a, .mp3, .wav for the sound alone. --closer: see below
     --only filler     "only the ums": one kind alone, and the pauses stay: silence filler stutter start take remark
     --skip silence    "the ums, stutters and false starts": every slip, and the pauses stay as they were. Pauses go only when the user wants it tighter or shorter

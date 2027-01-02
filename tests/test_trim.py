@@ -2,9 +2,10 @@ import shutil
 
 import numpy as np
 import pytest
+from test_export import film
 from test_tidy import FPS, made, talk  # noqa: F401  (a fixture)
 
-from pavfmt import cli
+from pavfmt import cli, trim
 from pavfmt.cli import main
 from pavfmt.media import Media
 
@@ -47,7 +48,10 @@ def test_the_sound_goes_with_its_picture(talk, tmp_path):  # noqa: F811
 def test_a_word_that_an_edge_cuts_into_is_named(talk, tmp_path, capsys):  # noqa: F811
     main(["trim", str(made(talk).folder), "4.16-5.52", "--save", str(tmp_path / "new.mp4")])
     told = capsys.readouterr().out
-    assert "0:04.16 is within “Today”, 0:04-0:04.3." in told and "bake" not in told
+    assert "0:04.16 is within “Today”, 0:04-0:04.3." in told and "bake" not in told and "not known" not in told
+    (tmp_path / "other.mp4").write_bytes(talk.read_bytes())
+    main(["trim", str(tmp_path / "other.mp4"), "4.16-5.52", "--save", str(tmp_path / "newer.mp4")])
+    assert "Whether an edge falls into a word is not known" in capsys.readouterr().out
 
 
 def measured_in_part(video, start, end):
@@ -80,6 +84,35 @@ def test_a_pack_of_an_earlier_video_or_a_damaged_one_starts_no_measuring(talk, t
         (pack.folder / "timeline.json").write_text("{", "utf-8")
     main(["trim", str(video), "4.16-5.52", "--save", str(tmp_path / "new.mp4")])
     assert shown(tmp_path / "new.mp4") == [n % 64 for n in range(104, 138)] and "within" not in capsys.readouterr().out
+
+
+def test_a_half_file_takes_no_name_that_somebody_has(talk, tmp_path, monkeypatch):  # noqa: F811
+    mine = [tmp_path / name for name in ("new.part.mp4", "new.part1.mp4")]
+    for file in mine:
+        file.write_bytes(b"mine")
+    main(["trim", str(talk), "1-2", "--save", str(tmp_path / "new.mp4")])
+    monkeypatch.setattr(trim, "film", lambda *a, **k: 1 / 0)
+    with pytest.raises(ZeroDivisionError):
+        main(["trim", str(talk), "1-2", "--save", str(tmp_path / "other.mp4")])
+    assert [file.read_bytes() for file in mine] == [b"mine", b"mine"] and {p.name for p in tmp_path.glob("*.mp4")} == {"new.mp4", "new.part.mp4", "new.part1.mp4"}
+
+
+def test_sound_tracks_that_are_left_behind_are_told(tmp_path, capsys):
+    film(tmp_path / "two.mp4", 25, sound="stereo mono")
+    for name in ("n.mp4", "n.wav"):
+        main(["trim", str(tmp_path / "two.mp4"), "0-2", "--save", str(tmp_path / name)])
+        assert "has 2 sound tracks, and only the first is in the new one" in capsys.readouterr().out
+    film(tmp_path / "one.mp4", 25, sound="stereo")
+    main(["trim", str(tmp_path / "one.mp4"), "0-2", "--save", str(tmp_path / "m.mp4")])
+    assert "sound tracks" not in capsys.readouterr().out
+
+
+def test_the_sound_of_a_silent_film_is_refused(tmp_path):
+    film(tmp_path / "mute.mp4", 25)
+    with pytest.raises(SystemExit, match="mute.mp4 has no sound"):
+        main(["trim", str(tmp_path / "mute.mp4"), "0-2", "--save", str(tmp_path / "n.wav")])
+    main(["trim", str(tmp_path / "mute.mp4"), "0-2", "--save", str(tmp_path / "n.mp4")])
+    assert not (tmp_path / "n.wav").exists() and (tmp_path / "n.mp4").exists()
 
 
 def test_a_recording_is_trimmed_too(talk, tmp_path):  # noqa: F811

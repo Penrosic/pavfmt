@@ -13,7 +13,9 @@ UNITS = re.compile(rf"(?=[0-9])(?:{NUMBER}\s*h)?\s*(?:{NUMBER}\s*m(?:in)?)?\s*(?
 def read(text: str, length: float = math.inf) -> tuple[float, float] | None:
     """Start and end in ms, the same for one moment, or None when it is no time.
 
-    What may as well be words, such as 18:42 or 2026, is a time only inside a video of `length` ms."""
+    What may as well be words, such as 18:42 or 2026, is a time only inside a video of `length` ms. Only there `start` and `end` have a time too, in a stretch."""
+    if length < math.inf and re.search("[-–—]", text):
+        text = re.sub(r"\bstart\b", "0", re.sub(r"\bend\b", f"{length / 1000:.3f}", text))
     found = _ends(text)
     if not found or found[1] < found[0]:
         return None

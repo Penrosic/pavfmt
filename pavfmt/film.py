@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 from collections.abc import Callable, Iterable, Iterator
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from fractions import Fraction
 from itertools import count, pairwise
 from pathlib import Path
@@ -85,8 +85,13 @@ def new(path: Path, known: Iterable[str], pack: Path | None, ours: bool = False)
     free(path, pack, ours)
     if path.suffix.lower() not in known or not path.parent.is_dir():
         raise SystemExit(f"Cannot save as {path}. Give a name that ends in {' or '.join(known)}, in a folder that is there.")
-    part = path.with_name(f"{path.stem}.part{path.suffix}")
-    yield part
+    part = next(p for n in count(1) if not (p := path.with_name(f"{path.stem}.part{n}{path.suffix}")).exists())
+    try:
+        yield part
+    except BaseException:
+        with suppress(OSError):
+            part.unlink(missing_ok=True)
+        raise
     part.replace(path)
     if pack:
         note(path, pack)
@@ -148,11 +153,15 @@ def drawing(captions: Path, wide: int, high: int, rate: Fraction) -> Graph:
     return graph
 
 
-def hdr(media: Media) -> str:
-    """What to tell of a film made from this one."""
+def left_behind(media: Media, seen: bool = True) -> str:
+    """What to tell of a film, or with `seen` off of a recording, made from this one: what it has no more."""
     with av.open(str(media.path)) as box:
-        bright = box.streams[media.picture].codec_context.color_trc in HDR
-    return "\nThe original is HDR, the new one is not. To keep it, work in an editing program." if bright else ""
+        bright = seen and box.streams[media.picture].codec_context.color_trc in HDR
+        tracks = len(box.streams.audio)
+    which = f"number {media.track}" if (media.track or 1) > 1 else "the first"
+    told = ["The original is HDR, the new one is not. To keep it, work in an editing program."] if bright else []
+    told += [f"The original has {tracks} sound tracks, and only {which} is in the new one."] if tracks > 1 else []
+    return "".join(f"\n{line}" for line in told)
 
 
 def with_chapters(pack: Pack, rows: list[tuple[float, str]], path: Path) -> None:

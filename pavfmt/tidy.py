@@ -23,7 +23,7 @@ from .brief import LIMIT, UNSURE, clock, listed, many, shots_of
 from .chapters import chapters
 from .export import Edit, final_cut, premiere
 from .hearing import butterworth, db, filtered, mel_bank, runs
-from .film import CLOSER, FILMS, HERTZ, SOUNDS, film, hdr, new, pieces, put, recording, stays
+from .film import CLOSER, FILMS, HERTZ, SOUNDS, film, left_behind, new, pieces, put, recording, stays
 from .pack import Pack, typed, wordless, write
 from .slips import KINDS, STOP, Slip, habits, plain, slips
 from .subtitles import captions, in_a_row, line_of, spoken, srt
@@ -108,7 +108,7 @@ class Tidy:
         self.cuts = sorted(self.propose())
         for given in skip:
             if given not in KINDS:
-                self.leave(*when(given), given)
+                self.leave(*(read(given, self.length) or when(given)), given)
         if len(skip) > sum(s in KINDS for s in skip):
             self.cuts = sorted(self.propose())
         self.alone, until = self.cuts, 0.0
@@ -548,7 +548,7 @@ def summary(tidy: Tidy) -> str:
     name, sure = tidy.pack.timeline["source"]["file"], [c for c in tidy.cuts if c.sure]
     saved = sum(c.end - c.start for c in sure)
     if not sure:
-        return f"{name}: {clock(tidy.length)} s, nothing that surely can go" + (", and something to decide." if tidy.cuts else ".")
+        return f"{name}: {clock(tidy.length)} s, nothing that surely can go" + (", and something to decide." if any(c.kinds != ("silence",) for c in tidy.cuts) else ".")
     count = Counter(k for c in sure for k in c.kinds)
     told = listed([many(count[k], what, MANY.get(k)) for k, what in [*KINDS.items(), (ASKED, ASKED)] if count[k]])
     return f"{name}: {clock(tidy.length)} s, {clock(tidy.length - saved)} s after {many(len(sure), 'cut')}: {told}."
@@ -643,7 +643,7 @@ def tidy(pack: Pack, rest: float, only: list[str], skip: list[str], also: list[s
         if closer and not plan.jumps:
             jumps = " Nothing is shown closer: no shot with a face is joined within."
         said = in_a_row([e["data"]["text"] for e in plan.after()["events"] if e["kind"] == "word"])
-        return f"{summary(plan)}\n{wider(plan)}{chr(10) * bool(wider(plan))}Saved as {save}{again}.{jumps} {pack.media.path.name} is as it was.{hdr(pack.media) if seen else ''}\nNow it says, and that needs no measuring again: {textwrap.shorten(said, 3000, placeholder=' …')}\nThe same cuts: {files(plan)}"
+        return f"{summary(plan)}\n{wider(plan)}{chr(10) * bool(wider(plan))}Saved as {save}{again}.{jumps} {pack.media.path.name} is as it was.{left_behind(pack.media, seen)}\nNow it says, and that needs no measuring again: {textwrap.shorten(said, 3000, placeholder=' …')}\nThe same cuts: {files(plan)}"
     if len(text) > LIMIT:
         text = text[:LIMIT].rsplit("\n", 1)[0] + f"\nThe rest is in {pack.folder / 'tidy' / 'cuts.txt'}."
     made = files(plan) if any(c.sure for c in plan.cuts) else ""

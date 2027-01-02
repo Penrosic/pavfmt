@@ -335,6 +335,18 @@ def test_signs_stand_without_spaces_between_them(talk, tmp_path, capsys):
     assert "我海边。我，去，" in capsys.readouterr().out.split("Now it says")[1].splitlines()[0]
 
 
+def test_the_end_of_the_video_has_a_name(talk):
+    assert Tidy(made(talk), also=["10-end"]).cuts == Tidy(made(talk), also=["10-12"]).cuts and Tidy(made(talk), keep=["start-5.6"]).kept == Tidy(made(talk), keep=["0-5.6"]).kept
+
+
+def test_to_decide_is_only_what_is_asked(talk):
+    covered = [event("music", 0, 12000), *(event("text", a, a + 50, text="x") for a in (200, 1600, 10_500, 11_900))]
+    plan, asks = (Tidy(made(talk, *covered), only=kinds) for kinds in (["silence"], ["silence", "filler"]))
+    assert plan.cuts and not any(c.sure for c in [*plan.cuts, *asks.cuts])
+    assert "?" not in listing(plan) and "decide" not in summary(plan)
+    assert "? " in listing(asks) and "something to decide" in summary(asks)
+
+
 def test_all_of_it_cannot_go(talk):
     with pytest.raises(SystemExit, match="Nothing would be left"):
         Tidy(made(talk), also=["0-12"])

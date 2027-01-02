@@ -2,15 +2,14 @@
 
 from __future__ import annotations
 
-import re
 from itertools import pairwise
 from pathlib import Path
 
 from .export import Edit
-from .film import FILMS, HERTZ, SOUNDS, film, hdr, new, pieces, recording
+from .film import FILMS, HERTZ, SOUNDS, film, left_behind, new, pieces, recording
 from .pack import Pack
 from .tidy import SoundEdit
-from .times import told, when, within
+from .times import read, told, when, within
 
 EDGE = 60  # ms. Words are measured to about this
 
@@ -34,6 +33,8 @@ def trim(pack: Pack, stays: list[str], without: list[str], save: Path) -> str:
     kept = [(a, b) for a, b in zip(edges[::2], edges[1::2]) if b > a]
     if not kept:
         raise SystemExit("Nothing would be left.")
+    if save.suffix.lower() in SOUNDS and not pack.media.has_audio:
+        raise SystemExit(f"{source['file']} has no sound.")
     first, last = kept[0][0], kept[-1][1]
     sound = pieces(pack.media.audio(HERTZ, 2, ms(first), ms(last)), edit.own, [(a - first, b - first) for a, b in kept])
     with new(save, (*FILMS, *SOUNDS) if seen else tuple(SOUNDS), pack.folder) as part:
@@ -41,8 +42,10 @@ def trim(pack: Pack, stays: list[str], without: list[str], save: Path) -> str:
             recording(sound, part)
         else:
             film(pack.media, edit.own, kept, sound, part)
-    said = [f"{save} is {told(ms(sum(b - a for a, b in kept)))} long: {', '.join(f'{told(ms(a))}-{told(ms(b))}' for a, b in kept)} of {source['file']}, which is as it was.{hdr(pack.media) if seen else ''}"]
+    said = [f"{save} is {told(ms(sum(b - a for a, b in kept)))} long: {', '.join(f'{told(ms(a))}-{told(ms(b))}' for a, b in kept)} of {source['file']}, which is as it was.{left_behind(pack.media, seen and save.suffix.lower() in FILMS)}"]
     words = [e for e in pack.timeline["events"] if e["kind"] == "word"]
+    if not words and pack.media.has_audio and "speech" not in source.get("measured", ["speech"]):
+        said.append("Whether an edge falls into a word is not known: this video is not measured.")
     for at in (ms(frame) for span in kept for frame in span if 0 < frame < count):
         if hit := next((w for w in words if w["start"] + EDGE < at < w["end"] - EDGE), None):
             said.append(f"{told(at)} is within “{hit['data']['text'].strip(' .,;:!?')}”, {told(hit['start'])}-{told(hit['end'])}.")
@@ -51,7 +54,7 @@ def trim(pack: Pack, stays: list[str], without: list[str], save: Path) -> str:
 
 def stretch(given: str, length: float) -> tuple[float, float]:
     """From when to when, in ms. `start` and `end` are those of the video."""
-    a, b = when(re.sub(r"\bstart\b", "0", re.sub(r"\bend\b", f"{length / 1000:.3f}", given)))
+    a, b = read(given, length) or when(given)
     if a == b:
         raise SystemExit(f"A stretch needs a start and an end, such as 0:10-0:45, not {given}.")
     return within(a, b, length)
