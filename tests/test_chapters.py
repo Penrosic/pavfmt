@@ -67,6 +67,11 @@ def test_a_video_under_half_a_minute_has_none(tmp_path):
     assert chapters(timeline(talk(BREAD, 0, 5), 20_000)) == ""
 
 
+def test_no_more_chapters_are_asked_for_than_have_room():
+    assert "Choose 3, where" in chapters(timeline(talk(BREAD, 0, 5), 34_000))
+    assert "Choose about 4, no more than 5, where" in chapters(timeline(talk(BREAD, 0, 5), 60_000))
+
+
 def test_hours_stand_in_every_time_of_a_video_that_has_one():
     told = rows(timeline(talk(BREAD, 0, 950), 3_800_000))
     assert "0:00:00" in told and all(time.count(":") == 2 for time in told) and len(told) < 140
