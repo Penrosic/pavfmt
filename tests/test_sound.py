@@ -569,6 +569,19 @@ def test_a_shape_is_named_only_when_the_sound_names_bear_it_out(monkeypatch, sha
     assert one["shape"] == told and [name for name, _ in one["names"]] == list(heard) and "labels" not in one  # to be asked for, not to be told
 
 
+def test_what_sets_in_again_and_again_is_a_drum_of_the_music():
+    rng, power = np.random.default_rng(5), np.full((4800, 64), 1e-7)  # 24 s, a row every 5 ms
+    power *= rng.uniform(0.5, 2, power.shape)
+    kick, click = np.zeros(64), np.zeros(64)
+    kick[:12], click[40:60] = 1e-3, 1e-4
+    for i in range(40, 4800, 100):
+        power[i : i + 30] += kick * rng.uniform(0.6, 1.6) * np.geomspace(1, 1e-3, 30)[:, None][: len(power) - i]
+    for i in (460, 1310, 2290, 3070, 3390, 4460):  # the same click at six texts
+        power[i : i + 6] += click
+    drums = sound.comes_back(power, [5.0 * 1540, 5.0 * 2290])
+    assert list(drums) == [True, False]
+
+
 @pytest.mark.parametrize("beside", (False, True))
 def test_sounds_that_may_be_syllables_are_told_as_one_gap(monkeypatch, beside):
     x, t = 0.001 * np.random.default_rng(12).standard_normal(8 * RATE), np.arange(RATE // 10) / RATE

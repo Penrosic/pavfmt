@@ -527,6 +527,30 @@ def find_effects(job: Job, whole: np.ndarray, heard: Heard, down: np.ndarray | f
             if share > 0.35 if f["shape"] == "whoosh" else share < 0.8:
                 f["shape"] = "other"
         f["towers"] = f["music"] and f["talk"] <= 0.3 and f["sure"] < SURE and towers(power, f) > 2.5
+    asked = [f for f in found if f["music"] and f["talk"] <= 0.3 and (f["sure"] >= SURE or f["towers"])]
+    for f, drum in zip(asked, comes_back((left + right) / 2, [f["start"] for f in asked])):
+        if drum and f["shape"] != "riser":  # that one creeps in
+            f["sure"], f["towers"] = 0.0, False
+    return found
+
+
+def comes_back(power: np.ndarray, starts: list[float]) -> list[bool]:
+    """Whether the energy that is new at each of `starts` sets in again and again, at least every 2.5 s within 20 s on both sides: a drum, or a note of a loop."""
+    if not starts:
+        return []
+    sums, rows = np.cumsum(np.pad(power, ((1, 0), (0, 0))), 0, dtype=np.float64), np.arange(len(power))
+    after, before = (sums[np.minimum(rows + 12, len(power))] - sums[rows]) / 12, (sums[rows] - sums[np.maximum(rows - 8, 0)]) / 8
+    new = np.maximum(after - before, 0)
+    level, shape = db(new.sum(1) + 1e-12), new**0.3
+    shape /= np.linalg.norm(shape, axis=1, keepdims=True) + 1e-9
+    found = []
+    for start in starts:
+        at = round(start / STEP)
+        at = max(range(max(at - 4, 0), min(at + 5, len(power))), key=lambda i: level[i])
+        low, high = max(at - 4000, 0), min(at + 4000, len(power))
+        alike = (shape[low:high] @ shape[at] > 0.9) & (np.abs(level[low:high] - level[at]) < 6)
+        alike[max(at - low - 16, 0) : at - low + 16] = False
+        found.append(len(runs(bridged(alike, 14))) >= max(8, 0.4 * (high - low) * STEP / 1000))
     return found
 
 
