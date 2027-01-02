@@ -34,8 +34,11 @@ LITTLE = set(
     de des les le dans elle et qui c'est je du""".split()  # not "die die", "vous vous", "no no": these are said twice and meant
 )
 CLOSE = set("you it this that is are was were her".split())  # with a comma behind them they may end one thought and begin the next: if you want it, it is yours
-LEAD = JOIN | set("that if when while as then than what how where why now who which well yeah".split())  # behind these a thought begins: now that it, it is ours
+LEAD = JOIN | set("that if when while as then than what how where why now who which well yeah cuz cause".split())  # behind these a thought begins: now that it, it is ours
 SHORTENED = set("i he she it we they there".split())  # "you" and "that" may end one thought and begin the next: I told you you're late
+SUPPOSE = set("think suppose hope guess bet wish".split())  # what follows is a thought of its own, and never an "it" or "there" that ends this one
+HELPS = set("am is are was were do does did have has had can could will would shall should may might must than".split())  # so do I, older than he: with these a thought may end
+WHAT = set("what all who where how why whatever".split())
 TWICE = set("blah die das sie muy vous nous très ça very really so no yes yeah that had much many more long far bye ha go come knock well now there okay never again on".split())  # often said twice and meant
 REMARK = re.compile(
     r"\b(let me (?:just )?(?:(?:do|try|say|start|take) (?:that|this|it|again|over)|redo)|start (?:(?:that|this|it) )?(?:again|over)|(?:do|try|say|take) (?:that|it|this|that one|this one) again|try again|one more time|once more|again from the top|from the top"
@@ -112,6 +115,11 @@ class Line:
         same = one in SHORTENED and two.startswith(f"{one}'") and self.words[at]["data"].get("speaker") == self.words[at + 1]["data"].get("speaker")
         return same and not self.ends(at) and (one == "i" or self.words[at]["data"]["text"][-1].isalnum())
 
+    def named(self, at: int) -> bool:
+        """Whether this "is" ends what the sentence is about: what it was was a mistake."""
+        since = next((k + 1 for k in range(at - 1, max(-1, at - 9), -1) if self.ends(k)), max(0, at - 8))
+        return self.said[at] in ("is", "was", "are", "were") and not WHAT.isdisjoint(self.said[since:at])
+
     def text(self, a: int, b: int) -> str:
         return " ".join(w["data"]["text"] for w in self.words[a:b])
 
@@ -142,7 +150,9 @@ class Line:
     def judge(self, at: int, again: int) -> tuple[str, bool] | None:
         """What the words from `at` to `again` are, when those from `again` on say them once more, and whether that is sure."""
         if self.shortened(at):
-            return "stutter", True
+            one, led = self.said[at], self.said[at - 1] if at else ""
+            opens = self.begins(at) or led in LEAD | SUPPOSE or led == one
+            return "stutter", opens or one not in ("it", "there") and led not in HELPS
         end = self.remark(at, again)
         first, mark = self.said[at:end], self.words[end - 1]["data"]["text"][-1]
         size, later = len(first), self.said[again : again + end - at + 3]
@@ -162,7 +172,8 @@ class Line:
         if size == 1:
             if first[0] in LITTLE and not whole:
                 thrice = first[0] in (self.said[again + 1 : again + 2] + self.said[max(0, at - 1) : at])
-                return "stutter", mark not in ",;:" or first[0] not in CLOSE or thrice or self.begins(at) or self.said[at - 1] in LEAD
+                opens = thrice or self.begins(at) or self.said[at - 1] in LEAD
+                return "stutter", opens or mark not in ",;:" and first[0] != "her" and not self.named(at) or first[0] not in CLOSE
             return ("stutter", False) if mark.isalnum() and len(first[0]) > 2 and first[0].isascii() and first[0] not in TWICE else None
         if mark.isalnum() and first[-1] in JOIN and not halted:
             return None  # six over twelve and six over twelve is a half

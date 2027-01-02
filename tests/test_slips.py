@@ -62,6 +62,17 @@ def test_a_short_form_that_begins_something_new_is_none(text):
     assert [kind for kind, *_ in told(text) if kind != "filler"] == []
 
 
+@pytest.mark.parametrize("text", ["When you get there there's a little bridge.", "If you want it it's yours.", "We were moved by it it's true.", "So do I I'm afraid.",
+                                  "What it was was a mistake.", "All he wanted to know is is that so.", "I asked her her name."])
+def test_where_the_words_before_may_end_a_thought_it_is_asked(text):
+    assert [(kind, sure) for kind, _, sure in told(text)] == [("stutter", False)]
+
+
+@pytest.mark.parametrize("text", ["As long as we we're together it works.", "I think it it's open.", "We hope that there there's room.", "And it it it's still wet.", "Her sister said she she'd come.", "What a day. It was was cold.", "And her her brother came."])
+def test_where_they_cannot_it_is_sure(text):
+    assert [(kind, sure) for kind, _, sure in told(text)] in ([("stutter", True)], [("stutter", True)] * 2)
+
+
 @pytest.mark.parametrize("text", ["They live on, on the hill.", "And now that it, it seems to work.", "He said this, this, this is mine.", "So you, you go home."])
 def test_a_small_word_that_can_only_begin_something_is_a_slip_in_spite_of_its_comma(text):
     found = told(text)
