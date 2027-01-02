@@ -1423,6 +1423,15 @@ def test_a_doubtful_move_has_no_exact_figures_and_a_sure_one_keeps_them():
     assert "x2.83" in brief.around(timeline([*SHOTS, event("move", 1200, 1800, **data) | {"conf": 0.7}]), 1200, 1800)
 
 
+def test_the_first_lines_of_a_video_are_its_size_and_what_was_counted_however_many_cuts_it_has():
+    shots = [event("shot", 1000 * n, 1000 * n + 1000, id=f"S0{n + 1}", n=n + 1) for n in range(3)]
+    made = timeline([*shots, *(event("cut", 1000 * n, id=f"cut{n}", frame=25 * n) for n in (1, 2))])
+    size, counted = brief.Brief(made, [], 10**6, 0, 3000).facts()  # `report` and `ask` take them one by one
+    assert size.startswith("3.00 s") and counted.startswith("Counted: 3 shots (2 hard cuts")
+    text = brief.render(made, [])
+    assert text.index("Counted: ") < text.index("Hard cuts at 1.00, 2.00.") < text.index("## How to read this")
+
+
 def test_facts_a_viewer_notices_are_told():
     cards = [event("appear", 1000 + 80 * k, 1080 + 80 * k, id=f"a{k}", box=[40 * k, 100, 38, 60], style="wipe", direction="right", series=[k + 1, 4], gap=80) for k in range(4)]
     title = event("text", 1200, 2800, "text", text="Slowly", role="title", enter="fade", exit="fade", enter_ms=600, exit_ms=120)

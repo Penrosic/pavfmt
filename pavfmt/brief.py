@@ -594,8 +594,7 @@ class Brief:
         if "shots" in has:
             cuts = {round(e["start"]) for e in self.of("cut")}
             joined = sum(s["start"] > self.start + 1 and round(s["start"]) not in cuts for s in self.shots)
-            # one change of shot can be a fade out and a fade in, with black between them
-            between = [e for e in self.of("transition") if any(s["start"] > self.start + 1 and e["start"] - 600 <= s["start"] <= e["end"] + 600 for s in self.shots)]
+            between = self.between()
             alone = [e for e in self.of("transition") if e not in between]
             maybe = sum(e["data"]["what"] == MAYBE for e in self.of("gap"))
             counts.append(f"{many(len(self.shots), 'shot')} ({counted(self.of('cut'), 'hard cut')}{f', {maybe} more may be cuts' * bool(maybe)}, {many(joined, 'other join')}{', unsure ones among them' if any(map(doubt, between)) else ''})")
@@ -626,13 +625,15 @@ class Brief:
         if has & {"sound", "heard"} and s["sound"]:
             quiet = max(self.of("silence"), key=lambda e: e["end"] - e["start"], default=None)
             counts.append(f"longest silence {(quiet['end'] - quiet['start']) / 1000:.2f} s, from {clock(quiet['start'])}" if quiet else "never silent")
-        lines.append("Counted: " + " · ".join(counts) if counts else "Nothing could be measured.")
-        if "shots" in has:
-            lines += [" ".join(rows)] if (rows := self.joined(between)) else []
-        return lines
+        return [*lines, "Counted: " + " · ".join(counts) if counts else "Nothing could be measured."]
 
-    def joined(self, joins: list[dict]) -> list[str]:
+    def between(self) -> list[dict]:
+        """The joins that lead from one shot to another: a fade out and a fade in, with black between them, are one change."""
+        return [e for e in self.of("transition") if any(s["start"] > self.start + 1 and e["start"] - 600 <= s["start"] <= e["end"] + 600 for s in self.shots)]
+
+    def joined(self) -> list[str]:
         """Where one shot becomes another, all in one place, to be counted and copied."""
+        joins = self.between() if "shots" in self.measured else []
         cuts, maybe = self.of("cut"), [e for e in self.of("gap") if e["data"]["what"] == MAYBE]
         if not 2 <= len(cuts) + len(maybe) + len(joins) <= LISTED:
             return []
@@ -1596,7 +1597,7 @@ def _write(timeline: dict, findings: list[dict], detail: int, part: int | None =
     usual = f"Unless told otherwise: {', '.join(b.usual.values())}.\n" if b.usual else ""
     b.body = "" if b.overview else "## Timeline\n" + usual + "\n".join(b.block(s) for s in b.told_shots)
     how = (b.how_quick() if b.quick else b.how()) + ("\n- This is the overview. Find the moment under Parts, then open that part and the picture that shows the moment, both in one step." if b.overview else "")
-    out = [title, "\n".join(filter(None, [b.about(), *b.facts(), b.quick and b.quick_look(), b.reading()])), "## How to read this\n" + how]
+    out = [title, "\n".join(filter(None, [b.about(), *b.facts(), " ".join(b.joined()), b.quick and b.quick_look(), b.reading()])), "## How to read this\n" + how]
     out += [f"## Pictures\n{files}"] if (files := b.files()) else []
     out += ["## Who is who\n" + "\n".join(w)] if (w := b.who_is_who()) else []
     out += ["## Across shots\n" + "\n".join(w)] if (w := b.whole()) else []
