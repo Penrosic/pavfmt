@@ -313,8 +313,8 @@ def test_a_quiet_sound_under_a_voice_in_a_soft_part_is_heard_and_what_is_left_of
     left = np.zeros(len(t))
     left[part] = 0.6 * voice[part]
     assert over_music(monkeypatch, x, words, voice - left) == []
-    for seconds, heard in ((0.2, []), (0.7, [10000])):  # what is no longer than a syllable nobody can tell from one
-        noise, y = 0.06 * np.random.default_rng(4).standard_normal(int(seconds * RATE)), x.copy()
+    for loud, heard in ((0.02, []), (0.08, [10000])):  # a soft one nobody can tell from a syllable
+        noise, y = loud * np.random.default_rng(4).standard_normal(RATE // 5), x.copy()
         y[10 * RATE : 10 * RATE + len(noise)] += noise
         assert [round(f["start"], -2) for f in over_music(monkeypatch, y, words, voice)] == heard
 
@@ -467,15 +467,15 @@ def test_a_drummer_who_keeps_no_time_makes_no_effects():
     assert [f for f in sound.find_effects(without_beats(), both(x), heard) if f["sure"] >= sound.SURE] == []
 
 
-@pytest.mark.parametrize("said", (True, False))
-def test_a_sound_inside_a_word_may_be_that_word_and_beside_it_it_is_a_sound(monkeypatch, said):
+@pytest.mark.parametrize("loud, said, told", ((0.25, True, [False]), (0.25, False, [False]), (0.08, True, [True]), (0.02, True, [])))
+def test_a_sound_inside_a_word_is_told_by_how_far_it_stands_out(monkeypatch, loud, said, told):
     t = np.arange(16 * RATE) / RATE
     voice = 0.1 * sum(np.sin(2 * np.pi * 140 * k * t) / k for k in range(1, 7)) * ((t > 6) & (t < 9))
     hiss = slice(int(7.4 * RATE), int(7.6 * RATE))
     x = song() + voice
-    x[hiss] += 0.25 * hearing.filtered(np.random.default_rng(21).standard_normal(RATE // 5), hearing.butterworth(4000, None, 2)) * np.hanning(RATE // 5)
-    found = [f for f in over_music(monkeypatch, x, ((6000, 9000),) if said else (), voice) if abs(f["peak"] - 7500) < 100]
-    assert len(found) == (not said)
+    x[hiss] += loud * hearing.filtered(np.random.default_rng(21).standard_normal(RATE // 5), hearing.butterworth(4000, None, 2)) * np.hanning(RATE // 5)
+    found = over_music(monkeypatch, x, ((6000, 9000),) if said else (), voice)
+    assert [f["doubt"] for f in found if abs(f["peak"] - 7500) < 100] == told
 
 
 @pytest.mark.parametrize("again", (False, True))
@@ -572,7 +572,37 @@ def test_a_shape_is_named_only_when_the_sound_names_bear_it_out(monkeypatch, sha
     assert one["shape"] == told
 
 
+@pytest.mark.parametrize("beside", (False, True))
+def test_sounds_that_may_be_syllables_are_told_as_one_gap(monkeypatch, beside):
+    x, t = 0.001 * np.random.default_rng(12).standard_normal(8 * RATE), np.arange(RATE // 10) / RATE
+    for at in (2.2, 4.2):  # as a p on the microphone
+        x[int(at * RATE) : int(at * RATE) + len(t)] += 0.3 * np.sin(2 * np.pi * 90 * t) * np.exp(-25 * t)
+    events = [Event("voice", "word", a + 3000 * beside, a + 700 + 3000 * beside) for a in ((1000, 2000, 3000, 4000) if not beside else (2500, 3400))]
+    made = SimpleNamespace(audio=both(x), mono16=np.zeros(8 * 16000), media=SimpleNamespace(duration_ms=8000), events=[], absent=[], warnings=[], once=lambda f: {} if f is sound.ahead else np.zeros(len(x), np.float32))
+    made.of = lambda *kinds: [e for e in events if e.kind in kinds]
+    for name in ("name_effects", "ambience", "overheard"):
+        monkeypatch.setattr(sound, name, lambda *_: [])
+    sound.run(made)
+    gaps = [(round(e.start, -2), round(e.end, -2), e.data["what"]) for e in made.events if e.kind == "gap"]
+    assert gaps == ([] if beside else [(2200, gaps[0][1], "2 short sounds under the words: effects or syllables, not told")])
+
+
+def test_what_is_heard_in_a_place_is_named_when_the_namer_is_sure(monkeypatch):
+    names = ["Music", "Cymbal", "Scary music", "Speech", "Typing", "Computer keyboard", "Pump", "Whoosh", "Chatter", "Laughter", "Giggle", "Chuckle", "Snicker"]
+    monkeypatch.setattr(sound.hearing, "names", lambda: names)
+    scores = np.zeros((20, len(names)))
+    hear = lambda name, a, b, score: scores.__setitem__((slice(a, b), names.index(name)), score)
+    hear("Typing", 2, 6, 0.8), hear("Computer keyboard", 2, 6, 0.7), hear("Pump", 9, 10, 0.45), hear("Whoosh", 12, 14, 0.9), hear("Chatter", 15, 18, 0.7)
+    words = [Event("voice", "word", 15000, 20000)]
+    asked = SimpleNamespace(once=lambda _: (np.arange(20), scores), of=lambda *kinds: words)
+    assert list(sound.overheard(asked)) == [(3000, 7000, "Typing", 0.8), (10000, 11000, "Pump", 0.45)]  # one name for one sound, and what an effect tells is left to it
+    scores[:] = 0
+    hear("Laughter", 5, 7, 0.3), hear("Giggle", 5, 7, 0.3), hear("Chuckle", 5, 7, 0.3)
+    assert [(name, round(sure, 2)) for *_, name, sure in sound.overheard(asked)] == [("Laughter", 0.66)]  # three that say the same
+
+
 def test_a_long_sound_is_worked_through_in_stretches_that_meet(monkeypatch):
+    monkeypatch.setattr(sound, "overheard", lambda _: [])
     parts = sound.stretches(7_200_123)
     assert [p.first for p in parts[1:]] == [p.last for p in parts[:-1]] and (parts[0].first, parts[-1].last) == (0, 7_200_123)
     rng = np.random.default_rng(12)
@@ -583,7 +613,7 @@ def test_a_long_sound_is_worked_through_in_stretches_that_meet(monkeypatch):
 
     def told(cuts):
         monkeypatch.setattr(sound, "stretches", lambda _: [sound.Stretch(*c) for c in cuts])
-        made = SimpleNamespace(audio=both(x), mono16=np.zeros(24 * 16000), media=SimpleNamespace(duration_ms=24000), events=[], absent=[], once=lambda f: {} if f is sound.ahead else f(made))
+        made = SimpleNamespace(audio=both(x), mono16=np.zeros(24 * 16000), media=SimpleNamespace(duration_ms=24000), events=[], absent=[], warnings=[], once=lambda f: {} if f is sound.ahead else f(made))
         events = [Event("music", "beat", 500.0 * i, 500.0 * i, data={"down": i % 4 == 0}) for i in range(32)] + [Event("music", "music", 0, 16000)]
         made.of = lambda *kinds: [e for e in events if e.kind in kinds]
         monkeypatch.setattr(sound, "ambience", lambda *_: [])

@@ -46,10 +46,12 @@ def test_a_thing_that_is_unsure_is_marked_and_not_told_with_a_question_mark():
 
 def test_a_sound_without_a_shape_is_told_by_the_name_it_may_have_and_then_by_its_pitch():
     groan = event("effect", 100, 300, "sound", shape="other", band=[110, 1530], level=10, labels=[["Groan", 0.67], ["Wood", 0.4], ["Oink", 0.1]])
-    birds = event("ambience", 1000, 2000, "sound", labels=[["Bird", 0.42]])
-    first, second = rows([groan, birds])
+    birds = event("ambience", 1000, 2000, "sound", labels=[["Bird", 0.42]], level=-40)
+    crowd = event("ambience", 2100, 2900, "sound", labels=[["Applause", 0.7]])
+    first, second, third = rows([groan, birds, crowd])
     assert (first["q"], first["s"], first["m"]) == (1, "groan", "67% sure, or wood 40% sure, 110 to 1530 Hz, 10 dB over the rest")
     assert (second["q"], second["s"], second["m"]) == (1, "bird in the background", "42% sure")
+    assert (third["s"], third["m"]) == ("applause", "70% sure")
 
 
 def test_a_kind_of_event_the_page_does_not_know_is_shown_plainly():

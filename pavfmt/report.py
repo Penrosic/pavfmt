@@ -31,7 +31,7 @@ LANES = {
     "sound": ("effect", "ambience", "duck", "silence", "fade_in", "fade_out"),
     "music": ("music", "section", "stop"),
 }
-ELSEWHERE = {"shot", "cut", "name", "word", "pause", "breath", "beat", "loudness", "ending", "pointer"}  # kinds the page tells in other ways, and where the mouse rested
+ELSEWHERE = {"shot", "cut", "name", "word", "pause", "beat", "loudness", "ending", "pointer"}  # kinds the page tells in other ways, and where the mouse rested
 TOLD = ("Who is who", "Across shots", "Unlike the rest", "Patterns", "None found", "Not known", "Limits")  # the parts of the brief that are not told moment by moment
 MOST = 400  # frames. Half an hour has about 340
 STEPS = 90_000  # of the loudness, at most
@@ -71,7 +71,7 @@ def row(b: Brief, lane: str, e: dict) -> dict:
         role = {"ui": "screen text", "scene": "in the scene"}.get(d.get("role"), d.get("role"))
         more = b.plain({**e, "data": d | {"role": role}}).removeprefix(f"“{d['text']}”") + b.look(e)
     elif lane == "sound" and d.get("shape", "other") == "other" and (names := b.apt(e)["data"].get("labels")):  # only a model's guess says what it is
-        found |= {"q": 1, "s": small(names[0]) + " in the background" * (kind == "ambience")}
+        found |= {"q": 1, "s": small(names[0]) + " in the background" * (kind == "ambience" and "level" in d)}
         rest = b.told({**e, "data": d | {"labels": []}}).removeprefix("sound of ").removeprefix("background: steady noise")
         more = ", ".join(filter(None, [*map(chance, names[:1]), *(f"or {small(x)} {chance(x)}".strip() for x in names[1:3]), rest]))
     elif lane == "other":

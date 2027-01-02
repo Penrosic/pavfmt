@@ -1035,6 +1035,14 @@ def test_how_a_number_was_said_is_told_unless_there_is_only_one_way():
     assert marked("13,", "thirteen") == "13,"
 
 
+def test_a_sound_without_a_proven_name_is_told_by_what_was_measured():
+    knock = event("effect", 1000, 1080, "sound", shape="other", band=[200, 4000], level=12, sudden=True)
+    assert brief.tell(knock).startswith("short sudden sound of 200 to 4000 Hz")
+    assert brief.tell(knock | {"end": 2500}).startswith("sound of 200 to 4000 Hz")
+    place = event("ambience", 1000, 6000, "sound", labels=[["Typing", 0.79]])
+    assert brief.tell(place) == "heard here: Typing~0.79" and brief.tell(event("ambience", 0, 9000, "sound", level=-40)) == "background: steady noise"
+
+
 def test_a_sound_that_is_used_again_is_told_as_one():
     pops = [event("effect", t, t + 50, "sound", id=f"e{t}", shape=shape, same=same) for t, shape, same in ((100, "pop", 1), (900, "pop", 1), (1500, "click", 2), (1700, "click", 2), (2200, "pop", 1))]
     assert "- The same sound each time: pop 0.10, 0.90, 2.20.\n" in brief.render(timeline([*SHOTS, *pops]), [])

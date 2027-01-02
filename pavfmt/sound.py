@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterator
 from dataclasses import replace
 from itertools import pairwise
 from types import SimpleNamespace
@@ -10,7 +11,7 @@ from typing import NamedTuple
 import cv2
 import numpy as np
 
-from . import hearing, music
+from . import hearing, models, music
 from .core import Event, Job
 from .hearing import RATE, bridged, db, highest_near, levels, mean_near, rank_near, runs
 from .media import room
@@ -19,16 +20,24 @@ STEP = 5  # ms between rows of the spectrum effects are found in
 LEFT = 0.03  # share of the voice's power that may stay behind when it is taken out
 CLEAR = 1.4  # dB a fade may be off its ramp and still leave no doubt
 SURE = 0.7  # effects are reported from here on: on mixes with known effects this kept 94 % of the real ones and 92 % of what it kept was real
-SYLLABLE = 400  # ms: inside a word, 35 of 36 sounds that were only the voice were shorter, and 9 of 11 real ones longer
+SYLLABLE = 400  # ms, hardly any lasts longer
+# dB: inside a word, what stands so far over its bed (and a quarter of what it is louder than the track) is a sound of its own, from the first on maybe, from the
+# second on surely. Learned from 215 sounds laid into the words of 20 real talking clips, against all their syllables: right 9 in 10, and 19 in 20.
+APART = (24, 32)
 GROUPS = ((0, 160), (160, 700), (700, 3000), (3000, 20000))  # Hz: a sound may fill only one of these
 OCTAVES = 160 * 2 ** (np.arange(11) / 2)  # Hz: from where to twice as high
 # Names that say nothing about an effect. The tagger lists all of music in one block, bells and gongs included.
 DULL = ["Speech", "Male speech", "Female speech", "Conversation", "Narration", "Speech synthesizer", "Silence", "Sound effect", "Inside", "Outside", "Vehicle", "Sine wave", "Field recording", "Noise", "Effects unit"]
+DULL += ["Echo", "Reverberation", "Throbbing", "Hum", "Static", "White noise", "Pink noise", "Distortion", "Pulse", "Vibration", "Harmonic", "Cacophony", "Radio", "Television", "Mantra", "Chant", "Heart sounds", "Heart murmur", "Environmental noise", "Rumble", "Clicking"]
 MUSIC_BLOCK = ("Music", "Scary music")
 RINGING = ["Bell", "Church bell", "Jingle bell", "Bicycle bell", "Tuning fork", "Chime", "Wind chime", "Gong", "Cymbal", "Glockenspiel", "Tubular bells"]
 # Names that settle a shape the measurements leave open.
 TELLS = {"Whoosh": "whoosh", "Thump": "impact", "Boom": "impact", "Explosion": "impact", "Slam": "impact", "Bang": "impact", "Plop": "pop", "Tick": "click"}
 TELLS |= dict.fromkeys(RINGING[:6] + ["Ding", "Ping", "Beep", "Doorbell", "Ding-dong"], "tone")
+
+# Names that say the same of a place, and those that are only somebody who speaks while there are words.
+ALIKE = {"Laughter": ("Laughter", "Giggle", "Chuckle", "Snicker", "Belly laugh"), "Applause": ("Applause", "Clapping", "Cheering")}
+SPEAKERS = ("Chatter", "Hubbub", "Babbling", "Whispering", "Shout", "Yell", "Screaming", "Children shouting", "Groan", "Sigh", "Breathing", "Gasp")
 
 # What a shape must also be heard as to be told, and from which score on: what only looks like a whoosh may be typing, and like a pop a knock.
 PROOF = {"whoosh": ("Whoosh", 0.05), "pop": ("Plop", 0.3)}
@@ -456,7 +465,7 @@ def find_effects(job: Job, whole: np.ndarray, heard: Heard, down: np.ndarray | f
     power = cv2.blur((left + right) / 2, (3, 3), borderType=cv2.BORDER_REPLICATE)
     talk = np.zeros(len(power), bool)
     for w in words:
-        talk[max(0, int((w.start - 60) / STEP)) : int((w.end + 80) / STEP)] = True
+        talk[max(0, int((w.start - 120) / STEP)) : int((w.end + 120) / STEP)] = True  # its last s may sound on
     playing, music = np.zeros(len(power), bool), job.of("music")
     for m in music:
         playing[int(m.start / STEP) : int(m.end / STEP)] = True
@@ -499,6 +508,9 @@ def find_effects(job: Job, whole: np.ndarray, heard: Heard, down: np.ndarray | f
                 found.append(one)
     for f in found:
         f["sure"] = trust(f)
+        f["hidden"] = False
+        if f["talk"] > 0.3:
+            among_words(f)
     found = one_each(found)
     settle(found, len(power) * STEP)
     for f in found:
@@ -696,10 +708,22 @@ def trust(s: dict) -> float:
     """
     if s["talk"] > 0.3:
         own = s["like"] > (0.6 if s["loud"] < 0 else 0.8)  # just the voice's bands: somebody else speaks as well, or the room answers
-        score = 0 if own or s["end"] - s["start"] < SYLLABLE else 8 + 0.4 * s["over"] + 0.6 * s["level"] - 12 * s["like"]
+        score = 0 if own else 8 + 0.4 * s["over"] + 0.6 * s["level"] - 12 * s["like"]
     else:
         score = s["over"] - 1 + 4 * (s["steep"] > 9) - 4 * s["music"] + 0.3 * min(0, s["loud"] + 12)
     return float(np.clip(1 / (1 + np.exp((9.5 - score) / 1.8)), 0.02, 0.97))
+
+
+def among_words(s: dict) -> None:
+    """Settles what is heard inside a word, where most of it is that word: a syllable the enhancer left, another voice, or breath on the microphone at a p or t."""
+    length, apart = s["end"] - s["start"], s["over"] + 0.28 * min(s["loud"], 10)  # beside a voice alone everything is loud
+    voice, breath = s["like"] > 0.95, s["low"] > 0.5 and length < 200
+    if apart >= APART[1] and not voice and not breath:
+        s["sure"], s["doubt"] = 0.97, s["like"] > 0.8 or s["start"] < 50
+    elif apart >= APART[0] and not voice and not breath or length >= SYLLABLE and s["sure"] >= SURE:
+        s["sure"], s["doubt"] = max(s["sure"], SURE), True
+    else:
+        s["hidden"], s["sure"] = s["sure"] >= SURE, 0.0
 
 
 def band_level(mono: np.ndarray, low: float, high: float) -> np.ndarray:
@@ -771,7 +795,7 @@ def measure(mono, left, right, voice, power, bed, over, centres, a: int, b: int,
     if row["shape"] == "riser" and row["climb"] < 4:
         row["shape"] = "other"  # its loudest moment is its last, and that is all
     row["band"] = [int(round(x, -1)) for x in centres[row["bands"] > 0.1 * row["bands"].max()][[0, -1]]]
-    row["doubt"] = start < 50 or row["talk"] > 0.3  # what is heard inside a word is mostly that word: a breath at a p or t, a syllable the enhancer left
+    row["doubt"] = start < 50
     if row["shape"] == "riser":
         first, before = foot(power, bed, use, int(start / STEP), a + p)
         row["start"], row["earlier"] = first * STEP, round(before * STEP)  # not in `err`: its end, by which it is placed, is exact
@@ -855,14 +879,14 @@ def name_effects(found: list[dict], mono16: np.ndarray, words: list[Event]) -> N
         if f["talk"] > 0.3 and score[shout].max(initial=0) > 0.3:  # a word that is drawn out
             f["sure"] *= 0.5
         gain = np.where(dull, 0, score - np.maximum(old - 0.02, 0))
-        best = [i for i in gain.argsort()[::-1][:2] if gain[i] > 0.12]
+        best = [i for i in gain.argsort()[::-1][:2] if gain[i] > 0.2]
         f["labels"] = [[names[i], round(float(score[i]), 2)] for i in best]
         f["names"] = [[names[i], round(float(score[i]), 3)] for i in np.where(dull, 0, score).argsort()[::-1][:10] if score[i] >= 0.005]  # to be asked for, not to be told
-        told = next((TELLS[names[i]] for i in best if names[i] in TELLS and gain[i] > 0.2), None)
+        told = next((TELLS[names[i]] for i in best if names[i] in TELLS), None)
         if told and (f["shape"] == "other" or {f["shape"], told} in ({"pop", "click"}, {"pop", "tone"}, {"impact", "tone"}) and gain[best[0]] > 0.4):
             f["shape"] = told
         name, least = PROOF.get(f["shape"], ("Whoosh", 0))
-        if score[names.index(name)] < least or f["shape"] in ("whoosh", "impact") and not told and any(gain[i] > 0.2 for i in best):
+        if score[names.index(name)] < least or f["shape"] in ("whoosh", "impact") and not told and best:
             f["shape"] = "other"
 
 
@@ -953,9 +977,33 @@ def ambience(job: Job, rest: np.ndarray, found: list[dict]) -> list[tuple[float,
                 names = hearing.names()
                 score[plain_names(names) | np.isin(names, VAGUE)] = 0
                 pitch = steady_pitch(still)
-                data["labels"] = [f"steady tone at {pitch} Hz"] if pitch else [[names[i], round(float(score[i]), 2)] for i in score.argsort()[::-1][:2] if score[i] > 0.1]
+                data["labels"] = [f"steady tone at {pitch} Hz"] if pitch else [[names[i], round(float(score[i]), 2)] for i in score.argsort()[::-1][:2] if score[i] > 0.3]
             out.append((a * 10.0, b * 10.0, data))
     return out
+
+
+def overheard(job: Job) -> Iterator[tuple[float, float, str, float]]:
+    """Start, end, name and score of what anybody would hear at once in a place: typing, an engine, applause. The times are good to a second or so.
+
+    Held against what is seen at that moment in known videos, no name from 0.6 on was plainly wrong, and a few were from 0.4 on.
+    """
+    starts, scores = job.once(hearing.over_time)
+    names, scores = hearing.names(), scores.copy()
+    for name, same in ALIKE.items():
+        same = [names.index(n) for n in same if n in names]
+        if same and name in names:
+            together = 1 - np.prod(1 - scores[:, same], axis=1)
+            scores[:, same] = 0
+            scores[:, names.index(name)] = together
+    skip, words = plain_names(names) | np.isin(names, [*VAGUE, *TELLS]), job.of("word")
+    told: list[tuple[float, float]] = []
+    for i in sorted(np.flatnonzero(~skip & (scores.max(0, initial=0) >= 0.4)), key=lambda i: -scores[:, i].max()):
+        for a, b in runs(scores[:, i] > 0.25):
+            sure, start, end = float(scores[a:b, i].max()), 1000.0 * (starts[a] + 1), 1000.0 * (starts[b - 1] + 2)  # the middle of its 3 s
+            busy = names[i] in SPEAKERS and any(w.start < end and w.end > start for w in words)
+            if sure >= 0.4 and not busy and not any(min(end, d) - max(start, c) > 0.5 * (end - start) for c, d in told):
+                told.append((start, end))
+                yield start, end, names[i], sure
 
 
 def ahead(job: Job) -> dict:
@@ -1012,11 +1060,18 @@ def run(job: Job) -> None:
     minutes = [slice(i, i + PART) for i in range(0, len(sound), PART)]
     for a, b, data in ambience(job, np.concatenate([levels(sound[m] - spoken[m, None]) for m in minutes]), found):
         add("ambience", a, b, 0.7, 250, "level without the voice, sound names", **data)
+    known = [(e.start, e.end, [x[0] for x in e.data.get("labels") or []]) for e in job.of("ambience")]
+    for a, b, name, sure in models.unless_missing(job.warnings, "What is heard in a place was not named", lambda: list(overheard(job))) or ():
+        if not any(start < b and end > a and name in names for start, end, names in known):
+            add("ambience", a, b, 0.8 if sure >= 0.6 else 0.5, 1000, "sound names", labels=[[name, round(sure, 2)]])
     kept = [f for f in found if f["sure"] >= SURE or f["towers"]]
     used_again([f for f in kept if not f["doubt"]])
     for f in kept:
-        data = {"shape": f["shape"], "onset": round(f["start"], 1), "peak": round(f["peak"], 1), "level": round(f["level"], 1), "pan": f["pan"]} | ({"band": f["band"]} if f["shape"] == "other" else {})
+        data = {"shape": f["shape"], "onset": round(f["start"], 1), "peak": round(f["peak"], 1), "level": round(f["level"], 1), "pan": f["pan"]} | ({"band": f["band"]} if f["shape"] == "other" else {}) | ({"sudden": True} if f["hit"] and f["shape"] == "other" else {})
         add("effect", f["start"], f["end"], min(f["sure"], 0.5) if f["doubt"] else 0.5 if f["towers"] else f["sure"], 5 if f["hit"] else 25, "sound over its bed", **data, **{k: f[k] for k in ("steady", "earlier", "same", "labels", "names") if f.get(k)})
+    if hidden := [f for f in found if f["hidden"]]:
+        what = f"{len(hidden)} short sound{'s' * (len(hidden) > 1)} under the words: effects or syllables, not told"
+        add("gap", hidden[0]["start"], max(f["end"] for f in hidden), 1, 0, "sound over its bed", what=what)
     if not kept:
         job.absent.append("sound effects")
     music.add_sections(job, lifted, voice, heard.centres)
