@@ -35,7 +35,7 @@ KINDS = {  # what is asked of each kind, and how many of them are counted in the
         "camera move",
     ),
     "flash": ("Does light fill the picture for a moment, and go again?", "flash", "flashes"),
-    "text": ("Does it read exactly this?", "text"),
+    "text": ("Does it read exactly this, letter by letter? If not, answer with what it reads: 4=KETTLE", "text"),
     "effect": (
         "Is there a sound of its own between the yellow marks, such as a click, a thing that is hit, a rustle, laughter or a crowd? Bright is loud, low notes are at the bottom. No, if it is the voice (stacked wavy lines; s and sh are clouds "
         "at the top, p and t thin upright lines in or before a word), a breath, or a note or drum of the music",
@@ -114,7 +114,8 @@ def ask(pack: Pack) -> str:
     cost = save(drawn(pack.timeline["source"], rows, strips(pack, rows, 2 * w)), file)
     lines = [f"{file} · {cost:,} tokens. Open it. The number of each strip stands on its left, time runs to the right.", *questions(rows)]
     rest = f"{min(rows)}-{max(rows)}" if more > 0 else "rest"
-    lines.append(f'Then, with your name: pavfmt answer PACK "{min(rows)} yes, {rest} no" --by MODEL')
+    text = next((f' "{n}=what it reads"' for n, e in rows.items() if e["kind"] == "text"), "")
+    lines.append(f'Then, with your name: pavfmt answer PACK "{min(rows)} yes, {rest} no"{text} --by MODEL')
     return "\n".join(lines + ([f"{more} more come after these: answer them, and ask again."] if more > 0 else []))
 
 
@@ -258,17 +259,23 @@ def heard(track: Track, e: dict, w: int, h: int) -> Image.Image:
 # The answers
 
 
-def answer(pack: Pack, said: str, by: str = "") -> str:
-    """Writes answers into the pack. A yes makes a line sure. A no takes it out, if it comes from a model that misses little."""
+def answer(pack: Pack, said: list[str], by: str = "") -> str:
+    """Writes answers into the pack. A yes makes a line sure. A no takes it out, if it comes from a model that misses little. `4=KETTLE` puts a text right."""
     with pack.lock():
         timeline = pack.timeline = pack._read()
         rows, all_ = left(timeline), doubts(timeline)
-        told = parsed(said, rows)
+        texts = {int(found[1]): found[2] for part in said if (found := re.fullmatch(r"\s*(\d+)\s*=\s*(\S.{,399})", part, re.S))}
+        if odd := [str(n) for n in texts if all_.get(n, {}).get("kind") != "text"]:
+            raise SystemExit(f"{listed(odd)} is no text. Write = only after the number of a text, such as 4=KETTLE.")
+        other = " ".join(part for part in said if "=" not in part)
+        told = dict.fromkeys(texts, "yes") | (parsed(other, rows, texts) if other.strip() or not texts else {})
         if strange := [str(n) for n in told if n not in all_]:
             raise SystemExit(f"There is no doubt {listed(strange)}. `pavfmt answer PACK` shows them with their numbers.")
         sure = bool(re.search(LARGE, by, re.I))
         done = {n: word for n, word in told.items() if n in rows and (sure or word == "yes" and rows[n]["kind"] != "effect")}
         if done:
+            for n in done.keys() & texts:
+                rows[n]["data"] |= {"text": " ".join(texts[n].split()), "misread": rows[n]["data"]["text"]}
             settle(timeline, [(rows[n], word, by) for n, word in done.items()])
             pack.save()
     kept = [n for n, word in told.items() if n in rows and n not in done]
@@ -278,7 +285,7 @@ def answer(pack: Pack, said: str, by: str = "") -> str:
     return "\n".join(lines)
 
 
-def parsed(said: str, rows: dict[int, dict]) -> dict[int, str]:
+def parsed(said: str, rows: dict[int, dict], given: dict[int, str] | None = None) -> dict[int, str]:
     """Numbers with a yes or a no after them, or before them: "3 7 yes, rest no", "yes: 3, 7. no: 1-6"."""
     found: dict[int, str] = {}
     waiting: list[int] = []
@@ -307,7 +314,7 @@ def parsed(said: str, rows: dict[int, dict]) -> dict[int, str]:
     if rest:
         if len(rows) > MOST:
             raise SystemExit(f"Not all {len(rows)} stand on one picture, so name the numbers you saw: \"3 7 yes, {min(rows)}-{list(rows)[MOST - 1]} no\"")
-        found |= {n: rest for n in rows if n not in found}
+        found |= {n: rest for n in rows if n not in found and n not in (given or {})}
     return found
 
 

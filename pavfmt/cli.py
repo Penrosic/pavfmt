@@ -60,6 +60,7 @@ pavfmt note PACK "what the video is" "S01 what is seen" "S02-S04 ..." "6.1-7.4 .
             nothing instead               what is still to be looked at; P3 for part 3 of a long video
 pavfmt answer PACK                        all that is measured but not sure, as one picture that asks for yes or no
             "3 7 yes, rest no" --by MODEL what you saw there: the brief is sure of it from then on, or leaves it out
+            "5=KETTLE"                    what a text reads that was misread
 pavfmt words PACK FILE ...                the user's own words: a script, subtitles or a list of names give the spelling, and it
                                           says what was not said; or typed: "Kettleby" "lumen fox -> Lumenvox"
 pavfmt steps VIDEO [--save FOLDER]        every slide, or state of a screen, once: a full-size PNG of each, and steps.md with what was said and done
@@ -663,7 +664,7 @@ def settled(args: list[str]) -> str:
     from . import doubts
 
     pack = Pack.open(a.pack)
-    return doubts.answer(pack, " ".join(a.said), a.by) if a.said else doubts.ask(pack)
+    return doubts.answer(pack, a.said, a.by) if a.said else doubts.ask(pack)
 
 
 def closest(pack: Pack, what: list[str]) -> Pack:

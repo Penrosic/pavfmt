@@ -39,12 +39,12 @@ def test_the_brief_offers_all_doubts_on_one_picture_with_its_price(open_):
 def test_each_doubt_has_a_number_that_stays_and_a_question(open_):
     told = doubts.ask(open_)
     assert "none: 1 1.00 · 2 1.60" in told and "3 tilts up, 1.40-2.00" in told and "4 “KETTLE”" in told and "music: 5 click, 1.00" in told
-    doubts.answer(open_, "3 no, 1 yes", "opus")
+    doubts.answer(open_, ["3 no, 1 yes"], "opus")
     assert list(doubts.left(Pack(open_.folder).timeline)) == [2, 4, 5]
 
 
 def test_a_yes_to_a_move_makes_its_way_sure_but_not_how_far(open_):
-    doubts.answer(open_, "3 yes", "haiku")
+    doubts.answer(open_, ["3 yes"], "haiku")
     text = (open_.folder / "brief.md").read_text("utf-8")
     assert "camera tilts up" in text and "tilts up?" not in text and "220 px" not in text
 
@@ -59,23 +59,23 @@ def test_a_change_in_one_corner_is_shown_larger(open_):
 
 def test_a_yes_to_a_cut_splits_the_shot_its_texts_and_the_counts(open_):
     assert "2 shots (2 hard cuts, 1 of them unsure, 1 more may be cuts" in open_.render()
-    doubts.answer(open_, "1 yes", "a small one")
+    doubts.answer(open_, ["1 yes"], "a small one")
     text = (open_.folder / "brief.md").read_text("utf-8")
     assert "3 shots (3 hard cuts, 1 of them unsure, 0 other joins)" in text
     assert "S01 0.00-1.00" in text and "S01b 1.00-1.60 · cut" in text and "not known" not in text
 
 
 def test_a_no_to_a_cut_joins_its_shots_and_leaves_their_names(open_):
-    doubts.answer(open_, "2 no", "claude-opus-5-6")
+    doubts.answer(open_, ["2 no"], "claude-opus-5-6")
     text = (open_.folder / "brief.md").read_text("utf-8")
     assert "S01 0.00-3.00 · S02 on the sheets is part of it" in text and "1 shot (" in text
 
 
 def test_a_no_and_a_yes_to_a_sound_count_only_from_a_reader_that_misses_little(open_):
-    told = doubts.answer(open_, "1 5 yes, rest no", "haiku")
+    told = doubts.answer(open_, ["1 5 yes, rest no"], "haiku")
     assert told.startswith("1 settled: 1 yes.") and "5, 2, 3 and 4 keep their `?`" in told
     assert "tilts up?" in (open_.folder / "brief.md").read_text("utf-8")
-    assert doubts.answer(open_, "5 yes, rest no", "opus").startswith("4 settled: 5 yes, 2 no, 3 no and 4 no.")
+    assert doubts.answer(open_, ["5 yes, rest no"], "opus").startswith("4 settled: 5 yes, 2 no, 3 no and 4 no.")
     found = Pack(open_.folder).timeline
     assert not any(e["kind"] in ("camera", "text") for e in found["events"]) and [a["by"] for a in found["answers"]] == ["haiku", *["opus"] * 4]
 
@@ -108,7 +108,7 @@ def test_answers_are_read_however_they_are_written(said, means):
 @pytest.mark.parametrize("said", ["3 7", "maybe 3", "rest", ""])
 def test_what_is_no_answer_changes_nothing(open_, said):
     with pytest.raises(SystemExit):
-        doubts.answer(open_, said, "opus")
+        doubts.answer(open_, [said], "opus")
     assert len(doubts.left(Pack(open_.folder).timeline)) == 5
 
 
@@ -125,15 +125,25 @@ def test_the_command(open_, capsys):
 def test_a_shot_that_was_split_off_can_be_written_about(open_):
     from pavfmt import notes
 
-    doubts.answer(open_, "1 yes", "opus")
+    doubts.answer(open_, ["1 yes"], "opus")
     assert notes.note(Pack(open_.folder), ["S01b the bar is white", "S01-S01b all grey"]).startswith("2 saved: S01b, S01-S01b")
     assert "saw: the bar is white" in (open_.folder / "brief.md").read_text("utf-8")
 
 
 def test_answers_hold_when_the_video_is_measured_again(open_):
     fresh = json.loads((open_.folder / "timeline.json").read_text("utf-8"))
-    doubts.answer(open_, "1 yes, rest no", "opus")
+    doubts.answer(open_, ["1 yes, rest no"], "opus")
     answers = Pack(open_.folder).timeline["answers"]
     doubts.again(fresh, answers)
     assert not doubts.left(fresh) and [e["id"] for e in fresh["events"] if e["kind"] == "shot"] == ["S01", "S01b"]
     assert sorted((a["said"], a["by"]) for a in fresh["answers"]) == [("no", "opus")] * 4 + [("yes", "opus")]
+
+
+def test_a_text_that_was_misread_is_put_right(open_):
+    with pytest.raises(SystemExit, match="1 is no text"):
+        doubts.answer(open_, ["1=KETTLE"], "opus")
+    told = doubts.answer(open_, ["4=The  blue KETTLE", "1 yes, rest no"], "opus")
+    assert told.startswith("5 settled: 4 yes, 1 yes, 2 no, 3 no and 5 no")
+    text = next(e for e in Pack(open_.folder).timeline["events"] if e["kind"] == "text")
+    assert (text["data"]["text"], text["data"]["misread"], text["conf"]) == ("The blue KETTLE", "KETTLE", 1.0)
+    assert "“The blue KETTLE”" in (open_.folder / "brief.md").read_text("utf-8")

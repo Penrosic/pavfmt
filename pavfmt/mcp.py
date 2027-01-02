@@ -343,7 +343,7 @@ TOOLS = {
         "What was measured but is not sure (cuts, camera moves, texts) as one picture that asks for yes or no. First without said, then with what you saw: the brief is right from then on. Worth it when a count matters.",
         {
             "video": VIDEO,
-            "said": text('By the numbers on the picture: "3 7 yes, rest no".'),
+            "said": several('By the numbers on the picture: "3 7 yes, rest no". What a misread text reads: "5=KETTLE".'),
             "--by": text("Which model you are."),
         },
         optional=("said",),
