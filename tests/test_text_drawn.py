@@ -203,3 +203,26 @@ def test_short_captions_that_follow_each_other_are_texts_of_their_own(moves):
 
     found = [(words, round(start / 40), round(end / 40)) for words, start, end, _ in told(draw, frames=110)]
     assert found == says
+
+
+class Foreign(Drawn):
+    """Makes other nonsense of every look at the large lettering, as a reader does that does not know the script."""
+
+    def read(self, crops, model):
+        return [(f"{7171 + 13 * int(crop.mean())}三{len(crop)}", 0.68, np.linspace(0.05, 0.95, 6)) if len(crop) > 40 else super(Foreign, self).read([crop], model)[0] for crop in crops]
+
+
+@pytest.mark.parametrize("typed", [False, True])
+def test_large_lettering_that_cannot_be_read_is_named_and_not_told_as_digits(typed):
+    def draw(image, i):
+        put(image, "HARBOUR NEWS", 40, 20)
+        if 20 <= i < 60:
+            for x in range(60, 60 + 24 * (min(6, (i - 17) // 3) if typed else 6), 24):
+                cv2.rectangle(image, (x, 90), (x + 18, 130), 220, 2)
+
+    job = film(draw)
+    found = text.texts(job, Foreign())
+    (line,), (gap,) = ([e for e in found if e.kind == kind] for kind in ("text", "gap"))
+    assert line.data["text"] == "HARBOUR NEWS" and "not read" in gap.data["what"]
+    x, y, w, h = gap.data["box"]
+    assert 800 <= gap.start <= 1200 and 2360 <= gap.end <= 2480 and abs(x - 60) < 8 and abs(y - 90) < 8 and abs(w - 138) < 16 and gap.start <= gap.data["best"] < gap.end

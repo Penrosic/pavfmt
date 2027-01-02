@@ -10,14 +10,14 @@ import copy
 import json
 import re
 from bisect import bisect_left, bisect_right
-from collections import Counter, deque
+from collections import Counter, defaultdict, deque
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field, replace
 from difflib import SequenceMatcher
 from functools import cache, cached_property, lru_cache, wraps
 from hashlib import sha256
-from itertools import takewhile
+from itertools import pairwise, takewhile
 from unicodedata import normalize
 
 import cv2
@@ -56,6 +56,7 @@ WIDE = "\u3040-\u30ff\u3400-\u9fff\uf900-\ufaff"  # scripts written without spac
 WORD = re.compile(rf"[{WIDE}]|[^\s{WIDE}]+")
 NUMBER = re.compile(r"\d(?:[\d.,:]*\d)?")
 FORM = re.compile(r"\d+([.,]\d+)?|\d{1,3}([.,]\d{3})+([.,]\d+)?|\d+(:\d\d)+([.,:]\d+)?")  # how a number or a clock is written
+SENSE = re.compile(rf"[^{WIDE}]*[^\W\d_{WIDE}]{{4}}[^{WIDE}]*|[^a-zA-Z]*[\u3040-\u30ff][^a-zA-Z]*|[{WIDE}\s]{{5,}}")  # four letters of a word, Japanese syllables, a row of Chinese signs. Nonsense mixes digits, letters and single signs
 LOST = 400  # ms a line can go unread, twice or more, and still be the same one
 PAUSE = 10_000  # ms between two captions of one lane
 WORD_SIGN = re.compile("(?![\u4e00\u53e3])[\u3400-\u9fff\uf900-\ufaff\uac00-\ud7a3]")  # a word by itself in Chinese, Japanese or Korean. A line and a box are too often read as one
@@ -263,6 +264,8 @@ def texts(job: Job, reader: Reader) -> list[Event]:
     tracks = count(job, reader, roll(job, link(job, lines, moments, page)))
     short = min(job.media.width, job.media.height)
     tracks = fair_copy(reader, thin_out(tracks, short, job.media.frame_ms), short)
+    strange = [t for t in tracks if not (t.counts or t.rolls) and _strange(t.full.box, t.full.text, t.full.conf, short)]
+    tracks = [t for t in tracks if not any(t is o for o in strange)]
     follow(job, tracks, page)
     settle(job, tracks)
     scroll(job, tracks, page)
@@ -279,7 +282,49 @@ def texts(job: Job, reader: Reader) -> list[Event]:
         job.warnings.append(f"{len(extra)} small labels on crowded screens are left out: the largest and longest-lived {room} are kept.")
     if not events:
         job.absent.append(_nothing_read(len(moments), [ms + job.media.offset for ms in reader.glimpsed]))
-    return events + unread(reader.found, events, job.media.frame_ms)
+    large = [(ms, [x for x in lines if _strange(*x, short)]) for ms, lines in reader.found]
+    large += [(float(job.media.times[x.frame]), [(x.box, t.full.text, 1)]) for t in strange for x in t.lines]  # one of them is enough: it stood among the texts
+    rest = [(ms, [x for x in lines if not _strange(*x, short)]) for ms, lines in reader.found]
+    return events + lettering(job, large, events) + unread(rest, events, job.media.frame_ms)
+
+
+def _strange(box: np.ndarray, words: str, conf: float, short: int) -> bool:
+    """Lettering as large as a title, and yet read with doubt and as no word: a brush, or a script that no reader here knows."""
+    wide, high = box[2:] - box[:2]
+    return bool(high > 0.06 * short and wide > 1.3 * high and 0.3 < conf < (0.6 if SENSE.fullmatch(words) else SURE))
+
+
+def lettering(job: Job, seen: list[tuple[float, list[tuple[np.ndarray, str, float]]]], events: list[Event]) -> list[Event]:
+    """Large lettering that could not be read, as gaps: a reader with eyes can read it. Lines close to each other are one place, and it lasts from
+    the first look that saw one to the look that sees none. Two lines must have been read as surely as four letters are: leaves, bricks and
+    drawings hardly ever are, and a row of round things is read as zeros."""
+    looks, cuts, found = defaultdict(list), [e.start for e in job.of("cut")], []
+    for ms, lines in seen:
+        looks[ms] += lines
+    for start, after in pairwise([*sorted(looks), job.media.duration_ms]):
+        shot = bisect_right(cuts, start + 1)
+        end = min([after, *cuts[shot : shot + 1]])
+        for (x0, y0, x1, y1), words, conf in looks[start]:
+            room = y1 - y0
+            near = lambda x, y, w, h: max(x, x0) < min(x + w, x1) + room and max(y, y0) < min(y + h, y1) + room
+            old = next((e for e in found if e.end >= start and e.data["shot"] == shot and near(*e.data["box"])), None)
+            if old:
+                x, y, w, h = old.data["box"]
+                x0, y0, x1, y1 = min(x, x0), min(y, y0), max(x + w, x1), max(y + h, y1)
+            else:
+                old = Event("text", "gap", start, end, by="text", data={"what": "large lettering, not read, perhaps by hand or in another script", "box": [0] * 4, "shot": shot, "looks": set(), "sure": 0})
+                found.append(old)
+            if (x1 - x0) * (y1 - y0) > 1.02 * old.data["box"][2] * old.data["box"][3]:  # more of it than in the looks before
+                old.data |= {"box": [round(float(v), 1) for v in (x0, y0, x1 - x0, y1 - y0)], "height": round(float(room)), "best": round(start, 1)}
+            old.end = max(old.end, end)
+            old.data["looks"].add(start)
+            if conf > 0.55 and sum(2 if re.match(f"[{WIDE}]", c) else c.isalnum() for c in words) > 3 and 2 * len(re.findall("[0OoQDCGe@]", words)) < len(words):
+                old.data["sure"] += 2 if conf == 1 else 1
+    told = lambda e, o: min(e.end, o.end) - max(e.start, o.start) > 0.5 * (e.end - e.start) and _overlap(*(np.array([x, y, x + w, y + h]) for x, y, w, h in (e.data["box"], o.data["box"]))) > 0.3
+    kept = [e for e in found if e.data["sure"] > 1 and len(e.data["looks"]) > 1 and e.end - e.start >= LOST and not any(told(e, o) for o in events)]
+    for e in kept:
+        del e.data["shot"], e.data["looks"], e.data["sure"]
+    return kept
 
 
 def unread(seen: list[tuple[float, list[tuple[np.ndarray, str, float]]]], events: list[Event], frame_ms: float) -> list[Event]:

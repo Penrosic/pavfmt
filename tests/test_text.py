@@ -1714,3 +1714,26 @@ def test_print_that_is_found_and_not_read_is_kept_with_its_place_and_its_best_fr
     one, other = text.unread(seen, [told], 40)
     assert (one.kind, one.start, one.end, one.conf) == ("unread", 1000, 1640, pytest.approx(0.55)) and one.data == {"text": "trains stop at Elm St", "box": [100, 300, 200, 44], "height": 20, "best": 1200}
     assert (other.start, other.end, other.data["text"]) == (1600, 1640, "trains stop") and other.data["box"][0] == 700  # the same words in another place
+
+
+def test_only_what_is_read_twice_as_surely_as_letters_is_lettering():
+    job = SimpleNamespace(media=SimpleNamespace(duration_ms=6000), of=lambda *kinds: [Event("picture", "cut", 3000, 3000)])
+
+    def places(*readings, events=()):
+        looks = [(500.0 * k, [(np.array([100, 100, 400, 180]), *reading)] if reading else []) for k, reading in enumerate(readings)]
+        return [(e.start, e.end, e.data) for e in text.lettering(job, looks, list(events))]
+
+    assert places(("71\u4e09260", 0.7), ("71\u5143261", 0.6), None) == [(0, 1000, {"what": "large lettering, not read, perhaps by hand or in another script", "box": [100.0, 100.0, 300.0, 80.0], "height": 80, "best": 0.0})]
+    assert not places(("71\u4e09260", 0.7), ("1ar", 0.7), ("Ha", 0.4), None)  # a drawing
+    assert not places(("0O0O00", 0.7), ("0OO000", 0.7), None)  # a row of cans
+    assert [times[:2] for times in places(*[("71\u4e09260", 0.7)] * 12)] == [(0, 3000), (3000, 6000)]  # each shot has its own
+    over = Event("text", "text", 0, 1000, 1, 8, "text", {"text": "HARBOUR", "box": [100, 100, 300, 80], "role": "title"})
+    assert not places(("71\u4e09260", 0.7), ("71\u5143261", 0.6), None, events=[over])
+
+
+def test_what_is_strange():
+    box = np.array([100, 100, 400, 180])
+    strange = lambda words, conf, box=box: text._strange(box, words, conf, 1080)
+    assert strange("71\u4e09260", 0.7) and strange("dI d\u5e02fcv ciio", 0.7) and strange("Harbour", 0.5)
+    assert not strange("Harbour", 0.7) and not strange("\u304a\u8336\u3067\u3059", 0.7) and not strange("\u820a\u838a\u7279\u7d1a\u8814\u6cb9", 0.7)  # words, though doubtful
+    assert not strange("71\u4e09260", 0.9) and not strange("71\u4e09260", 0.7, np.array([100, 100, 220, 130])) and not strange("71\u4e09260", 0.7, np.array([100, 100, 180, 180]))

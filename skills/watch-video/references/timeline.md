@@ -23,7 +23,7 @@ How sure it is, in one of four ways:
 
 - **Sure**: `conf` 0.6 or more. Told as a fact.
 - **Unsure**: `conf` below 0.6. Told with a `?`, and left out of counts and links. `or` in its data says what else it may be: "camera pans left? (or somebody walks past)". The brief also puts a `?` where lines like it were wrong too often when people checked them on real videos, whatever the `conf`. What was mostly wrong there (sounds and new parts of the music under words) it only counts, and `ask`, `find` and `at` tell it one by one.
-- **Gap**: an event of the kind `gap` on the track it belongs to, where something is known to be missing. `what` says it in a few words that go after the time: "may be a cut", "12 lines too small to read", "a second voice, its words not made out". `box`, if it is in one place. A gap as long as the video says what is missed anywhere: "dissolves between like pictures are missed".
+- **Gap**: an event of the kind `gap` on the track it belongs to, where something is known to be missing. `what` says it in a few words that go after the time: "may be a cut", "12 lines too small to read", "a second voice, its words not made out". `box`, if it is in one place; where lettering stands that could not be read, `height` and `best` too, as of a text. A gap as long as the video says what is missed anywhere: "dissolves between like pictures are missed".
 - **Not found**: a line in `absent`. Never more than "none found".
 
 Boxes are `[x, y, w, h]` in source pixels. Levels are dB. Pan runs from -1 (left) to 1 (right).
