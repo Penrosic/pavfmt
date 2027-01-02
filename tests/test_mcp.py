@@ -9,7 +9,7 @@ import sys
 import time
 from contextlib import nullcontext, redirect_stdout
 from pathlib import Path
-from threading import Event, Lock
+from threading import Event, Lock, Thread
 from types import SimpleNamespace
 
 import pytest
@@ -163,6 +163,26 @@ def test_an_app_of_today_and_one_of_last_year_are_both_served(pack):  # noqa: F8
     assert "frame 30 at 1.20" in text["text"] and name["text"] == "look/1.20.webp"
     assert picture["mimeType"] == "image/webp" and base64.b64decode(picture["data"])[:4] == b"RIFF"
     assert heard[4]["supportedVersions"] == ["2026-07-28"] and heard[4]["resultType"] == "complete"
+
+
+def test_nobody_writes_while_the_server_ends():
+    class Slow(io.BytesIO):
+        busy = False
+
+        def flush(self):
+            self.busy = True
+            time.sleep(0.2)
+            self.busy = False
+
+    out = Slow()
+    server = mcp.Server(out)
+    Thread(target=server.send, kwargs={"id": 1, "result": {}}, daemon=True).start()
+    while not out.busy:
+        time.sleep(0.001)
+    server.serve([])
+    Thread(target=server.send, kwargs={"id": 2, "result": {}}, daemon=True).start()
+    time.sleep(0.05)
+    assert not out.busy and out.getvalue().count(b"\n") == 1
 
 
 def test_requests_without_a_handshake(app):
