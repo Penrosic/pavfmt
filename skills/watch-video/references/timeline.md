@@ -6,17 +6,17 @@ One clock: milliseconds from the first shown frame, or from the first sound wher
 {"version": 5, "source": {...}, "events": [...], "links": [...], "sync": {...}, "absent": [...], "warnings": [...], "pictures": [...]}
 ```
 
-`source` has the file's name, size, `fps`, `frames`, `duration`, and `measured`: the analysers that ran. What is not in that list was not looked for.
-`source.id` and `source.stamp` (bytes, time of change in ns) tell this very file from another one of its name: when the video is replaced, the next command measures it again.
-`source.quick` is there after `pavfmt VIDEO --quick`. Then only `shot`, `cut`, `transition`, `flash`, `speech` and `word` (without who speaks and how), `silence`, `loudness`, `singing`, `music` (only from when to when, to 3 s) and `text` were measured. The `start` and `end` of a `text` are then the first and last of the frames in a row it was read in, not when it came and went. The full run replaces all of it.
-`source.track` is the sound track that was measured, counted from 1, when the file has several. `pavfmt VIDEO --sound N` measures another.
-`source.part` is there after `pavfmt VIDEO --part A-B`: `[start, end]` in ms. Only that was measured, all times are those of the whole video, and `duration` and `frames` are the whole video's. An event that was there when the part begins has `from_before` in its data and starts at the edge, one that goes on after it has `goes_on` and ends there. Sentences that run over an edge are whole, with their own times.
-`words` lists what came of the files of `pavfmt words`: `[{file, lines}]`. The files lie in the folder `words/` of the pack.
-`absent` lists what was looked for and not found. What is known to be missed is never in it but is an event of the kind `gap`: sound effects where words or music cover over a quarter of the time, changes of the music where words do, cuts in the same framing, joins. `pictures` lists every picture in the pack: `file`, `kind`, `start`, `end`, `tokens`, and `times` of the frames on it. `kind` is sheets, signs (lettering cut out and enlarged), stills or sound. `closer`: `[[ms, x, y, w, h]]` for frames of which only a part is shown, enlarged, because the rest stands still.
-`hangs` lists moments in which the picture stands still although the same thing moves right before and after: `[ms, for how many ms, how it goes on]`, which is `ahead` (it jumps: pictures were lost), `same` (where it stopped) or empty (not clear).
-`flicker` lists stretches in which a large part of the picture flashes more than three times in a second: `[from, to, flashes in the worst second]`.
-`parts` is there for long videos: `[start, end]` of each file in `parts/`. What readers saw is in `findings.jsonl`, one line each: `target`, `start`, `end`, `from`, `text`.
-`answers` lists what readers said to doubts with `pavfmt answer`: `[{id, kind, start, end, said, by}]`, after a no also `gone`: what was taken out, as it was measured. An event they said yes to has `conf` 1 (0.7 for a camera move and a sound) and `seen_by`, a text they put right also `misread`, one they said no to is gone. A cut that was added splits its shot into `S04` and `S04b`; a shot whose cut is gone stands in `with` of the one before it.
+- `source` has the file's name, size, `fps`, `frames`, `duration`, and `measured`: the analysers that ran. What is not in that list was not looked for.
+- `source.id` and `source.stamp` (bytes, time of change in ns) tell this very file from another one of its name: when the video is replaced, the next command measures it again.
+- `source.quick` is there after `pavfmt VIDEO --quick`. Then only `shot`, `cut`, `transition`, `flash`, `speech` and `word` (without who speaks and how), `silence`, `loudness`, `singing`, `music` (only from when to when, to 3 s) and `text` were measured. The `start` and `end` of a `text` are then the first and last of the frames in a row it was read in, not when it came and went. The full run replaces all of it.
+- `source.track` is the sound track that was measured, counted from 1, when the file has several. `pavfmt VIDEO --sound N` measures another.
+- `source.part` is there after `pavfmt VIDEO --part A-B`: `[start, end]` in ms. Only that was measured, all times are those of the whole video, and `duration` and `frames` are the whole video's. An event that was there when the part begins has `from_before` in its data and starts at the edge, one that goes on after it has `goes_on` and ends there. Sentences that run over an edge are whole, with their own times.
+- `words` lists what came of the files of `pavfmt words`: `[{file, lines}]`. The files lie in the folder `words/` of the pack.
+- `absent` lists what was looked for and not found. What is known to be missed is never in it but is an event of the kind `gap`: sound effects where words or music cover over a quarter of the time, changes of the music where words do, cuts in the same framing, joins. `pictures` lists every picture in the pack: `file`, `kind`, `start`, `end`, `tokens`, and `times` of the frames on it. `kind` is sheets, signs (lettering cut out and enlarged), stills or sound. `closer`: `[[ms, x, y, w, h]]` for frames of which only a part is shown, enlarged, because the rest stands still.
+- `hangs` lists moments in which the picture stands still although the same thing moves right before and after: `[ms, for how many ms, how it goes on]`, which is `ahead` (it jumps: pictures were lost), `same` (where it stopped) or empty (not clear).
+- `flicker` lists stretches in which a large part of the picture flashes more than three times in a second: `[from, to, flashes in the worst second]`.
+- `parts` is there for long videos: `[start, end]` of each file in `parts/`. What readers saw is in `findings.jsonl`, one line each: `target`, `start`, `end`, `from`, `text`.
+- `answers` lists what readers said to doubts with `pavfmt answer`: `[{id, kind, start, end, said, by}]`, after a no also `gone`: what was taken out, as it was measured. An event they said yes to has `conf` 1 (0.7 for a camera move and a sound) and `seen_by`, a text they put right also `misread`, one they said no to is gone. A cut that was added splits its shot into `S04` and `S04b`; a shot whose cut is gone stands in `with` of the one before it.
 
 Every event: `id`, `track`, `kind`, `start`, `end`, `conf` (0 to 1), `err` (plus or minus, ms), `by` (what measured it), `data`.
 How sure it is, in one of four ways:
@@ -25,8 +25,11 @@ How sure it is, in one of four ways:
 - **Unsure**: `conf` below 0.6. Told with a `?`, and left out of counts and links. `or` in its data says what else it may be: "camera pans left? (or somebody walks past)". The brief also puts a `?` where lines like it were wrong too often when people checked them on real videos, whatever the `conf`. What was mostly wrong there (sounds and new parts of the music under words) it only counts, and `ask`, `find` and `at` tell it one by one.
 - **Gap**: an event of the kind `gap` on the track it belongs to, where something is known to be missing. `what` says it in a few words that go after the time: "may be a cut", "12 lines too small to read", "a second voice, its words not made out". `box`, if it is in one place. A gap as long as the video says what is missed anywhere: "dissolves between like pictures are missed".
 - **Not found**: a line in `absent`. Never more than "none found".
+
 Boxes are `[x, y, w, h]` in source pixels. Levels are dB. Pan runs from -1 (left) to 1 (right).
+
 `ease` is one of: too short to tell, uneven, linear, in (starts slowly), out (ends slowly), in-out, overshoot (once past the target and back), spring (swings several times). `curve` lists every one that fits as well.
+
 `style`, `enter` and `exit` are one of: cut (all at once), pop (grows from small, or shrinks away), fade, blur (sharpens out of a blur while it fades in, or goes into one), slide, wipe, type (letter by letter, text only), scroll (a page that scrolls brings it in or takes it out, text only).
 
 | track | kind | data |

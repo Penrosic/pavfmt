@@ -6,5 +6,6 @@
   "author": { "name": "Penrosic", "url": "https://github.com/Penrosic" },
   "homepage": "https://github.com/Penrosic/pavfmt",
   "repository": "https://github.com/Penrosic/pavfmt",
+  "license": "LicenseRef-Penrosic-Credit-1.0",
   "keywords": ["video", "audio", "transcript", "editing"]
 }

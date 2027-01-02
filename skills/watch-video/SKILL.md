@@ -1,12 +1,13 @@
 ---
 name: watch-video
 description: Watch and listen to a video with pavfmt, which measures every shot, cut, move, word shown or said, beat and sound. Use whenever a task is about a video file, reel, ad, screen recording, talk, lecture, film clip, gif or mp3: to describe, summarise, transcribe, translate, break down, check before posting, compare, search, log or rebuild it, to answer what is said, shown or heard and when, to get subtitles, chapters, an audio description or its cuts for Premiere, to take pauses, ums and false starts out or shorten it, to make it vertical or square, to find what must be blurred, and to judge how somebody talks.
+license: LicenseRef-Penrosic-Credit-1.0
 compatibility: Needs uv.
 ---
 
 # Watch a video
 
-You cannot take in a video, a gif or a recording. `pavfmt` measures it and gives you text and pictures. Begin with it, without `which`, `ls` or `ffprobe`. Only if the shell does not know it: `uv tool install git+https://github.com/Penrosic/pavfmt`. Its very first video waits for a download of up to 820 MB, only once: tell the user before you start it.
+You cannot take in a whole video, gif or recording. `pavfmt` measures it and gives you text and pictures. Begin with it, without `which`, `ls` or `ffprobe`. Only if the shell does not know it: `uv tool install --python 3.14 https://github.com/Penrosic/pavfmt/releases/download/v0.1.0/pavfmt-0.1.0-py3-none-any.whl`. Its very first video waits for a download of about 800 MB, only once: tell the user before you start it.
 
 ## Which command
 
@@ -40,8 +41,7 @@ Run the line as it stands. It first prints how to do that job well.
 | audio description, captions that name the sounds | `pavfmt describe VIDEO` |
 | it vertical, square or wide, "will it work on TikTok?" | `pavfmt help reframe; pavfmt reframe VIDEO --to 9:16` |
 | only a part of it, a piece or more cut out, the beginning or end off | `pavfmt help trim; pavfmt trim VIDEO 0:10-0:45 --save NEW.mp4` |
-| ums, pauses and mistakes out | `pavfmt help tidy; pavfmt tidy VIDEO` |
-| it cut down to 40 seconds, only the best bits | `pavfmt help tidy; pavfmt tidy VIDEO` |
+| ums, pauses and mistakes out; it cut down to 40 seconds, only the best bits | `pavfmt help tidy; pavfmt tidy VIDEO` |
 | it rebuilt, one like it with other words, as a web page or mp4 | `pavfmt help build; pavfmt build VIDEO 2-7` |
 | the numbers to rebuild it elsewhere: easing as CSS, a spec for After Effects | `pavfmt rebuild VIDEO` |
 

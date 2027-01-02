@@ -14,9 +14,8 @@ def read(name: str) -> dict:
 
 
 def test_every_manifest_names_the_same_plugin_and_version():
-    for name in ("plugin.json", "gemini-extension.json"):
+    for name in ("plugin.json", ".claude-plugin/plugin.json", "gemini-extension.json"):
         assert (read(name)["name"], read(name)["version"]) == ("pavfmt", VERSION)
-    assert read(".claude-plugin/plugin.json")["name"] == "pavfmt"
     for name in (".claude-plugin/marketplace.json", ".agents/plugins/marketplace.json"):
         assert read(name)["name"] == "penrosic" and [p["name"] for p in read(name)["plugins"]] == ["pavfmt"]
 
@@ -24,6 +23,12 @@ def test_every_manifest_names_the_same_plugin_and_version():
 def test_changelog_and_citation_speak_of_this_version():
     assert re.search(rf"^## \[{re.escape(VERSION)}\] - \d{{4}}-\d\d-\d\d$", (ROOT / "CHANGELOG.md").read_text("utf-8"), re.M)
     assert f"\nversion: {VERSION}\n" in (ROOT / "CITATION.cff").read_text("utf-8")
+
+
+def test_every_line_that_installs_takes_this_version():
+    for paper in ("README.md", "skills/watch-video/SKILL.md"):
+        lines = re.findall(r"uv tool install (.+?/download/.+?\.whl)", (ROOT / paper).read_text("utf-8"))
+        assert lines == [f"--python 3.14 https://github.com/Penrosic/pavfmt/releases/download/v{VERSION}/pavfmt-{VERSION}-py3-none-any.whl"], paper
 
 
 def test_the_skill_fits_every_agent():
