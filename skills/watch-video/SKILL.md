@@ -6,7 +6,7 @@ compatibility: Needs uv.
 
 # Watch a video
 
-You cannot take in a video, a gif or a recording. `pavfmt` measures it and gives you text and pictures. Begin with it, without `which`, `ls` or `ffprobe`. Only if the shell does not know it: `uv tool install git+https://github.com/Penrosic/pavfmt`.
+You cannot take in a video, a gif or a recording. `pavfmt` measures it and gives you text and pictures. Begin with it, without `which`, `ls` or `ffprobe`. Only if the shell does not know it: `uv tool install git+https://github.com/Penrosic/pavfmt`. Its very first video waits for a download of up to 820 MB, only once: tell the user before you start it.
 
 ## Which command
 

@@ -552,12 +552,15 @@ def fresh(video: Path, folder: Path, again: bool, track: int | None, part: tuple
 
     if again:
         shutil.rmtree(folder / ".work", ignore_errors=True)
+    from . import models
     from .core import Job
 
     try:
         job = Job(video, folder, track, part)
     except (ValueError, OSError) as problem:
         raise SystemExit(f"{video.name} cannot be read as a video: {problem}") from None
+    if to_come := models.to_come(job.media.has_picture, job.media.has_audio):
+        say(to_come)
     folder.mkdir(parents=True, exist_ok=True)
     said = put_aside(folder, job)
     if words:
