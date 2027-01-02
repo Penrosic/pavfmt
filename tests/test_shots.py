@@ -7,7 +7,7 @@ import numpy as np
 import pytest
 from test_scan import save, textured, view
 
-from pavfmt import shots
+from pavfmt import joins, shots
 from pavfmt.brief import colour
 from pavfmt.media import Media
 from pavfmt.scan import Scan
@@ -87,6 +87,23 @@ def test_a_zoom_through_a_blur_and_a_spin_are_joins_and_no_cuts(tmp_path):
     joins = [e for e in events if e[0] in ("cut", "transition")]
     assert [e[0] for e in joins] == ["transition", "transition"] and joins[0][3]["type"] == "zoom"
     assert all(abs(e[1] - at) <= 1 and abs(e[2] - at - 6) <= 1 for e, at in zip(joins, (20, 46)))
+
+
+@pytest.mark.parametrize(
+    ("steps", "lost", "grow", "told"),
+    [
+        ((20, 26, 30, 28, 24, 18), (0.6, 0.8, 0.9, 0.9, 0.8, 0.6), 0, [(20, 26)]),  # a whip: nothing of it can be followed
+        ((70, 26, 24, 22, 16, 12), (1, 0.7, 0.6, 0.3, 0.2, 0.1), 0, []),  # a cut into a picture that still swings: one frame alone parts the two
+        ((30, 30, 31, 30, 32, 31, 33, 32, 40), (0.1, 0.1, 0.1, 0.2, 0.2, 0.3, 0.3, 0.6, 1), 0.05, []),  # the camera hurries in, which can be followed, and then there is a cut
+    ],
+)
+def test_only_what_hides_the_join_for_some_frames_is_a_whip(steps, lost, grow, told):
+    diff, gone, sharp, wild = np.full(50, 1.0), np.zeros(50), np.full(50, 4.0), np.zeros(50)
+    step, part = np.zeros((50, 4)), slice(20, 20 + len(steps))
+    diff[part], gone[part], sharp[part], wild[part], step[part, 2] = steps, lost, 1.0, 0.7, grow
+    scan = SimpleNamespace(diff=diff, sharp=sharp, step=step, lost=lambda k: (gone[k], 0.6, 0.6))
+    film = SimpleNamespace(n=50, frame_ms=33.3, jump=wild, swap=wild, scan=scan, page=lambda a, b: 0, same=lambda a, b: False, unlike=lambda a, b: np.ones(1))
+    assert [join[:2] for join in joins.hurried(film, [])] == told
 
 
 def test_a_dissolve_is_found_while_both_pictures_move(tmp_path):

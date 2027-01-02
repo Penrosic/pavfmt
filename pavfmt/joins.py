@@ -29,6 +29,9 @@ def hurried(film: Film, taken: list[tuple]) -> list[tuple]:
         while b < film.n - 1 and free[b] and scan.diff[b] > 2.5 * calm[1] + 1:
             b += 1
         gone = sum(scan.lost(k)[0] > 0.55 for k in range(a, b))
+        most, second = np.sort(scan.diff[a:b])[::-1][:2]
+        if second < 0.5 * most or 3 * gone < b - a:
+            continue  # one frame alone parts the two, or the camera hurries, can be followed, and then there is a cut
         if b - a < 3 or gone < 2 or film.page(a - 1, b) > PAGE or film.same(a - 1, b) or film.unlike(np.array([a - 1]), np.array([b]))[0] < 0.4:
             continue
         clear = min(np.median(scan.sharp[max(0, a - near) : a]), np.median(scan.sharp[b : b + near]))
