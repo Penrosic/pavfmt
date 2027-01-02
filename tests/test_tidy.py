@@ -12,7 +12,7 @@ from pavfmt.cli import main
 from pavfmt import film as films
 from pavfmt import tidy
 from pavfmt.media import Media
-from pavfmt.tidy import Tidy, clipped, files, listing, summary
+from pavfmt.tidy import Cut, Tidy, clipped, files, listing, summary
 
 FPS = 25
 TALK = [  # when each word is heard, in s
@@ -370,6 +370,16 @@ def test_the_sound_is_read_once(talk, monkeypatch):
     monkeypatch.setattr(Media, "audio", lambda *given, **more: reads.append(given[1:]) or audio(*given, **more))
     main(["tidy", str(made(talk).folder)])
     assert reads == [(48000, 2)]
+
+
+@pytest.mark.parametrize("sure", [True, False])
+def test_a_row_named_as_the_list_prints_it_takes_no_word_more(talk, sure):
+    plan = Tidy(made(talk))
+    at = next(i for i, w in enumerate(plan.words) if w["data"]["text"] == "bake.")
+    word, gone = plan.words[at], set(plan.gone)
+    plan.alone = [Cut(word["start"] - 200, word["end"] - 10, ("stutter",), "“to” said twice", sure, at - 2, at)]  # the join lies late in the word that stays
+    plan.take(word["start"] - 200, word["end"] - 10, "4.9-5.49")
+    assert at not in plan.gone and plan.gone - gone == (set() if sure else {at - 1}) and not plan.named
 
 
 def test_what_went_and_what_may_still_be_a_slip_is_said_with_times(talk, tmp_path, capsys):

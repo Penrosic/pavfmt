@@ -153,11 +153,14 @@ class Tidy:
 
     def take(self, start: float, end: float, given: str) -> None:
         """Takes out a stretch, or what was in question at this time."""
-        if start < end:
+        row = next((c for c in self.alone if abs(c.start - start) < 11 and abs(c.end - end) < 11), None)  # as the list prints it: its edges may lie within a word that stays
+        if row and row.sure:
+            return
+        if start < end and not row:
             self.gone |= self.within(start, end)
             self.named.append((given, start, end))
             return
-        c = next((c for c in self.alone if not c.sure and c.touches(start - 11, start + 11)), None)
+        c = row or next((c for c in self.alone if not c.sure and c.touches(start - 11, start + 11)), None)
         if not c:
             raise SystemExit(f"--also {given}: there is no open question at that time. Give the stretch that is to go, as {clock(start)}-{clock(start + 2000)}.")
         self.gone |= set(range(c.before + 1, c.after))
