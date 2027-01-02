@@ -22,7 +22,7 @@ import numpy as np
 from .brief import LIMIT, UNSURE, clock, listed, many, shots_of
 from .chapters import chapters
 from .export import Edit, final_cut, premiere
-from .hearing import butterworth, db, filtered, mel_bank, runs
+from .hearing import butterworth, db, filtered, mel_bank, resample, runs
 from .film import CLOSER, FILMS, HERTZ, SOUNDS, film, left_behind, new, pieces, put, recording, stays
 from .pack import Pack, typed, wordless, write
 from .slips import KINDS, STOP, Slip, habits, plain, slips
@@ -172,7 +172,9 @@ class Tidy:
     @cached_property
     def voice(self) -> np.ndarray:
         """The sound without rumble, enough of it to judge a voice."""
-        return filtered(self.pack.media.audio(RATE, 1)[:, 0], butterworth(100, None, 2, RATE), RATE).astype(np.float32)
+        size, high = 30 * HERTZ, butterworth(100, None, 2, RATE)  # half a minute at a time, with a second on each side
+        part = lambda at: filtered(resample(self.whole[max(0, at - HERTZ) : at + size + HERTZ].mean(1), 1, HERTZ // RATE), high, RATE)[RATE * (at > 0) :][: 30 * RATE]
+        return np.concatenate([part(at).astype(np.float32) for at in range(0, len(self.whole), size)])
 
     @cached_property
     def level(self) -> np.ndarray:

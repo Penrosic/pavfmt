@@ -365,6 +365,13 @@ def test_a_long_talk_gets_no_sound_to_try_unasked(talk, capsys, monkeypatch):
     assert not (pack.folder / "tidy/talk.m4a").exists() and "talk.m4a (" not in told and "--save NAME.m4a writes how it will sound" in told
 
 
+def test_the_sound_is_read_once(talk, monkeypatch):
+    reads, audio = [], Media.audio
+    monkeypatch.setattr(Media, "audio", lambda *given, **more: reads.append(given[1:]) or audio(*given, **more))
+    main(["tidy", str(made(talk).folder)])
+    assert reads == [(48000, 2)]
+
+
 def test_to_decide_is_only_what_is_asked(talk):
     covered = [event("music", 0, 12000), *(event("text", a, a + 50, text="x") for a in (200, 1600, 10_500, 11_900))]
     plan, asks = (Tidy(made(talk, *covered), only=kinds) for kinds in (["silence"], ["silence", "filler"]))
