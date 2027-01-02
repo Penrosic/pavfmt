@@ -3,6 +3,7 @@ from types import SimpleNamespace
 import cv2
 import numpy as np
 import pytest
+from PIL import Image
 
 from pavfmt import steps
 from pavfmt.media import Frame
@@ -41,17 +42,17 @@ PLAN, NEXT = slide("Spring", "Clean the floor", "Feed them twice"), slide("Sprin
 
 
 def test_slides_that_differ_in_one_word_are_two():
-    assert found(Film((PLAN, 4), (NEXT, 4))) == [([[0, 4]], 3.8), ([[4, 8]], 7.8)]
+    assert found(Film((PLAN, 4), (NEXT, 4))) == [([[0, 4]], 3.9), ([[4, 8]], 7.9)]
 
 
 def test_a_slide_that_fills_line_by_line_is_one_and_told_when_it_is_full():
     lines = "Clean the floor", "Feed them twice", "Add a box"
     film = Film(*((slide("Spring", *lines[:k]), 2) for k in range(4)), (slide("Autumn", "Take the honey"), 3))
-    assert found(film) == [([[0, 8]], 7.8), ([[8, 11]], 10.8)]
+    assert found(film) == [([[0, 8]], 7.9), ([[8, 11]], 10.9)]
 
 
 def test_a_slide_that_comes_back_is_no_new_one():
-    assert found(Film((PLAN, 3), (NEXT, 3), (PLAN, 3))) == [([[0, 3], [6, 9]], 2.8), ([[3, 6]], 5.8)]
+    assert found(Film((PLAN, 3), (NEXT, 3), (PLAN, 3))) == [([[0, 3], [6, 9]], 2.9), ([[3, 6]], 5.9)]
 
 
 def test_somebody_who_talks_beside_the_slide_makes_no_new_ones():
@@ -73,7 +74,7 @@ def test_what_a_click_opens_is_a_step_of_its_own():
     menu = PLAN.copy()
     cv2.rectangle(menu, (600, 60), (900, 300), 0, 2)
     assert len(found(Film((PLAN, 3), (menu, 3)))) == 1
-    assert found(Film((PLAN, 3), (menu, 3)), clicks=[2900]) == [([[0, 3]], 2.8), ([[3, 6]], 5.8)]
+    assert found(Film((PLAN, 3), (menu, 3)), clicks=[2900]) == [([[0, 3]], 2.9), ([[3, 6]], 5.9)]
 
 
 def long_page(seed=3):
@@ -92,10 +93,52 @@ def test_a_page_scrolled_a_little_is_the_same_and_scrolled_on_another():
 def test_a_page_that_is_enlarged_and_goes_back_is_one_and_shown_whole():
     page = long_page()[:540]
     near = cv2.resize(page[100:440, 200:804], (960, 540), interpolation=cv2.INTER_LINEAR)
-    assert found(Film((page, 2), (near, 3), (page, 2))) == [([[0, 7]], 6.8)]
-    assert found(Film((near, 3), (page, 2))) == [([[0, 5]], 4.8)]
+    assert found(Film((page, 2), (near, 3), (page, 2))) == [([[0, 7]], 6.9)]
+    assert found(Film((near, 3), (page, 2))) == [([[0, 5]], 4.9)]
     chosen = cv2.rectangle(near.copy(), (300, 200), (600, 260), 0, 4)
     assert [s[0] for s in found(Film((page, 2), (near, 2), (chosen, 2)), clicks=[3900])] == [[[0, 4]], [[4, 6]]]
+
+
+def test_messages_over_a_page_are_each_a_state_of_their_own():
+    def message(text):
+        image = PLAN.copy()
+        cv2.rectangle(image, (300, 300), (800, 420), 0, 2)
+        cv2.putText(image, text, (330, 370), cv2.FONT_HERSHEY_SIMPLEX, 1, 0, 2, cv2.LINE_AA)
+        return image
+
+    film = Film((PLAN, 2), (message("Not saved"), 0.6), (PLAN, 1.4), (message("No network"), 1), (PLAN, 2))
+    assert found(film) == [([[0, 2], [3, 4], [5, 7]], 1.9), ([[2, 2]], 2.5), ([[4, 5]], 4.9)]
+
+
+def test_a_page_scrolled_in_small_steps_is_told_again_when_half_of_it_is_new():
+    page = long_page()
+    assert len(found(Film(*((page[y : y + 540], 1) for y in range(0, 1100, 100))))) in (3, 4)
+
+
+def test_where_the_scrolling_ends_is_kept_when_much_of_it_is_new():
+    page = long_page()
+    film = Film((page[:540], 2), (page[500:1040], 2), (page[720:1260], 2))
+    assert [round(s.frame / FPS, 1) for s in steps.states(film, [], [])] == [1.9, 3.9, 5.9]
+
+
+def test_a_page_that_never_rests_between_two_cuts_is_told_all_the_same():
+    """It loads piece by piece until the video ends."""
+    lines = [f"Line {k} of the page that loads" for k in range(7)]
+    film = Film((PLAN, 2), *((slide("Results", *lines[:k]), 0.3) for k in range(7)))
+    assert len(steps.states(film, [], [])) == 1
+    both = steps.states(film, [], [], [0, 2000])
+    assert [round(s.frame / FPS, 1) for s in both] == [1.9, 4.0]
+
+
+def test_somebody_who_pauses_while_he_talks_makes_no_new_ones():
+    def talk(image, k):
+        if k % 60 < 35:  # then he listens for a while, each time in another way
+            cv2.circle(image, (820 + k * 7 % 20, 400 - k * 5 % 30), 70, int(80 + k * 37 % 90), -1)
+        else:
+            cv2.circle(image, (825 + k // 60 * 9, 400), 70, 60 + k // 60 * 30, -1)
+        return image
+
+    assert [s[0] for s in found(Film((PLAN, 24), over=talk))] == [[[0, 24]]]
 
 
 def test_the_pointer_makes_no_step():
@@ -119,13 +162,50 @@ def test_steps_are_written_as_half_a_guide(tmp_path, monkeypatch):
         + [event("click", 2900, 2900, place=[700, 90], heard=True, on="Next", after=100, changes="something there")],
     }
     film = Film((PLAN, 3), (NEXT, 3), (PLAN, 3))
-    monkeypatch.setattr("pavfmt.look.save_frames", lambda pack, wanted, folder, box=None: [(folder / f"{n}.png", film.times[i], 1) for n, i in enumerate(wanted, 1)])
+
+    def save_frames(pack, wanted, folder, box=None):
+        rows = [(folder / f"{n:02d}_{film.times[i] / 1000:.2f}.png", film.times[i], 1) for n, i in enumerate(wanted, 1)]
+        for (path, *_), i in zip(rows, wanted):
+            Image.fromarray(film.pictures[i]).save(path)
+        return rows
+
+    monkeypatch.setattr("pavfmt.look.save_frames", save_frames)
     told = steps.steps(SimpleNamespace(timeline=timeline, media=film, folder=tmp_path), tmp_path)
-    assert (tmp_path / "steps.md").read_text("utf-8") == told
+    assert told.startswith((tmp_path / "steps.md").read_text("utf-8")) and "steps.webp · " in told and (tmp_path / "steps.webp").is_file()
     first, second = told.split("\n## ")[1:]
-    assert first.startswith("1 · 0.00-3.00 and again 6.00-9.00 · “Spring”\n![](1.png)")
+    assert first.startswith("1 · 0.00-3.00 and again 6.00-9.00 · “Spring”\n![](01_2.90.png)")
+    assert "a ring where it was clicked: 01_2.90_click.png" in first and "click at" not in second
+    ring = np.asarray(Image.open(tmp_path / "01_2.90_click.png")).astype(int)
+    red = np.argwhere((ring[..., 0] > 200) & (ring[..., 1] < 60))
+    assert np.abs((red.min(0) + red.max(0)) / 2 - (90, 700)).max() < 3
+    assert "No mouse pointer was found" in told
     assert "said: “First the floor.”" in first and "2.90 click at 700,90 on “Next”, something there changes 0.1 s later" in first
-    assert "also on it: “Clean the roof”" in second and "Then the roof." in second and "Feed them twice" not in second
+    assert second.startswith("2 · 3.00-6.00 · “Clean the roof”") and "Then the roof." in second and "Feed them twice" not in second
+
+
+def test_a_heading_is_what_is_new_and_not_what_somebody_wears():
+    def text(text, y, height, x=60, conf=1):
+        return {"conf": conf, "data": {"text": text, "box": [x, y, 300, height], "height": height}}
+
+    skip = np.zeros((45, 80), bool)
+    skip[30:, 60:] = True  # somebody who talks
+    page = [text("Kettle Desk", 10, 40), text("Name of the customer", 200, 24), text("125.00", 300, 60), text("VOA", 420, 90, x=700), text("New order", 90, 36), text("Nevv", 90, 50, conf=0.4)]
+    name = lambda before: (steps.heading(page, before, skip, 1) or {"data": {"text": None}})["data"]["text"]
+    assert name(set()) == "Kettle Desk" and name({"Kettle Desk"}) == "New order"
+    assert name({t["data"]["text"] for t in page}) == "Kettle Desk"
+    assert steps.heading([text("17", 10, 40)], set(), skip, 1) is None
+
+
+def test_what_no_picture_shows_is_told(tmp_path, monkeypatch):
+    monkeypatch.setattr("pavfmt.look.save_frames", lambda pack, wanted, folder, box=None: [])
+    monkeypatch.setattr(steps, "states", lambda *_: [steps.State(None, np.zeros((45, 80), bool), 9, [[4000, 6000]]), steps.State(None, None, 9, [[6200, 8000]])])
+    monkeypatch.setattr(steps, "is_page", lambda *_: True)
+    monkeypatch.setattr(steps, "overview", lambda *_: [])
+    flash = {"id": "t", "kind": "text", "start": 9000, "end": 9500, "conf": 1, "data": {"text": "New order / Saving failed (17)", "box": [0, 0, 9, 9], "role": "ui"}}
+    timeline = {"source": {"file": "a.mp4", "duration": 12000}, "events": [flash, flash | {"data": flash["data"] | {"text": "Terror of the seas, offliners"}}]}
+    told = steps.steps(SimpleNamespace(timeline=timeline, media=SimpleNamespace(width=960, height=540), folder=tmp_path), tmp_path)
+    assert "nothing stood still: 0.00-4.00, 8.00-12.00." in told
+    assert "first one first: 9.00 for 0.5 s “Saving failed (17)”\n" in told  # and not the other one
 
 
 def test_a_video_without_slides_says_what_to_do_instead(tmp_path):
