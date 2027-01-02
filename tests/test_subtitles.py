@@ -354,7 +354,7 @@ def test_what_the_user_put_right_is_doubted_no_more(tmp_path, capsys):
             e["conf"], e["data"]["doubt"] = 0.3, True
     pack_of(film(tmp_path / "a.mp4", 25, seconds=2), events, "a.mp4.pavfmt")
     main(["captions", str(tmp_path / "a.mp4"), "--fix", "Joan=Joanne"])
-    (line,) = [x for x in capsys.readouterr().out.splitlines() if x.startswith("Look over these words")]
+    (line,) = [x for x in capsys.readouterr().out.splitlines() if x.startswith("These words may be misheard")]
     assert "Perl" in line and "Joanne" not in line
 
 

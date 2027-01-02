@@ -1293,6 +1293,7 @@ WHOLE = [0, 0, 180, 320]
         ("music", {"tempo": 90, "tempo_range": [88, 93], "jumps": [1500]}, "music, 90 BPM, drifts between 88 and 93 BPM, cut or held at 1.50, where the beat starts anew"),
         ("text", {"text": "45 → 36", "role": "ui", "counts": {"from": "45", "to": "36", "per_second": -1.0}}, "“45 → 36”, counts down 1 a second"),
         ("text", {"text": "HP 90 → 40 → 10", "counts": {"from": "90", "to": "10", "stays": [["90", 0, 1500], ["40", 1500, 3000], ["10", 3000, 4000]]}}, "“HP 90 → 40 → 10”, 90 from 0.00, 40 from 1.50, 10 from 3.00"),
+        ("text", {"text": "30 → 21", "role": "ui", "counts": {"from": "30", "to": "21", "per_second": -5.2, "stays": [["27", 1300, 1700], ["24", 1750, 2100]]}}, "“30 → 21”, steps down, 27 from 1.30, 24 from 1.75"),
         ("text", {"text": "Rain in the north", "scrolls": {"to": "left", "per_second": 180, "repeats": True}}, "“Rain in the north”, runs to the left at 180 px a second, over and over"),
         ("freeze", {}, "picture frozen, as if playback stopped"),
         ("effect", {"shape": "other", "band": [180, 2400], "level": 14}, "sound of 180 to 2400 Hz, 14 dB over the rest"),

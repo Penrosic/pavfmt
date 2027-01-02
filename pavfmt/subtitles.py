@@ -429,7 +429,7 @@ def save(pack: Pack, kind: str | None, fixes: list[str] = [], out: Path | None =
     heard = lambda n: "".join(w["data"]["text"] for w in words[max(n - 1, 0) : n + 2]) if NO_SPACES.search(words[n]["data"]["text"]) else words[n]["data"]["text"]  # one Chinese sign alone says nothing
     poor = [n for n, e in enumerate(words) if e["data"].get("doubt") or e.get("conf", 1) < DOUBT]
     if unsure := [f"{on_clock(words[n]['start'] // 1000 * 1000)} {heard(n).strip(' .,;:!?…，。、')}" for n in sorted(poor, key=lambda n: not words[n]["data"].get("doubt"))]:
-        told.append(f"Look over these words, they may be misheard: {', '.join(unsure[:30])}{f' and {len(unsure) - 30} more' if len(unsure) > 30 else ''}. --fix \"as heard=as it should be\" mends them everywhere.")
+        told.append(f"These words may be misheard: {', '.join(unsure[:30])}{f' and {len(unsure) - 30} more' if len(unsure) > 30 else ''}. Nobody has checked them by ear: tell the user so, unless the picture shows them written. --fix \"as heard=as it should be\" mends them everywhere.")
     told += stays(asked, path)
     spoken_in = Counter(e["data"].get("language") for e in events if e["kind"] == "speech" for _ in e["data"]["text"].split())
     if len(spoken_in) > 1:

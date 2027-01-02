@@ -239,7 +239,8 @@ def tell(e: dict, link: str = "", where=box, way=way) -> str:
     elif kind == "text":
         parts.append(f"“{d['text']}”{doubt(e)}")  # the doubt is about its letters
         counts, scrolls = d.get("counts", {}), d.get("scrolls")
-        parts += [f"counts {'up' if rate > 0 else 'down'} {abs(rate):g} a second"] if (rate := counts.get("per_second")) else []
+        stands = sum(end - start for _, start, end in counts.get("stays", [])) > 0.5 * (e["end"] - e["start"])  # then its pace in between says nothing
+        parts += [f"steps {'up' if rate > 0 else 'down'}" if stands else f"counts {'up' if rate > 0 else 'down'} {abs(rate):g} a second"] if (rate := counts.get("per_second")) else []
         parts += [f"{value} from {clock(start)}" for value, start, _ in counts.get("stays", [])]
         parts += [f"runs to the {scrolls['to']} at {scrolls['per_second']} px a second" + ", over and over" * scrolls["repeats"]] if scrolls else []
         parts += [d["role"]] if d.get("role") not in (None, "caption") else []
