@@ -76,6 +76,36 @@ def test_a_ball_and_a_button_that_grows_are_no_pointer():
     assert not Film((15, LIST, None), (20, LIST, (920, 190)), (20, LIST, None), (20, LIST, (300, 620)), arrow=ball).job().events
 
 
+def cross(image, x, y, dark):
+    """A pointer of a shape that nobody knows, over half of the page."""
+    if x > 640:
+        return with_arrow(image, x, y, dark=dark)
+    for a, b in (((-9, 0), (9, 0)), ((0, -12), (0, 12))):
+        image = cv2.line(image.copy(), (round(x + a[0]), round(y + a[1])), (round(x + b[0]), round(y + b[1])), 20, 3, cv2.LINE_AA)
+    return image
+
+
+def test_an_arrow_is_found_though_most_of_what_moves_is_no_known_pointer():
+    ways = [(200, 150), (450, 600), (120, 420), (560, 130), (300, 640), (900, 200), (1100, 500), (760, 320), (980, 610)]
+    rests = Film((15, LIST, None), *(part for at in ways for part in ((20, LIST, at), (12, LIST, None))), arrow=cross).job().of("pointer")
+    found = [r.data["place"] for r in rests if r.data.get("shape") == "arrow"]
+    assert sum(any(np.abs(np.subtract(at, place)).max() <= 3 for place in found) for at in ways[5:]) >= 3
+
+
+def test_a_bar_over_a_text_is_a_pointer_too():
+    def bar(image, x, y, dark):
+        if x > 640:
+            return with_arrow(image, x, y, dark=dark)
+        image = image.copy()
+        for a, b in (((0, -11), (0, 11)), ((-4, -11), (4, -11)), ((-4, 11), (4, 11))):
+            cv2.line(image, (round(x + a[0]), round(y + a[1])), (round(x + b[0]), round(y + b[1])), 20, 2, cv2.LINE_AA)
+        return image
+
+    ways = [(200, 150), (450, 600), (120, 420), (900, 200), (1100, 500), (760, 320), (300, 300)]
+    rests = Film((15, LIST, None), *(part for at in ways for part in ((20, LIST, at), (12, LIST, None))), arrow=bar).job().of("pointer")
+    assert sum(any(np.abs(np.subtract(at, r.data["place"])).max() <= 4 and r.conf > 0.6 for r in rests) for at in ways) >= 5
+
+
 def test_a_page_that_changes_under_a_resting_pointer_does_not_move_it():
     other = page(("Another page", 100, 100), ("with other words", 400, 400), ("and more of them", 700, 300), grey=20)
     rests = Film((15, LIST, None), (20, LIST, (920, 190)), (20, LIST, None), (30, other, None), (20, other, (300, 300)), (10, other, None)).job().of("pointer")
@@ -148,6 +178,21 @@ def test_keys_that_are_heard_without_a_text_are_no_clicks():
     assert not told(film, SAVE, *(sound(1500 + at) for at in (0, 130, 520, 650)))[1] and len(told(film, SAVE, sound(1500), sound(1700))[1]) == 1
 
 
+def test_what_blinks_beside_a_resting_pointer_is_no_row_of_clicks():
+    mark = cv2.rectangle(LIST.copy(), (640, 300), (644, 322), 20, -1)
+    every = lambda *spans: [(n, mark if k % 2 else LIST, None) for k, n in enumerate(spans)]
+    assert not told(Film((15, LIST, None), (20, LIST, (920, 190)), (10, LIST, None), *every(*[15] * 12)), SAVE)[1]
+    by_hand = every(20, 20, 20, 32, 20, 14, 20, 45)  # somebody who presses a switch again and again is not so even
+    assert len(told(Film((15, LIST, None), (20, LIST, (920, 190)), (10, LIST, None), *by_hand), SAVE)[1]) >= 2
+
+
+def test_the_address_of_a_link_one_points_at_is_no_click():
+    foot = LIST.copy()
+    cv2.putText(foot, "https://example.org/list/save", (8, 712), cv2.FONT_HERSHEY_SIMPLEX, 0.5, 30, 1, cv2.LINE_AA)
+    film = Film((15, LIST, None), (20, LIST, (920, 190)), (15, LIST, None), (40, foot, None))
+    assert len(told(film, SAVE)[1]) == 1 and not told(film, SAVE, text("https://example.org/list/save", 50 * MS, 3000, [8, 700, 240, 16]))[1]
+
+
 def test_a_picture_drawn_afresh_by_a_key_frame_is_no_answer():
     fresh = LIST.copy()
     fresh[188:200, 905:935] = np.clip(fresh[188:200, 905:935].astype(int) - 40, 0, 255)
@@ -164,6 +209,20 @@ def test_scrolling_is_no_click():
         cv2.putText(long, "".join(rng.choice(list("abcdefghiklmnop "), 50)), (60, y), cv2.FONT_HERSHEY_SIMPLEX, 0.8, 10, 2, cv2.LINE_AA)
     scroll = [(1, long[y : y + 720], None) for y in range(0, 800, 40)]
     assert not told(Film((15, long[:720], None), (20, long[:720], (920, 190)), (15, long[:720], None), *scroll, (30, long[800:1520], None)))[1]
+
+
+def test_a_typed_line_that_is_deleted_is_no_click():
+    line = page(("Save", 900, 200), ("Cancel", 900, 300), ("harbour", 900, 400))
+    typed = text("harbour", 200, 50 * MS, [900, 380, 90, 24], enter="type", enter_ms=300)
+    film = Film((15, line, None), (20, line, (930, 395)), (15, line, None), (40, LIST, None))
+    assert len(told(film)[1]) == 1 and not told(film, typed)[1]
+
+
+def test_what_answers_first_is_the_answer():
+    pressed = cv2.rectangle(LIST.copy(), (880, 170), (990, 212), 90, -1)
+    film = Film((15, LIST, None), (20, LIST, (920, 190)), (15, LIST, None), (40, pressed, None))
+    _, [(_, data)] = told(film, SAVE, text("News of today", 77 * MS, 3000, [300, 580, 120, 24]))
+    assert data["after"] == 0 and data["changes"] == "something there" and data["then"][1] == "News of today"
 
 
 def test_keys_are_no_clicks_and_neither_is_what_changes_by_itself_later():

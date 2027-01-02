@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import re
 from functools import lru_cache
+from itertools import islice
 from typing import TYPE_CHECKING, NamedTuple
 
 import cv2
@@ -30,8 +32,11 @@ HAND = np.array(
     [(27, 4), (30, 0), (36, 0), (40, 5), (40, 28), (47, 24), (52, 29), (60, 26), (64, 31), (70, 29), (76, 35), (76, 72), (70, 88), (58, 98)]
     + [(38, 99), (26, 92), (2, 60), (2, 52), (10, 50), (20, 56), (27, 63)]
 ) / 99  # fmt: skip
-LIKE = 0.45  # how well a drawn shape must fit what was seen
-TIP = {"arrow": (0.0, 0.0), "hand": (0.33, 0.0)}  # the point that clicks, in heights
+BAR = np.array([(0, 0), (0.42, 0), (0.42, 0.12), (0.28, 0.12), (0.28, 0.88), (0.42, 0.88), (0.42, 1), (0, 1), (0, 0.88), (0.14, 0.88), (0.14, 0.12), (0, 0.12)])
+SHAPES = {"arrow": ARROW, "hand": HAND, "bar": BAR}  # bar: over a text or a field
+LIKE = {"arrow": 0.45, "hand": 0.38, "bar": 0.38}  # how well a drawn shape must fit what was seen. The other two only count beside an arrow
+TIP = {"arrow": (0.0, 0.0), "hand": (0.33, 0.0), "bar": (0.21, 0.5)}  # the point that clicks, in heights
+TRIED = 4  # ways in which a group of looks is told from the rest
 
 
 class Sprite(NamedTuple):
@@ -79,7 +84,7 @@ def draw(shape: str, height: float, dark: bool, slim: float = 1) -> Sprite:
 def _drawn(shape: str, height: float, dark: bool, slim: float) -> Sprite:
     """Drawn large and made small."""
     fine, room = 6, 2
-    outline = {"arrow": ARROW, "hand": HAND}[shape] * (slim, 1)
+    outline = SHAPES[shape] * (slim, 1)
     size = [int(np.ceil(v * height)) + 2 * room for v in outline.max(0)]
     points = [((outline * height + room) * fine).round().astype(np.int32)]
     body, rim = (np.zeros((size[1] * fine, size[0] * fine), np.uint8) for _ in range(2))
@@ -214,7 +219,7 @@ class Hunt:
             few = cuts[:: -(-len(cuts) // 10)]
             tried = [(c.sprite, 0.85) for c in few] + [(s, 0.66) for s in drawn]
             tried.sort(key=lambda t: len(self._same(*t, few)), reverse=True)
-            groups = [g for g in (self._group(*t, cuts) for t in tried[:4]) if g]
+            groups = islice(filter(None, (self._group(*t, cuts) for t in tried)), TRIED)  # what looks like no pointer is passed over
             sprite, group = max(groups, key=lambda g: sum(1 + 3 * c.stays for c, _, _ in g[1]), default=(None, ()))
             if len(group) < 3:
                 break
@@ -256,7 +261,7 @@ class Hunt:
                 continue  # something else changed
             # an edit that zooms in on the page may take the pointer with it or not
             old = [here, *self._carried(here, seen, f.index)] if here else []
-            there = [tuple(v * self.ratio for v in (x - 3, y - 3, x + w, y + h / 2)) for x, y, w, h in boxes]
+            there = [tuple(v * self.ratio for v in (x - 3, y - 3, x + w, y + 0.6 * h)) for x, y, w, h in boxes]
             fit = self._best(f.image, sprites, old, [], 3, 0.6)
             if fit.fit < 0.8:
                 fit = max(fit, self._best(f.image, arrows, old, there, 60))
@@ -313,7 +318,7 @@ class Hunt:
             last = known[-1] if known else run[-1]
             at = [round(last.x * self.media.width / self.width), round(last.y * self.media.width / self.width)]
             way = {"from": came.data["place"], "left": round(came.end)} if came else {}
-            sure = 2 * len(known) >= len(run)  # else it was lost there, or is a bar over a text
+            sure = 2 * len(known) >= len(run) or bool(first.shape) and (not after or bool(after[0].shape))  # else it was lost there. What lights up under it may hide it, but it came and went
             shape = {"shape": last.shape} if sure else {}
             came = Event("picture", "pointer", first.ms, left, 0.95 if sure else 0.5, STEP / 2, "pointer", {"place": at, **shape, **way})
             came.data["stirs"] = self._stirs(last, first.ms + SETTLED, left - STEP)
@@ -376,8 +381,9 @@ class Hunt:
 
     def _same(self, sprite: Sprite, least: float, cuts: list[Cut]) -> list[tuple[Cut, float, float]]:
         """The places among `cuts` where this sprite is seen, with its tip."""
-        reach = [(c, sprite.tip[0] and c.sprite.look.shape[1] / 2) for c in cuts]
-        fits = [(c, *match(c.part, sprite, (c.x - 8, c.y - 8, c.x + 8 + more, c.y + 8))) for c, more in reach]
+        tall, wide = sprite.look.shape
+        across, down = (size / 2 if tip > size / 5 else 0 for tip, size in zip(sprite.tip, (wide, tall)))  # the tip of a hand is not at its left end, and that of a bar in its middle
+        fits = [(c, *match(c.part, sprite, (c.x - 8, c.y - 8, c.x + 8 + across, c.y + 8 + down))) for c in cuts]
         return [(c, x, y) for c, fit, x, y in fits if fit > least]
 
 
@@ -425,7 +431,7 @@ def name(sprite: Sprite) -> tuple[Sprite, float, float] | None:
                     part[:] = drawn.mask[: part.shape[0], : part.shape[1]] > 0
                     both = (under & solid).sum() / (under | solid).sum()
                     best = max(best, (fit * both, tx - room, ty - room, shape, height, dark, slim))
-    if best[0] < LIKE:
+    if len(best) < 2 or best[0] < LIKE[best[3]]:
         return None
     return draw(*best[3:]), best[1], best[2]
 
@@ -452,17 +458,21 @@ def clicks(job: Job) -> None:
     """What was clicked: where a click is heard while the pointer rests, or where the picture answers it. And what came of it."""
     rests, texts = job.of("pointer"), [e for e in job.of("text") if e.data.get("role") != "scene"]
     typed = [(e.start - 300, e.start + e.data.get("enter_ms", 0) + 300) for e in texts if e.data.get("enter") == "type"]
+    cleared = [e.end for e in texts if e.data.get("enter") == "type"]  # a typed line that goes was deleted or sent with a key
+    runs = [(s["at"] - 400, s["at"] + 400) for rest in rests for s in rest.data.get("stirs", []) if s["scrolls"]]
     heard = [e.start for e in job.of("effect") if e.data.get("shape") == "click" and not any(a < e.start < b for a, b in typed)]
     parts = np.split(np.array(heard), np.flatnonzero(np.diff(heard) > 600) + 1)
     heard = [float(t) for part in parts if len(part) < 3 for t in part]  # more in a row are keys
+    links = [e.start for e in texts if re.match(r"(https?://|www\.)", e.data["text"]) and "box" in e.data and e.data["box"][1] > 0.95 * job.media.height]  # a browser tells at its foot where a link leads
     found = []
     for rest in rests:
         stirs = rest.data.pop("stirs", [])
+        beats = blinking(stirs)
         mine = [t for t in heard if rest.start - 2 * STEP < t < rest.end + 2 * STEP]
         made = [(t, True, 0.95) for t in mine]
         for s in stirs:
             t = s["at"]
-            if rest.conf < UNSURE or s["hint"] or s["scrolls"] or any(-700 < t - other < (ANSWER if loud else 700) for other, loud, _ in made):
+            if rest.conf < UNSURE or s["hint"] or s["scrolls"] or t in beats or any(abs(t - at) < 250 for at in links) or any(a < t < b for a, b in runs) or any(abs(t - end) < 250 for end in cleared) or any(-700 < t - other < (ANSWER if loud else 700) for other, loud, _ in made):
                 continue  # the answer to a click that is known, or to none
             hand, fresh = rest.data.get("shape") == "hand", t - rest.start < 4000
             conf = 0.9 if s["under"] and s["share"] < 0.15 else 0.8 if hand else 0.5 if fresh else 0
@@ -489,6 +499,17 @@ def clicks(job: Job) -> None:
     job.events += found
     ways = [(r.data["from"], r.data["place"], r.data["left"], r.start) for r in rests if "from" in r.data]
     job.events[:] = [e for e in job.events if not (e.kind in ("move", "appear", "vanish", "change") and "what" not in e.data and explained(e, ways, job.media.height))]
+
+
+def blinking(stirs: list[dict]) -> set[int]:
+    """The times at which the same place changes again and again and evenly, such as a mark where one types or a clock: nobody clicks like that."""
+    found: set[int] = set()
+    for s in stirs:
+        times = [other["at"] for other in stirs if same_box(other["box"], s["box"])]
+        gaps = np.diff(times)
+        if len(gaps) >= 3 and np.mean(np.abs(gaps - np.median(gaps)) < 2 * STEP) >= 0.75:
+            found.update(times)
+    return found
 
 
 def target(at: list[int], texts: list[Event]) -> dict:
@@ -531,7 +552,7 @@ def outcome(job: Job, start: float, end: float, stirs: list) -> dict:
     soon = min(end, start + ANSWER)
     first = next((s for s in stirs if start - 30 <= s["at"] < soon), None)
     found = {"after": None}
-    if groups and groups[0][0] < soon:
+    if groups and groups[0][0] < soon and not (first and groups[0][0] > first["at"] + 250):  # what answers first is the answer
         found = {"after": round(max(0, groups[0][0] - start)), "shows": largest(groups.pop(0)[1], 2)}
     elif first:
         found = {"after": round(max(0, first["at"] - start)), "changes": "most of the picture" if first["share"] > 0.3 else "something there" if first["under"] else "something elsewhere"}
