@@ -230,7 +230,8 @@ class Check:
         lines += lost
         gaps = [e for e in self.of("gap") if e["track"] in ("text", "voice")]
         if gaps or self.why():
-            lines.append(f"May hold more: {' · '.join(f'{span(e)} {e['data']['what']}' for e in gaps[:6])}{f' and {len(gaps) - 6} more' * (len(gaps) > 6)}.{self.why()}".replace(": .", ":"))
+            rows = [f"{span(e)} {e['data']['what']}" for e in gaps[:6]]
+            lines.append(f"May hold more: {' · '.join(rows)}{f' and {len(gaps) - 6} more' * (len(gaps) > 6)}.{self.why()}".replace(": .", ":"))
         lines.append(f"Names, number plates, faces, open tabs and tiny print were not looked for. The new file carries nothing else of what was in the old one. Look at it before you share it: pavfmt check {path(out)}")
         return "\n".join(lines)
 
