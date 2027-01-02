@@ -6,11 +6,12 @@ Every cut lies on a frame, outside the words that stay, and where it is quiet: a
 from __future__ import annotations
 
 import textwrap
+from bisect import bisect_left
 from collections import Counter
 from collections.abc import Iterator
 from fractions import Fraction
 from functools import cached_property
-from itertools import pairwise
+from itertools import accumulate, pairwise
 from math import ceil, floor
 from pathlib import Path
 from typing import NamedTuple
@@ -24,7 +25,7 @@ from .export import Edit, final_cut, premiere
 from .hearing import butterworth, db, filtered, mel_bank, runs
 from .film import CLOSER, FILMS, HERTZ, SOUNDS, Track, film, hdr, new
 from .pack import Pack, typed, wordless, write
-from .slips import KINDS, STOP, Slip, habits, slips
+from .slips import KINDS, STOP, Slip, habits, plain, slips
 from .subtitles import captions, line_of, spoken, srt
 from .times import on_clock, read, when
 from .words import tokens
@@ -250,9 +251,18 @@ class Tidy:
             starts = self.loud(start) and self.frames(left - 15, left + 35) or [start]
             ends = self.loud(end) and self.frames(right - 35, right + 15) or [end]
             most = 0.7 * (last - first + 60)  # of what is said must go
-            change, start, end = min((self.change(a, b) + 100 * (b - a < most), a, b) for a in starts for b in ends)
+            pairs = [(a, b) for a in starts for b in ends]
+            if after < len(self.words) and self.twin(inner[0], again := self.words[after]):  # from within a word to the same place in the same word: nothing loses an edge
+                shift = again["start"] - inner[0]["start"]
+                pairs += [(a, b) for a in self.frames(inner[0]["start"], inner[0]["end"] - 40) for b in self.frames(a + shift - 25, a + shift + 25) if b < again["end"] - 40]
+            change, start, end = min((self.change(a, b) + 100 * (b - a < most), a, b) for a, b in pairs)
             clean = change < self.usual
         return (start, end, clean) if end > start else None
+
+    @staticmethod
+    def twin(one: dict, two: dict) -> bool:
+        """The same word by the same voice."""
+        return plain(one) == plain(two) and one["data"].get("speaker") == two["data"].get("speaker")
 
     def propose(self) -> Iterator[Cut]:
         stay = [-1, *(i for i in range(len(self.words)) if i not in self.gone), len(self.words)]
@@ -328,7 +338,15 @@ class Tidy:
 
     def then(self, ms: float) -> float:
         """Where a moment of the video is once the cuts are made. What is in a cut comes down to its join."""
-        return ms - sum(min(ms, c.end) - c.start for c in self.cuts if c.sure and c.start < ms)
+        cuts, gone = self.done
+        k = bisect_left(cuts, ms, key=lambda c: c.start)
+        return ms - gone[k - 1] - (min(ms, cuts[k - 1].end) - cuts[k - 1].start) if k else ms
+
+    @cached_property
+    def done(self) -> tuple[list[Cut], list[float]]:
+        """The cuts that are made, and how much was gone before each."""
+        cuts = [c for c in self.cuts if c.sure]
+        return cuts, [0.0, *accumulate(c.end - c.start for c in cuts)]
 
     @cached_property
     def jumps(self) -> list[tuple[float, float, tuple[float, float]]]:
@@ -355,15 +373,19 @@ class Tidy:
     def after(self) -> dict:
         """The timeline of the tidied video, as far as it is known from this one."""
         left, last = [], "."
-        led = {self.words[i - 1]["id"] for i in self.gone if i and self.words[i]["data"].get("filler")}
+        cuts = self.done[0]
+        gone = {i for c in cuts for i in range(c.before + 1, c.after)}
+        out = {self.words[i]["id"] for i in gone}
+        led = {self.words[i - 1]["id"] for i in gone if i and self.words[i]["data"].get("filler")}
+        begun = {self.words[c.after]["id"]: self.words[c.before + 1]["start"] for c in cuts if c.before + 1 < c.after < len(self.words) and c.end > self.words[c.after]["start"]}  # joined within: it begins with what is left of the first one
         for e in self.events:
-            at, end = self.then(e["start"]), self.then(e["end"])
-            if at == end and e["end"] > e["start"]:
+            at, end = self.then(begun.get(e["id"], e["start"])), self.then(e["end"])
+            if e["id"] in out or at == end and e["end"] > e["start"]:
                 continue
             e0, e1 = e["start"], e["end"]
             e = e | {"start": at, "end": end}
             if e["kind"] == "speech":
-                stays = [w["data"]["text"] for i, w in enumerate(self.words) if i not in self.gone and e0 <= w["start"] < e1 and w["data"].get("speaker") == e["data"].get("speaker")]
+                stays = [w["data"]["text"] for w in self.words if w["id"] not in out and e0 <= w["start"] < e1 and w["data"].get("speaker") == e["data"].get("speaker")]
                 if not stays:
                     continue
                 e["data"] = e["data"] | {"text": " ".join(stays)}
@@ -493,8 +515,8 @@ def files(plan: Tidy) -> str:
     """Writes what makes these cuts elsewhere, and says what is what."""
     folder, name, after = plan.pack.folder / "tidy", plan.edit.name, plan.after()
     made = {
-        f"{name}.srt": ("captions for what is left", srt(captions(spoken(after["events"]), line_of(plan.edit.size)))),
-        "chapters.txt": ("chapters for it, without titles", chapters(after)),
+        f"{name}.srt": ("captions in the times of the new video", srt(captions(spoken(after["events"]), line_of(plan.edit.size)))),
+        "chapters.txt": ("places for chapters in the new video, without titles", chapters(after)),
         f"{name}.csv": ("LosslessCut, with its smart cut on: else it cuts at key frames, seconds off", "".join(f"{float(a / plan.edit.own) + plan.begin:.3f},{float(b / plan.edit.own) + plan.begin:.3f},{n}\n" for n, (a, b) in enumerate(plan.kept, 1))),
     }
     if plan.seen:

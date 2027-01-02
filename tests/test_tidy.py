@@ -129,6 +129,30 @@ def test_the_answer_to_a_question_takes_what_was_asked_about(talk):
     assert done.sure and (done.start, done.end) == (c.start, c.end)
 
 
+def test_a_word_said_twice_without_a_breath_is_joined_within_itself(tmp_path):
+    said = [("So", 1.0, 1.3, [300]), ("we", 1.3, 1.54, [500, 900]), ("we", 1.54, 1.78, [500, 900]), ("bake.", 1.78, 2.2, [1700]), ("Well", 2.4, 2.7, [300]), ("they", 2.7, 2.94, [700, 1200]), ("we", 2.94, 3.18, [500, 900])]
+    time = np.arange(4 * 48000) / 48000
+    sound = 0.001 * np.random.default_rng(0).standard_normal(len(time))
+    for _, a, b, tones in said:
+        for n, pitch in enumerate(tones):
+            here = (time >= a + n * (b - a) / len(tones)) & (time < a + (n + 1) * (b - a) / len(tones))
+            sound[here] += 0.3 * np.sin(2 * np.pi * pitch * time[here])
+    path = tmp_path / "talk.wav"
+    with av.open(str(path), "w") as box:
+        track = box.add_stream("pcm_s16le", 48000, layout="mono")
+        block = av.AudioFrame.from_ndarray((sound * 32767).astype(np.int16)[None], "s16", "mono")
+        block.rate, block.pts = 48000, 0
+        box.mux([*track.encode(block), *track.encode(None)])
+    words = [event("word", a * 1000 - 30, b * 1000 - 30, "voice", f"word{a}", text=w, speaker="V1") for w, a, b, _ in said]  # as far off as a recogniser may be
+    pack = pack_of(Media(path), [*words, event("speech", 1000, 3180, "voice", text="So we we bake. Well they we", speaker="V1")])
+    pack.timeline["source"]["picture"] = False
+    plan = Tidy(pack, only=["stutter"])
+    (cut,) = plan.cuts
+    assert cut.sure and 1300 <= cut.start < 1540 <= cut.end < 1780 and cut.end - cut.start == pytest.approx(240, abs=20)
+    left = [(e["data"]["text"], e["start"]) for e in plan.after()["events"] if e["kind"] == "word"]
+    assert [w for w, _ in left] == ["So", "we", "bake.", "Well", "they", "we"] and left[1][1] == pytest.approx(1270, abs=1)
+
+
 def test_the_sentences_of_the_new_video_hold_only_what_is_still_said(talk):
     assert [e["data"]["text"] for e in Tidy(made(talk)).after()["events"] if e["kind"] == "speech"] == ["Today I want to bake.", "It is, easy."]
 
