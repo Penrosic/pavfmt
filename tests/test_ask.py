@@ -51,6 +51,8 @@ def test_what_nobody_measured_is_said_and_where_to_look(shop):
 def test_what_may_be_missing_is_named_where_it_is_asked_about(shop):
     shop.timeline["events"].append(event("gap", 50_000, 52_000, "text", id="g1", what="12 lines too small to read"))
     assert "May be missing: 50.00-52.00 12 lines too small to read." in ask(shop, "What is written there?")
+    shop.timeline["events"].append(event("gap", 0, 60_000, "voice", id="g2", what="sung words: 23 s of the song are without any"))
+    assert "May be missing: sung words: 23 s" in ask(shop, "What is sung?") and "repaired" in ask(shop, "What are the lyrics?")
     assert "too small" not in ask(shop, "What is written at 33 s?") and "too small" not in ask(shop, "Who says kettles?")
 
 

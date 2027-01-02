@@ -27,7 +27,7 @@ TOPICS = {  # what a question is about, by the words people use for it: English,
     "banner logo card cards score scoreboard poster plaque post hashtag hashtags percent percentage price date website url search result results table chart form emblem ticker badge message messages email note number numbers counter clock button field menu screen screens page slide board stand stands schrift steht titel untertitel beschriftung zeile texto título letrero escrito rótulo texte titre écrit "
     "panneau testo titolo scritta escrita लिखा टेक्स्ट 文字 标题 字幕",
     "said": "say says said saying speak speaks spoken speech talk talks talking tell tells told mention mentions mentioned voice voices sentence sentences phrase narrator speaker commentator transcript quote conversation "
-    "dialogue ask asks answer word words verbatim explain explains claim according name called sagt sagen gesagt spricht stimme satz erzählt wort dice dicen dijo habla voz frase dit disent parle voix parla voce fala diz "
+    "dialogue ask asks answer sing sings sung sang singing lyric lyrics word words verbatim explain explains claim according name called sagt sagen gesagt spricht stimme satz erzählt wort dice dicen dijo habla voz frase dit disent parle voix parla voce fala diz "
     "बोला कहा कहता कहती आवाज़ 说 讲",
     "sound": "sound sounds heard hear hears hearing noise noises effect effects whoosh click clicks bell whistle bang boom beep knock pop impact riser thud ring rings background ambience geräusch klang hört ton sonido ruido "
     "oye suena bruit entend rumore suono som ruído ध्वनि 声 听到",
