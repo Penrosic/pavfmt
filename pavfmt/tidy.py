@@ -39,6 +39,7 @@ STIRS = {"appear", "vanish", "change", "move", "camera"}  # these too, where nob
 LOUDER = 8  # dB over or under the rest of the talk that everybody hears
 BEFORE, AFTER = 300, 600  # ms that stay before the first word and after the last
 CALM = 2000  # ms that a picture stays as large as it is
+NEAR = 60  # ms. Words are measured to about this
 BREATH = 300  # ms around a slip that belong to it
 ASKED = "part you asked for"
 MANY = {ASKED: "parts you asked for", "remark": "remarks to oneself"}
@@ -99,23 +100,28 @@ class Tidy:
         self.slips = [s for s in slips(self.words) if s.kind in self.kinds and not (s.kind != "filler" and any(h.first < s.stop and h.stop > s.first for h in habit))]
         self.slips = sorted([*self.slips, *habit])
         self.gone = {i for s in self.slips if s.sure for i in range(s.first, s.stop)}
-        self.wanted: list[tuple[float, float]] = []
+        self.named: list[tuple[str, float, float]] = []  # stretches that go, as they were given
+        self.answered: list[Cut] = []  # questions that were answered with yes
+        self.dropped: list[tuple[float, float]] = []  # what lies between the stretches that alone stay
         self.left: list[tuple[float, float]] = []
+        self.alone: list[Cut] = []  # the cuts without anything that was named
         self.cuts = sorted(self.propose())
         for given in skip:
             if given not in KINDS:
                 self.leave(*when(given), given)
-        until = 0.0
+        if len(skip) > sum(s in KINDS for s in skip):
+            self.cuts = sorted(self.propose())
+        self.alone, until = self.cuts, 0.0
         for start, end in sorted(read(given, self.length) or self.said(given) for given in keep) + [(self.length, self.length)] * bool(keep):
             if start > until:
-                self.take(until, start, "")
+                self.gone |= self.within(until, start)
+                self.dropped.append((until, start))
             until = max(until, end)
-        before = len(self.wanted)
         for given in also:
             self.take(*(read(given, self.length) or self.said(given)), given)
-        if self.wanted or len(skip) > sum(s in KINDS for s in skip):
+        if self.named or self.answered or self.dropped:
             self.cuts = sorted(self.propose())
-        for given, (start, end) in zip(also, self.wanted[before:]):
+        for given, start, end in self.named:
             if not any(c.sure and c.touches(start, end) for c in self.cuts):
                 near = next((w for w in self.words if w["start"] < end and w["end"] > start), None)
                 within = f" It is within “{near['data']['text']}”, {clock(near['start'])}-{clock(near['end'])}, and a word goes whole or stays." if near else ""
@@ -142,16 +148,19 @@ class Tidy:
 
     def take(self, start: float, end: float, given: str) -> None:
         """Takes out a stretch, or what was in question at this time."""
-        if start == end:
-            c = next((c for c in self.cuts if not c.sure and c.touches(start - 11, start + 11)), None)
-            if not c:
-                raise SystemExit(f"--also {given}: there is no open question at that time. Give the stretch that is to go, as {clock(start)}-{clock(start + 2000)}.")
-            inside = set(range(c.before + 1, c.after))
-            start, end = c.start, c.end
-        else:
-            inside = {i for i, w in enumerate(self.words) if start < (w["start"] + w["end"]) / 2 < end}
-        self.gone |= inside
-        self.wanted.append((start, end))
+        if start < end:
+            self.gone |= self.within(start, end)
+            self.named.append((given, start, end))
+            return
+        c = next((c for c in self.alone if not c.sure and c.touches(start - 11, start + 11)), None)
+        if not c:
+            raise SystemExit(f"--also {given}: there is no open question at that time. Give the stretch that is to go, as {clock(start)}-{clock(start + 2000)}.")
+        self.gone |= set(range(c.before + 1, c.after))
+        self.answered.append(c)
+
+    def within(self, start: float, end: float) -> set[int]:
+        """The words of which most lies in this stretch."""
+        return {i for i, w in enumerate(self.words) if start < (w["start"] + w["end"]) / 2 < end}
 
     # ---- where it is quiet
 
@@ -223,21 +232,24 @@ class Tidy:
         return min(self.frames(a, b) or self.frames(a - tick, b + tick), key=lambda t: abs(t - near))
 
     def edge(self, at: float, low: float, high: float) -> float:
-        """The frame nearest to a time that was named, or where the voice is heard the quietest near it."""
+        """The frame nearest to a time that was named, or at the edge of a word the quietest one near it."""
         tick = float(1000 / self.edit.own)
-        return self.calm(low, high, at) if self.loud(at) else min(self.frames(at - tick, at + tick), key=lambda t: abs(t - at))
+        if any(w["start"] - NEAR < at < w["end"] + NEAR for w in self.words):
+            return self.calm(max(low, at - NEAR), min(high, at + NEAR), at)
+        return min(self.frames(at - tick, at + tick), key=lambda t: abs(t - at))
 
     # ---- what goes
 
-    def place(self, before: int, after: int, bare: bool = False) -> tuple[float, float, bool] | None:
+    def place(self, before: int, after: int, bare: bool = False, span: tuple[float, float] | None = None) -> tuple[float, float, bool] | None:
         """What to take out between two words that stay, and whether both ends of it are quiet. `before` is -1 ahead of the first word.
 
-        `bare`: only what is said there, and nothing of the silence around it."""
+        `bare`: only what is said there, and nothing of the silence around it. `span`: this stretch in place of what is said."""
         inner = self.words[before + 1 : after]
         left = max((w["end"] for i, w in enumerate(self.words[max(0, before - 9) : before + 1], max(0, before - 9)) if i not in self.gone), default=0.0)  # another voice may still talk
         right = self.words[after]["start"] if after < len(self.words) else self.length
         first = inner[0]["start"] + 30 if inner else right
         last = max(w["end"] for w in inner) - 30 if inner else left
+        first, last = span or (first, last)
         if bare:
             left, right = max(left, first - BREATH), min(right, last + BREATH)
         if before < 0:
@@ -277,42 +289,88 @@ class Tidy:
     def propose(self) -> Iterator[Cut]:
         stay = [-1, *(i for i in range(len(self.words)) if i not in self.gone), len(self.words)]
         for before, after in pairwise(stay):
-            inner = self.words[before + 1 : after]
             left, right = self.words[before]["end"] if before >= 0 else 0.0, self.words[after]["start"] if after < len(self.words) else self.length
-            named = [(max(a, left - 10), min(b, right + 10)) for a, b in self.wanted if min(b, right) - max(a, left) > 20]
-            if not inner and not named and ("silence" not in self.kinds or 0 <= before and after < len(self.words) and right - left < SAVES - 100):  # nothing to win here
-                continue
-            own = [s for s in self.slips if before < s.first < after and s.first in self.gone]
-            parts = self.tell(before, after, own)
-            cut, doubt = None, ""
-            if found := self.place(before, after):
-                start, end, clean = found
-                cut = Cut(start, end, tuple(dict.fromkeys(kind for kind, _ in parts)) or ("silence",), "", True, before, after)
-                if not inner and (end - start < SAVES or "silence" not in self.kinds or any(cut.touches(a, b) for a, b in self.left)):
-                    cut = None
-                else:
-                    doubt = self.doubt(cut, clean)
-            exact = named if not inner or doubt == PICTURE or "silence" not in self.kinds else []
-            if doubt == PICTURE and inner:  # the silence beside a slip may be the useful part
-                a, b, clean = min(found, self.place(before, after, bare=True) or found, key=lambda f: f[1] - f[0])
-                cut, doubt = cut._replace(start=a, end=b), self.doubt(cut._replace(start=a, end=b), clean, SHOWN)
-            if any(inner and a < inner[-1]["end"] and b > inner[0]["start"] or cut and a < cut.start + 11 and b > cut.end - 11 for a, b in named):  # named by its words, or the answer to a question
-                doubt = ""
-            cuts = [cut._replace(why=" · ".join(filter(None, [*(text for _, text in parts), doubt])), sure=not doubt)] if cut else []
-            for a, b in exact:  # a stretch that was named goes as it was named, and no more
-                a, b = self.edge(a, a, min(a + BREATH, b)), self.edge(b, max(b - BREATH, a), b)
-                one = Cut(a, b, (ASKED,), ASKED, True, before, after)
-                near = [c for c in cuts if c.touches(a, b)]
-                sure = [c for c in near if c.sure]
-                if sure or b > a:
-                    cuts = [c for c in cuts if c not in near]
-                    cuts.append((sure or [one])[0]._replace(start=min([a, *(c.start for c in sure)]), end=max([b, *(c.end for c in sure)])))
-            yield from cuts
+            clipped = lambda some: [(max(a, left - 10), min(b, right + 10)) for a, b in some if min(b, right) - max(a, left) > 20]
+            named, dropped = clipped((a, b) for _, a, b in self.named), clipped(self.dropped)
+            answered = [c for c in self.answered if before <= c.before and c.after <= after]
+            if named or dropped or answered:
+                yield from self.as_named(before, after, named, dropped, answered)
+            elif after - before > 1 or "silence" in self.kinds and not (0 <= before and after < len(self.words) and right - left < SAVES - 100):  # else nothing to win here
+                yield from self.by_itself(before, after)
         for s in self.slips:
             if not s.sure and s.first not in self.gone:
                 before, after = max(i for i in stay if i < s.first), min(i for i in stay if i >= s.stop)
                 if found := self.place(before, after):
                     yield Cut(*found[:2], (s.kind,), self.tell(s.first - 1, s.stop, [s])[0][1], False, before, after)
+
+    def by_itself(self, before: int, after: int) -> Iterator[Cut]:
+        """What can go between two words that stay, sure or as a question."""
+        if not (found := self.place(before, after)):
+            return
+        (start, end, clean), inner = found, after - before > 1
+        parts = self.tell(before, after)
+        cut = Cut(start, end, tuple(dict.fromkeys(kind for kind, _ in parts)) or ("silence",), "", True, before, after)
+        if not inner and (end - start < SAVES or any(cut.touches(a, b) for a, b in self.left)):
+            return
+        doubt = self.doubt(cut, clean)
+        if doubt == PICTURE and inner:  # the silence beside a slip may be the useful part
+            a, b, clean = min(found, self.place(before, after, bare=True) or found, key=lambda f: f[1] - f[0])
+            cut, doubt = cut._replace(start=a, end=b), self.doubt(cut._replace(start=a, end=b), clean, SHOWN)
+        yield cut._replace(why=" · ".join(filter(None, [*(text for _, text in parts), doubt])), sure=not doubt)
+
+    def as_named(self, before: int, after: int, named: list[tuple[float, float]], dropped: list[tuple[float, float]], answered: list[Cut]) -> Iterator[Cut]:
+        """What goes between two words that stay, where something was named.
+
+        A stretch goes as it was named, its words whole. What lies beside it goes only if it would have gone surely by itself."""
+        alone = [c for c in self.alone if before <= c.before and c.after <= after]
+        known = [*answered, *(c for c in alone if c.sure)]
+        spans, pauses = ([(c.start, c.end) for c in known if (c.kinds == ("silence",) and c not in answered) == pause] for pause in (False, True))
+        whole = []
+        for a, b in named:
+            for w in self.words[before + 1 : after]:
+                if a < (w["start"] + w["end"]) / 2 < b:
+                    a, b = min(a, w["start"]), max(b, w["end"])
+                elif a < w["end"] and w["start"] < b:  # a slip in question, which stays
+                    a, b = (a, w["start"]) if w["start"] > a else (w["end"], b)
+            whole.append((a, b))
+        some = sorted([*spans, *whole])
+        near = some and self.place(before, after, span=(some[0][0], max(b for _, b in some)))
+        if whole and near and all(self.silent(a, b, before, after, clean) for a, b, clean in [(near[0], some[0][0], not self.loud(near[0])), *((a, b, True) for (_, a), (b, _) in pairwise(some)), (max(b for _, b in some), near[1], not self.loud(near[1]))] if b > a):
+            spans = [(min(near[0], some[0][0]), max(near[1], *(b for _, b in some)))]  # nothing but silence is beside it: as much of that stays as between any two words
+        else:
+            for a, b in whole:
+                near = self.place(before, after, span=(a, b))
+                spans.append((
+                    near[0] if near and abs(near[0] - a) < NEAR else self.edge(a, a - NEAR, a + NEAR / 2),
+                    near[1] if near and abs(near[1] - b) < NEAR else self.edge(b, b - NEAR / 2, b + NEAR),
+                ))  # fmt: skip
+            spans += pauses
+        for a, b in dropped:  # the pause at the end of what stays belongs to it
+            near = "silence" in self.kinds and after - before > 1 and self.place(before, after)
+            spans.append((near[0] if near and near[0] >= a else self.edge(a, a, a + NEAR), near[1] if near and near[1] <= b else self.edge(b, b - NEAR, b)))
+        if dropped and not whole:
+            spans = [span for span in spans if span not in pauses or not any(span[0] < b and span[1] > a for a, b in spans if (a, b) not in pauses)]
+        joined: list[tuple[float, float]] = []
+        for a, b in sorted(span for span in spans if span[1] > span[0]):
+            if joined and (a <= joined[-1][1] + NEAR or self.silent(joined[-1][1], a, before, after, True)):
+                joined[-1] = joined[-1][0], max(b, joined[-1][1])
+            else:
+                joined.append((a, b))
+        for a, b in joined:
+            inside = [i for i in range(before + 1, after) if a < (self.words[i]["start"] + self.words[i]["end"]) / 2 < b]
+            first = inside[0] - 1 if inside else max([before, *(i for i in range(before + 1, after) if self.words[i]["end"] <= a + NEAR)])
+            parts = self.tell(first, inside[-1] + 1 if inside else first + 1)
+            one = next((c for c in known if not inside and c.start <= a + NEAR and c.end >= b - NEAR), None)
+            kinds = tuple(dict.fromkeys(kind for kind, _ in parts)) or (one.kinds if one else (ASKED,))
+            yield Cut(a, b, kinds, " · ".join(text for _, text in parts) or ("" if one else ASKED), True, first, inside[-1] + 1 if inside else first + 1)
+        yield from (c for c in alone if not c.sure and not any(c.touches(a, b) for a, b in joined))
+
+    def silent(self, start: float, end: float, before: int, after: int, clean: bool) -> bool:
+        """Whether this is a pause that would surely go by itself."""
+        spared = [*self.left, *((c.start, c.end) for c in self.alone if not c.sure)]
+        if "silence" not in self.kinds or any(a < end and b > start for a, b in spared) or any(w["start"] < end - NEAR / 2 and w["end"] > start + NEAR / 2 for w in self.words[before + 1 : after]):
+            return False
+        return not self.doubt(Cut(start, end, ("silence",), "", True, before, before + 1), clean)
 
     def doubt(self, cut: Cut, clean: bool, kinds: set[str] = SHOWN | STIRS) -> str:
         """Why this may be a bad cut. `kinds` are the events that it must not take out."""
@@ -337,11 +395,11 @@ class Tidy:
         """Whether somebody is seen: then what moves is mostly that person."""
         return any(s["start"] <= at < s["end"] and s["data"].get("people") for s in shots_of(self.pack.timeline))
 
-    def tell(self, before: int, after: int, own: list[Slip]) -> list[tuple[str, str]]:
+    def tell(self, before: int, after: int, own: list[Slip] | None = None) -> list[tuple[str, str]]:
         """The kind of everything said between two words that stay, with its words."""
         quote = lambda a, b: "“" + " ".join(w["data"]["text"] for w in self.words[a:b]) + "”"
         found, at = [], before + 1
-        for s in own:
+        for s in [s for s in self.slips if before < s.first < after and s.first in self.gone] if own is None else own:
             if s.first > at:
                 found.append((ASKED, quote(at, s.first)))
             if s.first >= at:  # not a filler inside a take that goes as a whole
@@ -492,6 +550,16 @@ def summary(tidy: Tidy) -> str:
     return f"{name}: {clock(tidy.length)} s, {clock(tidy.length - saved)} s after {many(len(sure), 'cut')}: {told}."
 
 
+def wider(plan: Tidy) -> str:
+    """What was named, and what went in its place, where that is more."""
+    rows = []
+    for given, start, end in plan.named:
+        cuts = [c for c in plan.cuts if c.sure and c.touches(start, end)]
+        if (first := min(c.start for c in cuts)) < start - 150 or max(c.end for c in cuts) > end + 150:
+            rows.append(f"--also {given} took out {clock(first)}-{clock(max(c.end for c in cuts))}")
+    return f"More went than was named, because a pause, a slip or the rest of a word beside it goes too: {', '.join(rows)}." if rows else ""
+
+
 def habitual(plan: Tidy) -> str:
     """What is said by habit and still stays."""
     found = {phrase: n for phrase in HABITS if (n := sum(s.first not in plan.gone for s in habits(plan.words, phrase))) > 2}
@@ -571,10 +639,10 @@ def tidy(pack: Pack, rest: float, only: list[str], skip: list[str], also: list[s
         if closer and not plan.jumps:
             jumps = " Nothing is shown closer: no shot with a face is joined within."
         said = " ".join(e["data"]["text"] for e in plan.after()["events"] if e["kind"] == "word")
-        return f"{summary(plan)}\nSaved as {save}{again}.{jumps} {pack.media.path.name} is as it was.{hdr(pack.media) if seen else ''}\nNow it says, and that needs no measuring again: {textwrap.shorten(said, 3000, placeholder=' …')}\nThe same cuts: {files(plan)}"
+        return f"{summary(plan)}\n{wider(plan)}{chr(10) * bool(wider(plan))}Saved as {save}{again}.{jumps} {pack.media.path.name} is as it was.{hdr(pack.media) if seen else ''}\nNow it says, and that needs no measuring again: {textwrap.shorten(said, 3000, placeholder=' …')}\nThe same cuts: {files(plan)}"
     if len(text) > LIMIT:
         text = text[:LIMIT].rsplit("\n", 1)[0] + f"\nThe rest is in {pack.folder / 'tidy' / 'cuts.txt'}."
     made = files(plan) if any(c.sure for c in plan.cuts) else ""
     if plan.jumps:
         made += "\nThe picture jumps at the joins. With --closer every second piece of it is shown a little closer, as if by a second camera."
-    return "\n\n".join(filter(None, [summary(plan) + " Nothing has been cut yet.", text, habitual(plan), faults(plan), made]))
+    return "\n\n".join(filter(None, [summary(plan) + " Nothing has been cut yet.", wider(plan), text, habitual(plan), faults(plan), made]))

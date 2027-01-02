@@ -84,7 +84,7 @@ def test_a_short_version_keeps_what_is_named_and_no_more(talk):
 
 def test_what_is_skipped_stays_and_what_is_asked_for_goes(talk):
     plan = Tidy(made(talk), skip=["8.7", "6-7"], also=["4-5.6"])
-    assert times(plan) == [(0, 7.2, ("start", "part you asked for")), (10.4, 12, ("silence",))]
+    assert times(plan) == [(0, 5.6, ("start", "part you asked for")), (10.4, 12, ("silence",))]  # and the pause behind it stays, as was said
     assert times(Tidy(made(talk), also=["it is"]))[2] == times(Tidy(made(talk), also=["7.5-8.1"]))[2]
     with pytest.raises(SystemExit, match="give the time, 2.00-2.50 or 4.00-4.50"):
         Tidy(made(talk), only=["silence"], also=["today I"])
@@ -135,6 +135,49 @@ def test_a_stretch_that_is_named_goes_as_it_was_named(talk, options, events, str
     found = [(c.start / 1000, c.end / 1000) for c in plan.cuts if c.sure and c.end > 5600 and c.start < 7500]
     assert len(found) == len(stretches) and np.allclose(found, stretches, atol=0.06), found
     assert all(f"- {a:.2f}-{b:.2f}" in listing(plan) for a, b in found)
+
+
+MUSIC, TEXT, STIR, NOISE = ("music", 0, 12000), ("text", 5900, 6500), ("appear", 5900, 6000), ("effect", 5900, 6000)
+
+
+@pytest.mark.parametrize("why", [(MUSIC,), (TEXT,), (STIR,), (NOISE,), (MUSIC, TEXT, NOISE)], ids=["music", "text", "stir", "sound", "all"])
+@pytest.mark.parametrize(
+    ("also", "goes"),
+    [
+        ("6.8-8.12", (6.8, 8.12)),  # two words, and some of the pause before them
+        ("7.5-8.4", (7.48, 8.4)),  # two words, and some of the pause behind them
+        ("5.72-7.32", (5.72, 7.32)),  # nothing but the pause
+        ("5.25-7", (5.08, 7.0)),  # a word of which most was named goes whole
+        ("it is", (7.48, 8.12)),
+    ],
+)
+def test_whatever_is_beside_a_named_stretch_it_goes_as_it_was_named(talk, why, also, goes):
+    others = [("text", 8250, 8300)] if MUSIC not in why else []  # and something behind it too
+    plan = Tidy(made(talk, *(event(kind, a, b, **({"text": "x"} if kind == "text" else {})) for kind, a, b in [*why, *others])), also=[also], skip=["filler"])
+    (cut,) = [c for c in plan.cuts if c.sure and 5000 < c.start < 8300]
+    assert np.allclose((cut.start / 1000, cut.end / 1000), goes, atol=0.045), (cut.start, cut.end)
+
+
+@pytest.mark.parametrize(("also", "goes"), [("0.52-1.52", (0.52, 1.52)), ("0-1", (0, 1)), ("10.2-11.4", (10.2, 11.4)), ("11-12", (11, 12)), ("0-3.2", (0, 3.2))])
+def test_at_the_start_and_the_end_of_the_film_too(talk, also, goes):
+    shown = [event("text", a, a + 50, text="x") for a in (200, 1600, 10_050, 10_500, 11_900)]
+    plan = Tidy(made(talk, event(*MUSIC), *shown), also=[also], skip=["start"])
+    assert [(c.start / 1000, c.end / 1000) for c in plan.cuts if c.sure] == [pytest.approx(goes, abs=0.045)]
+
+
+def test_what_alone_stays_stays_whole(talk):
+    """Where music plays between two words, the kept stretch may end in the middle of it."""
+    plan = Tidy(made(talk, event(*MUSIC)), keep=["4-6.52", "8-12"])
+    assert [(c.start / 1000, c.end / 1000) for c in plan.cuts if c.sure and c.start < 9000] == [pytest.approx((0, 3.7), abs=0.06), pytest.approx((6.52, 8.0), abs=0.2)]
+
+
+def test_silence_beside_a_named_stretch_goes_as_silence_does_and_it_is_told(talk, capsys):
+    main(["tidy", str(made(talk).folder), "--also", "7.48-8.12"])
+    told = capsys.readouterr().out
+    (cut,) = [c for c in Tidy(made(talk), also=["7.48-8.12"]).cuts if 5000 < c.start < 9000]
+    assert cut.start < 6000 and f"--also 7.48-8.12 took out {cut.start / 1000:.2f}-{cut.end / 1000:.2f}" in told
+    main(["tidy", str(made(talk, event(*MUSIC)).folder), "--also", "7.48-8.12"])
+    assert "took out" not in capsys.readouterr().out
 
 
 def test_a_stretch_that_takes_nothing_is_not_passed_over(talk):
