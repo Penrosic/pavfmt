@@ -35,7 +35,7 @@ def news(scan: Scan, first: int = 0, last: int | None = None) -> np.ndarray:
 
 
 def at(scan: Scan, steps: list[int]) -> list[float]:
-    """How much more of the picture is new at each of these frames than is usual in the steps beside it. A true cut has more than 0.18."""
+    """How much more of the picture is new at each of these frames than is usual in the steps beside it. What too little is stands in shots.NEW."""
     found: dict[int, float] = {}
     for group in _near(sorted(set(steps))):
         first = max(0, group[0] - BESIDE - 2)
