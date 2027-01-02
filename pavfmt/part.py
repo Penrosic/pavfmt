@@ -49,9 +49,9 @@ class Part:
         for f in self.whole.frames(begin, min(end, self.duration_ms) + self.offset, width, fmt, pick):
             yield Frame(f.index - self.first, float(self.times[f.index - self.first]), f.image)
 
-    def audio(self, rate: int, channels: int, start: float = 0, end: float | None = None) -> np.ndarray:
+    def audio(self, rate: int, channels: int, start: float = 0, end: float | None = None, mend: bool = True) -> np.ndarray:
         end = self.duration_ms if end is None else min(end, self.duration_ms)
-        return self.whole.audio(rate, channels, max(start, self.times[0]) + self.offset, end + self.offset)
+        return self.whole.audio(rate, channels, max(start, self.times[0]) + self.offset, end + self.offset, mend)
 
     def keep(self, job: Job) -> None:
         """Leaves only what reaches into the part, with every word of a sentence that does."""

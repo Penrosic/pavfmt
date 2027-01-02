@@ -9,6 +9,7 @@ import pytest
 
 from pavfmt.brief import STAGES
 from pavfmt.check import Check
+from pavfmt.media import _agree
 from pavfmt.pack import Pack
 
 
@@ -41,8 +42,12 @@ class Film:
             assert start <= self.times[i] < end
             yield SimpleNamespace(index=i, image=[image for since, image in self.pictures if since <= self.times[i]][-1])
 
-    def audio(self, rate, channels, start, end):
-        return self.sound
+    def audio(self, rate, channels, start, end, mend=True):
+        if not mend:
+            return self.sound
+        sound = self.sound.copy()
+        _agree(sound, rate)
+        return sound
 
 
 def test_captions_that_are_late_all_the_same(tmp_path):

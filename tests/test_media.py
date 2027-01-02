@@ -116,6 +116,7 @@ def test_a_voice_in_opposite_phase_is_kept_and_so_is_the_music(tmp_path):
         late = sound[round(2.5 * rate) : round(3.5 * rate)]
         assert strength(late, 700, rate) == pytest.approx(0.1 * whole, rel=0.03)
         assert strength(late, 200, rate) == pytest.approx(0.2 * whole, rel=0.03)
+    assert strength(media.audio(48000, 2, mend=False).mean(1), 700, 48000) < 0.001  # as one loudspeaker plays the file
 
 
 def test_ordinary_stereo_is_not_touched(tmp_path):

@@ -237,7 +237,7 @@ class Check:
     # Sound
 
     def sound(self) -> None:
-        both = self.pack.media.audio(48000, 2, self.begin, self.over)
+        both = self.pack.media.audio(48000, 2, self.begin, self.over, mend=False)
         block, minute = 48 * HOP, 60_000 // HOP
         n = len(both) // block
         if n < 100:

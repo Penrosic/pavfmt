@@ -397,10 +397,10 @@ class Media:
         image = np.ascontiguousarray(image)
         return image if fmt == first else av.VideoFrame.from_ndarray(image, "rgb24").reformat(format=fmt, **video).to_ndarray()
 
-    def audio(self, rate: int, channels: int, start: float = 0, end: float | None = None) -> np.ndarray:
+    def audio(self, rate: int, channels: int, start: float = 0, end: float | None = None, mend: bool = True) -> np.ndarray:
         """Sound in [start, end) ms as float32 (n, channels). Sample 0 is heard at `start` on the picture's clock.
 
-        Two channels can be added without losing what they hold in opposite phase.
+        Two channels can be added without losing what they hold in opposite phase, unless they are wanted as the file has them: not `mend`.
         """
         end = self.duration_ms if end is None else min(end, self.duration_ms)
         total = round((end - start) * rate / 1000)
@@ -441,7 +441,8 @@ class Media:
             self.note(f"The sound is missing or damaged at {', '.join(holes[:6])}{' and more' if len(holes) > 6 else ''} s. It is silent there in every measurement.")
         if out.shape[1] == 1:
             return np.broadcast_to(out, (total, channels))
-        _agree(out, rate)
+        if mend:
+            _agree(out, rate)
         return out if channels == 2 else out.sum(1, keepdims=True) * np.float32(0.5**0.5)
 
 
