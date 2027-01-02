@@ -559,8 +559,8 @@ def _went_on(job: Job, line: Line, before: int, now: int) -> np.ndarray | None:
         return None
     scale = small.shape[2] / job.media.width
     x0, y0, y1 = (line.box[[2, 1, 3]] * scale).clip(0).astype(int)
-    gap = cv2.absdiff(small[before, y0 : y1 + 1, x0:], small[now, y0 : y1 + 1, x0:])
-    new = np.flatnonzero(cv2.blur(gap, (3, 3)).max(0) > 12) if gap.size else []
+    old, seen = small[before, y0 : y1 + 1, x0:], small[now, y0 : y1 + 1, x0:]
+    new = np.flatnonzero(cv2.blur(cv2.absdiff(old, seen), (3, 3)).max(0) > 12) if seen.size else []  # cv2 gives None for an empty picture
     near = 3 * (line.box[3] - line.box[1]) * scale
     if not len(new) or new[0] > near:
         return None

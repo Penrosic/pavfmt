@@ -514,6 +514,11 @@ def test_a_line_that_is_typed_is_read_to_its_last_letter(pause, noticed):
         assert abs(len(seen[i][0].text) - shown[i]) <= 1
 
 
+def test_nothing_comes_behind_a_line_that_ends_at_the_edge_of_the_picture():
+    screen = Screen("", lambda ink, i: ink)
+    assert text._went_on(screen, line("TO THE EDGE", (10, 100, screen.width, 120), 20, height=20), 0, 5) is None
+
+
 def test_how_small_print_left_is_not_asked(monkeypatch):
     asked = []
     monkeypatch.setattr(text.Follower, "strengths", lambda self, box: asked.append(1) or {})
