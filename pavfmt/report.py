@@ -180,7 +180,7 @@ def gather(pack: Pack) -> dict:
         "length": source["duration"],
         "src": beside(source),
         "about": about,
-        "counted": counted.removeprefix("Counted: ").split(" · "),
+        "counted": re.sub(r": `pavfmt [^`]*`", "", counted).removeprefix("Counted: ").split(" · "),  # a command is for the AI, not for who reads the page
         "saw": [f["text"] for f in b.findings.values() if f["end"] - f["start"] >= source["duration"] - 1],
         "shots": shots(b, happens),
         "cuts": [[s["id"], s["start"], s["end"]] for s in b.shots],

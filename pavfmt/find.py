@@ -80,7 +80,7 @@ ALSO = {  # what things are called besides the words they are told in
     "singing": "singing song",
 }
 ROLES = {"label", "title", "caption"}  # what texts are called here. Asked for by itself it is a word like any other, and may be written somewhere
-SKIPPED = {"word", "speech", "text", "beat", "loudness", "pause", "section", "overlap"}  # told elsewhere, or by nobody looked for
+SKIPPED = {"word", "speech", "text", "beat", "loudness", "pause", "overlap"}  # told elsewhere, or by nobody looked for
 SOUNDS = str.maketrans("bcqgjdvzxn", "pkkkktfssm", "aeiouhwy")  # letters that are heard as one another, without those that are hardly heard
 CELL = re.compile(f"{NO_SPACES.pattern}|[^{NO_SPACES.pattern[1:]}+")
 USAGE = """pavfmt find PACK_OR_FOLDER "words" ["other words" ...] [--kind said|shown|sound|music|person|note|picture] [--by NAME] [--from TIME] [--to TIME] [--max N]
@@ -154,10 +154,10 @@ def things(b: Brief, findings: list[dict]) -> Iterator[Thing]:
         look = [d.get("size") or "", faces, b.hues(s), *(b.trait(s, key) for key in TRAITS)]
         line = ", ".join(filter(None, look))
         yield Thing("picture", s["start"], s["end"], f"shot {faces.replace(' ', '')} {unnumbered(line)} {faces[-5:]}", "picture", line, sorts={"shot"})
-    for e in sorted((e for e in b.timeline["events"] if e["kind"] not in SKIPPED | {"shot", "effect", "ambience"}), key=lambda e: e["start"]):
+    for e in sorted((b.sorts.weighed(e) for e in b.timeline["events"] if e["kind"] not in SKIPPED | {"shot", "effect", "ambience"}), key=lambda e: e["start"]):
         kind, d = e["kind"], e["data"]
         line = tell(b.song(e), where=b.where, way=b.way)
-        words = f"{kind.replace('_', ' ')} {unnumbered(re.sub('“[^”]*”', '', line))} {ALSO.get(kind, '')}"
+        words = f"{kind.replace('_', ' ')} {unnumbered(re.sub('“[^”]*”', '', line.removeprefix('music: ')))} {ALSO.get(kind, '')}"
         lane = "music" if e["track"] == "music" else "person" if kind == "name" else "sound" if e["track"] == "sound" else "picture"
         if kind == "music" and (tempo := round(d.get("tempo") or 0)):
             words += "".join(f" {n}bpm" for n in range(tempo - 2, tempo + 3))
@@ -376,7 +376,7 @@ class Searched:
     """A pack with its things laid out to be searched."""
 
     def __init__(self, timeline: dict, findings: list[dict], pack: Pack | None = None):
-        self.brief, self.pack = Brief(timeline, findings, FULL, 0, timeline["source"]["duration"]), pack
+        self.brief, self.pack = Brief(timeline, findings, FULL, 0, timeline["source"]["duration"], every=True), pack
         self.things = list(things(self.brief, findings))
         self.rows: list[tuple[list[str], list[Thing]]] = []  # lanes in which a phrase may run over several things, then all other things by themselves
         for lane in ("said", "shown"):

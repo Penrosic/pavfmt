@@ -145,6 +145,8 @@ class Sorts:
         if kind == "cut":
             at = bisect_left(self.shots, e["start"] - 1)
             near = self.shots[max(0, at - 1) : at] + self.shots[at + 1 : at + 2]
+            if d.get("jump_cut") and d.get("punch_in"):
+                return kind, "jump to another size"  # no judge has met one yet; by hand-made labels 18 of 18 were cuts
             return kind, "jump" if d.get("jump_cut") else "beside a very short shot" if any(abs(ms - e["start"]) < 300 for ms in near) else ""
         if kind == "transition":
             return ("fade" if str(d.get("type")).startswith("fade") else "zoom" if d.get("type") == "zoom" else "join"), "clear" if conf >= 0.9 else ""

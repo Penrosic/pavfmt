@@ -247,7 +247,7 @@ def chosen(found: list[Line], q: Question) -> tuple[list[Line], list[str]]:
 
 
 def ask(pack: Pack, question: str) -> str:
-    b = Brief(pack.timeline, pack.findings, FULL, *measured(pack.timeline["source"]))
+    b = Brief(pack.timeline, pack.findings, FULL, *measured(pack.timeline["source"]), every=True)
     q = Question(question, b.end, b.shots)
     ranked, nowhere = chosen(found := lines(b), q)
     lost = bool(q.words) and len(nowhere) == len(q.words) and not q.spans and not any(sure == 1 and name not in SEEN for name, sure in q.topics.items())

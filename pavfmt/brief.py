@@ -462,8 +462,9 @@ def _steadiest(moves: list[dict]) -> list[dict]:
 
 
 class Brief:
-    def __init__(self, timeline: dict, findings: list[dict], detail: int, start: float, end: float):
-        self.timeline, self.detail = timeline, detail
+    def __init__(self, timeline: dict, findings: list[dict], detail: int, start: float, end: float, every: bool = False):
+        """`every` also holds, with a `?`, what the brief only counts because lines like it are mostly wrong: for whoever asks for it."""
+        self.timeline, self.detail, self.every = timeline, detail, every
         self.source, self.sync = timeline["source"], timeline.get("sync") or {}
         self.start, self.end = start, end
         self.length = measured(self.source)[1] - measured(self.source)[0]
@@ -481,9 +482,14 @@ class Brief:
         mine = [e for e in timeline["events"] if e["start"] < end and (e["end"] > start + 1 or e["start"] >= start - 1)]
         if [start, end] == self.source.get("part"):  # sentences at its edges are there with all their words
             mine = timeline["events"]
+        self.left_out = defaultdict(list)
         for e in sorted(mine, key=lambda e: e["start"]):
-            if e["kind"] not in ("effect", "section", "duck") or self.sorts.told(e):  # a shot needs its join, sure or not
-                self.kinds[e["kind"]].append(self.sorts.weighed(e))
+            counted_only = e["kind"] in ("effect", "section", "duck") and not self.sorts.told(e)  # a shot needs its join, sure or not
+            e = self.sorts.weighed(e)
+            if counted_only:
+                self.left_out[e["kind"]].append(e)
+            if every or not counted_only:
+                self.kinds[e["kind"]].append(e)
         self.findings = {f["target"]: f for f in findings}
         self.introduced: set[tuple] = set()  # people and voices whose name has been told
         self.read: list[set[str]] = []  # the texts told so far, in bits of three letters
@@ -593,10 +599,15 @@ class Brief:
             return tell(e)
         picture = self.by_id[link["picture"]]
         join = picture["kind"] in ("cut", "transition")
-        if not join and picture["kind"] not in ("flash", "click") and not earned.told("link"):
+        loose = self.by_luck(link)
+        if loose and not self.every:
             return tell(e)
         into = next((s["id"] for s in self.shots if picture["start"] - 1 <= s["start"] <= picture["end"] + 1), "") if join else ""
-        return tell(e, beside(link, picture, f" to {into}" if into else "", self.where))
+        return tell(e, beside(link, picture, f" to {into}" if into else "", self.where) + "?" * (loose and not doubt(e)))
+
+    def by_luck(self, link: dict) -> bool:
+        """A sound close to something that comes or moves, and not to a cut, a flash or a click, which mostly means nothing."""
+        return self.by_id[link["picture"]]["kind"] not in ("cut", "transition", "flash", "click") and not earned.told("link")
 
     def _wide(self, e: dict) -> bool:
         """Told once for the whole stretch, not in the shot where it happens to begin."""
@@ -646,7 +657,8 @@ class Brief:
             counts += ["music" if self.of("music") else "no music"]
         if "music" in has and s["sound"]:
             tempos = [f"{e['data']['tempo']:g}{doubt(e)}" for e in self.of("music") if e["data"].get("tempo")]
-            counts.append("no music" if not self.of("music") else "music" + (f" at {' then '.join(tempos[:4])} BPM" if tempos else ""))
+            hidden = len(self.left_out["section"])
+            counts.append("no music" if not self.of("music") else "music" + (f" at {' then '.join(tempos[:4])} BPM" if tempos else "") + f"; {hidden} more change{'s' * (hidden > 1)} of it under the words, often none: `pavfmt find PACK --kind section`" * bool(hidden))
         if "sound" in has and s["sound"]:
             counts.append(self.effects())
         if has & {"sound", "heard"} and s["sound"]:
@@ -811,8 +823,12 @@ class Brief:
         return "\n".join(lines)
 
     def effects(self) -> str:
-        under = any(e["track"] == "sound" for e in self.of("gap")) or any(e["kind"] == "effect" and self.start <= e["start"] < self.end and not self.sorts.told(e) for e in self.timeline["events"])
-        return counted(self.of("effect"), "sound effect") + ", not counting soft ones under words or music" * under
+        hidden = self.left_out["effect"]
+        told = [e for e in self.of("effect") if e not in hidden]
+        loose = [e for e in told if (link := self.links.get(e["id"])) and link.get("conf", 1) >= 0.25 and self.by_luck(link)]
+        line = counted(told, "sound effect") + ", not counting soft ones under words or music" * any(e["track"] == "sound" for e in self.of("gap"))
+        line += f"; {len(hidden)} more under the words, often only the voice: `pavfmt find PACK --kind effect`" * bool(hidden)
+        return line + (f"; {len(loose)} close to what appears or moves, often by chance: `pavfmt at PACK {clock(loose[0]['start'])}`" if loose else "")
 
     def all_along(self, e: dict) -> bool:
         return e["end"] - e["start"] >= self.length - 1
@@ -1408,9 +1424,9 @@ class Brief:
     def odd(self) -> list[str]:
         """The few moments that are unlike all others of their sort: where a joke, a trick or a mistake hides."""
         frame, beats = 1000 / self.source["fps"], self.sync.get("beats") or {}
-        joins, sounds, texts = self.of("cut", "transition"), self.of("effect"), [e for e in self.of("text") if e["data"].get("role") != "scene"]
+        joins, sounds, texts = self.of("cut", "transition"), self.of("effect") + self.left_out["effect"] * (not self.every), [e for e in self.of("text") if e["data"].get("role") != "scene"]
         sorts = [  # what is compared, and what each is called
-            [(e, "straight cut" if e["kind"] == "cut" else tell(e)) for e in joins],
+            [(e, "straight cut" if e["kind"] == "cut" else tell({**e, "conf": 1, "unearned": False})) for e in joins],
             [(e, e["data"].get("shape", "")) for e in sounds],
             [(e, "short text" if e["end"] - e["start"] < 5.5 * frame else "") for e in texts],
             [(e, f"{round((e['end'] - e['start']) / frame)}-frame shot" if earned.sure("insert") and e["data"].get("insert") and e["end"] < self.end - 1 and e["start"] > self.start else "") for e in self.told_shots],
@@ -1421,9 +1437,9 @@ class Brief:
         for sort in sorts:
             groups = defaultdict(list)
             for e, name in sort:
-                groups["" if doubt(e) else name].append(e)  # what is unsure is not called the only one
+                groups[name].append(e)
             usual = max(map(len, groups.values()), default=0)
-            found += [(len(sort) / len(group), group, name) for name, group in groups.items() if name and len(group) <= 2 and usual >= 5 and usual > len(sort) / 2]
+            found += [(len(sort) / len(group), group, name) for name, group in groups.items() if name and len(group) <= 2 and usual >= 5 and usual > len(sort) / 2 and not any(map(doubt, group))]
         rare = {"flash": "flash", "freeze": "frozen picture", "speed": "change of playback speed"}
         found += [(8 / len(group), group, name) for kind, name in rare.items() if 0 < len(group := self.of(kind)) <= 2 and not any(map(doubt, group))]
         frames = lambda e: f"text of {many(round((e['end'] - e['start']) / frame), 'frame')}, “{named(e['data']['text'])}”"
@@ -1812,7 +1828,7 @@ def _numbers(d: dict) -> str:
 
 def around(timeline: dict, start: float, end: float, heard: bool = False, findings: list[dict] = ()) -> str:
     """Every event at a moment or in a stretch, and the nearest ones on either side of a moment. Only what can be `heard`, without the beats, if asked."""
-    b = Brief(timeline, findings, FULL, 0, timeline["source"]["duration"])
+    b = Brief(timeline, findings, FULL, 0, timeline["source"]["duration"], every=True)
     skip = lambda e: e["kind"] in ("shot", "loudness") or heard and (e["track"] in ("picture", "text") or e["kind"] == "beat")
     events = sorted((earned.sorts(timeline).weighed(e) for e in timeline["events"] if not skip(e)), key=lambda e: (e["start"], e["end"]))
     moment = end - start < 1

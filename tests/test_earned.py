@@ -4,9 +4,11 @@ from itertools import permutations
 from pathlib import Path
 
 import pytest
-from test_pack import SHOTS, event, timeline
+from test_pack import SHOTS, event, pack, timeline, video  # noqa: F401  (fixtures)
 
-from pavfmt import brief, doubts, earned
+from pavfmt import ask, brief, doubts, earned
+from pavfmt.cli import main
+from pavfmt.pack import Pack
 
 sys.path.insert(0, str(Path(__file__).parents[1] / "evals"))
 
@@ -65,11 +67,37 @@ def test_a_cut_beside_a_very_short_shot_is_of_its_own_sort():
     assert earned.Sorts(timeline(SHOTS)).of(SHOTS[2]) == ("cut", "")
 
 
-def test_a_sound_under_a_voice_that_is_mostly_the_voice_is_only_counted(cases):
-    cases["effect"] = {"under a voice": ((1, 12),), "stands out": ((9, 9),), "": ((6, 7),)}
-    sounds = [event("effect", 1500, 1600, "sound", id="e1", shape="pop", level=3), event("effect", 2700, 2800, "sound", id="e2", shape="click", level=14)]
-    text = brief.render(timeline([*SHOTS, *words(1200, 2200), *sounds]), [])
-    assert "1 sound effect, not counting soft ones under words or music" in text and "click" in text and "pop" not in text
+@pytest.fixture
+def under_words(cases, pack, tmp_path):  # noqa: F811
+    """A talk with two loud sounds and a new part of the music under it, all of a sort that is mostly the voice, and one sound beside it."""
+    cases |= {"effect": {"under a voice": ((1, 12),), "stands out": ((9, 9),)}, "section": {"under a voice": ((1, 12),), "at the start": ((9, 9),)}, "link": {"": ((1, 12),)}}
+    sounds = [event("effect", t, t + 100, "sound", id=f"e{t}", shape=shape, level=18) for t, shape in ((1650, "pop"), (2000, "impact"), (2700, "click"))]
+    parts = [event("section", a, b, "music", id=f"p{a}", label=label) for a, b, label in ((0, 1700, "intro"), (1700, 3000, "drop"))]
+    card = event("appear", 2680, 2720, id="a1", box=[9, 9, 9, 9], what="the card")
+    made = timeline([*SHOTS, *words(1600, 2400), *sounds, event("music", 0, 3000, "music", id="m1", tempo=90), *parts, card])
+    made["source"] = pack.timeline["source"] | {"path": str(pack.media.path), "measured": list(brief.STAGES)}
+    made["links"] = [{"sound": "e2700", "picture": "a1", "moment": "appear", "point": "onset", "offset": 20, "conf": 0.9}]
+    Pack(tmp_path, made).save()
+    return Pack(tmp_path)
+
+
+def test_what_is_mostly_wrong_is_counted_in_the_brief_and_never_left_out_in_silence(under_words):
+    text = under_words.render()
+    assert "1 sound effect; 2 more under the words, often only the voice: `pavfmt find PACK --kind effect`" in text
+    assert "music at 90 BPM; 1 more change of it under the words, often none: `pavfmt find PACK --kind section`" in text
+    assert "; 1 close to what appears or moves, often by chance: `pavfmt at PACK 2.70`" in text
+    assert "click" in text and not any(word in text for word in ("pop", "impact", "full force", "soft", "after the card"))
+
+
+def test_what_the_brief_only_counts_is_told_one_by_one_to_whoever_asks(under_words, capsys):
+    told = ask.ask(under_words, "What sound effects are there, and when?")
+    assert "1.65-1.75 pop, 18 dB over the rest?" in told and "2.00-2.10 impact, 18 dB over the rest?" in told and "click, 18 dB over the rest, 20 ms after the card appears?" in told
+    assert "1.70-3.00 music: at full force?" in ask.ask(under_words, "Where does the music change?")
+    for kind, lines in (("effect", ("pop, 18 dB over the rest?", "impact, 18 dB over the rest?", "click, 18 dB over the rest\n")), ("section", ("music: at full force?", "music: intro\n"))):
+        main(["find", str(under_words.folder), "--kind", kind])
+        told = capsys.readouterr().out
+        assert all(line in told for line in lines)
+    assert "pop, 18 dB over the rest?" in brief.around(under_words.timeline, 1600, 1900) and "20 ms after the card appears?" in brief.around(under_words.timeline, 2700, 2700)
 
 
 @pytest.mark.parametrize("many, leave_together", [(6, True), (30, False)])  # a page, and a screen with more than anybody reads one by one
@@ -108,6 +136,29 @@ def test_what_a_yes_or_no_can_settle_is_offered_when_it_is_told_with_a_doubt(cas
     cuts = [event("cut", 1000, id="c1", jump_cut=True), event("cut", 2000, id="c2")]
     made = timeline([event("shot", t, t + 1000, id=f"S0{t // 1000 + 1}", n=t // 1000 + 1) for t in (0, 1000, 2000)] + cuts)
     assert [e["id"] for e in doubts.left(made).values()] == ["c1"]
+
+
+def test_nothing_is_the_only_one_while_another_of_its_kind_is_there_in_doubt(cases):
+    cases |= {"cut": {"": ((9, 9),), "jump": ((1, 9),)}, "effect": {"stands out": ((9, 9),), "": ((3, 9),), "under a voice": ((1, 12),)}}
+    shots = [event("shot", t, t + 1000, id=f"S{t // 1000:02d}", n=1 + t // 1000) for t in range(0, 12_000, 1000)]
+    cut = lambda t, **data: event("cut", t, id=f"c{t}", **data)
+    told = lambda *events: brief.render(timeline([*shots, *events], 12_000), [])
+    cuts = [cut(t, jump_cut=True) for t in range(1000, 9000, 1000)]
+    assert "the only" not in told(*cuts, cut(9000), cut(10_000))  # two of ten cuts are sure, and no other kind of join is there
+    plain = [cut(t) for t in range(1000, 9000, 1000)]
+    assert "9.90 dissolve, the only one" in told(*plain, event("transition", 9900, 10_100, id="t1", type="dissolve"))
+    assert "the only" not in told(*plain, event("transition", 9900, 10_100, id="t1", type="dissolve"), event("transition", 10_900, 11_100, id="t2", type="dissolve") | {"conf": 0.5})
+    pop = lambda t, shape="pop", level=14: event("effect", t, t + 100, "sound", id=f"e{t}", shape=shape, level=level)
+    pops = [pop(t) for t in range(500, 7500, 1000)]
+    assert "7.50 impact, the only one" in told(*pops, pop(7500, "impact"))
+    assert "the only" not in told(*pops, pop(7500, "impact"), pop(8500, "impact", 3))
+    assert "the only" not in told(*pops, pop(7500, "impact"), pop(8500, "impact"), *words(8000, 9000))  # only counted, as it lies under words
+
+
+def test_a_jump_cut_that_also_changes_the_size_is_a_sort_of_its_own():
+    jump, larger = event("cut", 1000, id="c1", jump_cut=True), event("cut", 1000, id="c1", jump_cut=True, punch_in=1.2)
+    sorts = earned.Sorts(timeline(SHOTS))
+    assert sorts.of(jump) == ("cut", "jump") and sorts.of(larger) == ("cut", "jump to another size")
 
 
 @pytest.fixture
