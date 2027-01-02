@@ -1,0 +1,45 @@
+name: Something failed
+description: A command stopped, hung or said something that cannot be.
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: Please do not attach the video, and take names and folders out of what you paste if nobody should read them.
+  - type: textarea
+    id: command
+    attributes:
+      label: The command and all it printed
+      render: text
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: What you expected instead
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Version
+      description: What `pavfmt --version` prints
+    validations:
+      required: true
+  - type: input
+    id: system
+    attributes:
+      label: System
+      placeholder: Windows 11, Ubuntu 26.04, macOS 26 on an M2
+    validations:
+      required: true
+  - type: textarea
+    id: problems
+    attributes:
+      label: problems.txt
+      description: If there is a file of this name in the pack (the folder `NAME.pavfmt` beside the video), its text.
+      render: text
+  - type: input
+    id: video
+    attributes:
+      label: The video in words
+      placeholder: 40 s, 1080 x 1920, 60 frames a second, mp4 from a phone

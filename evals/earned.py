@@ -1,6 +1,6 @@
 """Which lines of a brief may be told as sure? Learns it from judged lines and writes the table of `pavfmt/earned.py`.
 
-    python evals/earned.py VERDICTS=PACKS [VERDICTS=PACKS ...] [--write]
+    uv run python evals/earned.py VERDICTS=PACKS [VERDICTS=PACKS ...] [--write]
 
 VERDICTS is the folder of a run of judges: plan.json with the lines, answers/ with a verdict on each. PACKS holds the packs the lines came from.
 `mended.json` in VERDICTS may say what has changed since: {"right": ids of lines that were false only in a part that is not told any more,

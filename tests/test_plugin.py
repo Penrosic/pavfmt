@@ -21,6 +21,11 @@ def test_every_manifest_names_the_same_plugin_and_version():
         assert read(name)["name"] == "penrosic" and [p["name"] for p in read(name)["plugins"]] == ["pavfmt"]
 
 
+def test_changelog_and_citation_speak_of_this_version():
+    assert re.search(rf"^## \[{re.escape(VERSION)}\] - \d{{4}}-\d\d-\d\d$", (ROOT / "CHANGELOG.md").read_text("utf-8"), re.M)
+    assert f"\nversion: {VERSION}\n" in (ROOT / "CITATION.cff").read_text("utf-8")
+
+
 def test_the_skill_fits_every_agent():
     for file in (ROOT / "skills").glob("*/SKILL.md"):
         text = file.read_text("utf-8")

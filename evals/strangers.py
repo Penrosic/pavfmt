@@ -1,4 +1,4 @@
-"""What `pavfmt style` compares with: unrelated videos in numbers, without their names. python evals/strangers.py PACK PACK ..."""
+"""What `pavfmt style` compares with: unrelated videos in numbers, without their names. uv run python evals/strangers.py PACK PACK ..."""
 
 import json
 import sys

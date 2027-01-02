@@ -1,6 +1,6 @@
 """Make a pack of every clip in a test set, a few at a time, and score them.
 
-    python evals/run.py SET PACKS [--clips c01 c05] [--jobs 2]
+    uv run python evals/run.py SET PACKS [--clips c01 c05] [--jobs 2]
 """
 
 import argparse

@@ -1,0 +1,15 @@
+name: A wish
+description: Something pavfmt should measure or do.
+labels: [enhancement]
+body:
+  - type: textarea
+    id: job
+    attributes:
+      label: What do you want to get done?
+      description: The job itself, with an example. How it could be built comes second.
+    validations:
+      required: true
+  - type: textarea
+    id: now
+    attributes:
+      label: How do you do it today?

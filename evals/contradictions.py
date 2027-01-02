@@ -1,6 +1,6 @@
 """Statements of a pack that cannot both be true, found without looking at the video.
 
-    python evals/contradictions.py PACKS ... [--again] [--show KIND] [--most 5] [--json FILE]
+    uv run python evals/contradictions.py PACKS ... [--again] [--show KIND] [--most 5] [--json FILE]
 
 PACKS are packs or folders of packs. `--again` writes the brief anew with today's code and leaves the pack as it is.
 `--show` lists finds of the kinds whose name holds these letters, `--show all` of all.

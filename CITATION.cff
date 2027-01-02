@@ -1,0 +1,10 @@
+cff-version: 1.2.0
+message: If pavfmt helped your research, please cite it.
+title: pavfmt
+abstract: Measures the picture and sound of a video and writes them down, so that any AI can read, see and check the whole video.
+type: software
+authors:
+  - name: Penrosic
+version: 0.1.0
+date-released: 2027-01-02
+repository-code: https://github.com/Penrosic/pavfmt

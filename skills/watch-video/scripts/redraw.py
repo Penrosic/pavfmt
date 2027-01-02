@@ -1,4 +1,9 @@
-"""Helpers for a script that redraws a video from its pack. Times are seconds, boxes x, y, width, height, pictures RGB arrays."""
+"""Helpers for a script that redraws a video from its pack. Times are seconds, boxes x, y, width, height, pictures RGB arrays.
+
+Put a copy beside your script, write `from redraw import *` in it, and run it with
+    uv run --no-project --with av --with numpy --with opencv-python-headless --with pillow rebuild.py
+`pavfmt help rebuild` leads through the whole job.
+"""
 
 import re
 import shutil

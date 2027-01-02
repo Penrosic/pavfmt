@@ -1,7 +1,7 @@
 """Reader test: does an AI that gets our pack answer questions about the video better than one that gets the usual material?
 
-    python evals/ask.py SET OUT --how pack --packs PACKS --command claude
-    python evals/ask.py SET OUT --how frames --command claude
+    uv run python evals/ask.py SET OUT --how pack --packs PACKS --command claude
+    uv run python evals/ask.py SET OUT --how frames --command claude
 
 SET holds clips/, truth/ and questions/. One fresh reader answers every question of one clip, in one of these conditions:
     nothing     no material at all, to measure what can be guessed

@@ -1,0 +1,41 @@
+name: Something was measured wrong
+description: The brief says what is not in the video, or misses what is.
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: Please do not attach the video. A time and a few words on what is seen or heard there are enough to begin with.
+  - type: textarea
+    id: told
+    attributes:
+      label: What the brief says
+      description: The line with its time, or "nothing" when something is missing.
+      render: text
+    validations:
+      required: true
+  - type: textarea
+    id: truth
+    attributes:
+      label: What is really there
+      placeholder: At 0:12.4 the picture does not cut. Somebody walks past close to the camera.
+    validations:
+      required: true
+  - type: dropdown
+    id: sure
+    attributes:
+      label: Did the line carry a question mark?
+      options: ["No, it was told as sure", "Yes", "Nothing was told"]
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Version
+      description: What `pavfmt --version` prints
+    validations:
+      required: true
+  - type: input
+    id: video
+    attributes:
+      label: The video in words
+      placeholder: screen recording with a voice, 3 min, 30 frames a second
