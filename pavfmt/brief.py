@@ -19,7 +19,7 @@ from . import screens
 from .times import on_clock
 from . import earned
 from .times import told as people_say
-from .words import tokens
+from .words import NO_SPACES, tokens
 
 LIMIT = 28_000  # characters. The tightest reader cuts what a command prints at about 10,000 tokens
 LISTED = 40  # cuts and joins that are told in one row as well, to be counted
@@ -389,9 +389,6 @@ NAME = 30  # characters by which a text is known again
 def named(text: str) -> str:
     """The first words of a long text, enough to know which one is meant."""
     return text if len(text) <= NAME else (text[:NAME].rsplit(" ", 1)[0] if " " in text[:NAME] else text[: NAME // 2]) + "…"
-
-
-NO_SPACES = re.compile(r"[\u3040-\u30ff\u3400-\u9fff]")
 
 
 def timed(words: list[tuple[float | None, str]], least: float = 100) -> str:
@@ -895,7 +892,7 @@ class Brief:
         if abs(gap) > sync["within_ms"]:
             return ", off the beat" if sync["on_purpose"] else ""
         name = "beat" if not near["data"].get("down") or self.bars_unsure else "first beat of a bar"
-        name += "?" * (not earned.sure("beat at a cut"))
+        name += "?" * (not sync["on_purpose"] and not earned.sure("beat at a cut"))  # many that hit cannot all be luck
         # a beat is no surer than that
         return f", on a {name}" if abs(gap) <= 17 else f", {abs(gap)} ms {'before' if gap > 0 else 'after'} a {name}"
 
@@ -1099,7 +1096,7 @@ class Brief:
     def squeeze(self, events: list[dict]) -> list[str]:
         """All events, or at low detail only the surest few and how many were left out."""
         keep = events if self.detail >= 2 else sorted(events, key=lambda e: -e.get("conf", 1))[: 4 if self.detail else 1]
-        told = [f"{span(e)} {self.told(self.apt(e))}" for e in events if e in keep]
+        told = [f"{self.span(e)} {self.told(self.apt(e))}" for e in events if e in keep]
         return told + ([f"and {len(events) - len(keep)} more"] if len(keep) < len(events) else [])
 
     def glimpsed(self, shot: dict) -> list[str]:
@@ -1720,7 +1717,7 @@ def _index(timeline: dict, findings: list[dict], n: int, part: list[float], room
     head = [f"parts/{n + 1:02d}.md {clock(part[0])}-{clock(part[1])}{on_clock(part[0])}"]
     head += [f"{b.shots[0]['id']}-{b.shots[-1]['id']}"] if b.shots else []
     head += [b.effects()] if "sound" in b.measured else []
-    head += [", ".join("music" + (f" {d['tempo']:g} BPM{doubt(e)}" if d.get("tempo") else "") + f" {span(e)}" + (f" (the song of {clock(d['again'])})" if "again" in d else "") for e in map(b.song, b.of("music")[:4]) for d in [e["data"]])] if b.of("music") else []
+    head += [", ".join("music" + (f" {d['tempo']:g} BPM{doubt(e)}" if d.get("tempo") else "") + f" {b.span(e)}" + (f" (the song of {clock(d['again'])})" if "again" in d else "") for e in map(b.song, b.of("music")[:4]) for d in [e["data"]])] if b.of("music") else []
     pictures = [f"{p['file']} from {clock(p['start'])}" for p in timeline.get("pictures", []) if p.get("part") == n]
     head += [f"pictures {', '.join(pictures)}"] if pictures else []
     lines, shown = [], set()  # rank, time, what sort of thing, what

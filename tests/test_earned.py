@@ -114,11 +114,40 @@ def test_in_a_page_and_on_a_full_screen_every_doubtful_text_is_marked(cases, man
     assert ("a page of text?" in all_ and "“Mill”?" not in all_) if leave_together else "“Bell tower”?" in all_
 
 
+@pytest.mark.parametrize("shown, heard, sure", [
+    ("Ring the bell", "now ring the bell twice", True), ("鐘が鳴る", "今 鐘 が 鳴 る", True), ("bell", "the bell", True),
+    ("Ring the bel", "now ring the bell twice", False), ("ring", "a string", False), ("Ringthe bell", "now ring the bell twice", False), ("Ring a bell", "now ring the bell twice", False), ("...", "the bell", False),
+])  # fmt: skip
+def test_a_text_that_the_voice_says_word_for_word_is_sure_and_one_that_differs_by_a_letter_is_not(cases, shown, heard, sure):
+    cases["text"] = {"clear": ((9, 10),), "": ((4, 10),), "said too": ((9, 9),)}
+    caption = event("text", 1200, 1900, "text", id="t1", text=shown, role="caption", box=[60, 20, 60, 30]) | {"conf": 0.9}
+    spoken = [event("word", 700 + 200 * n, 890 + 200 * n, "voice", id=f"w{n}", text=word) for n, word in enumerate(heard.split())]
+    assert (f"“{shown}”?" not in brief.render(timeline([*SHOTS, caption, *spoken]), [])) == sure
+    late = [w | {"start": w["start"] + 2500, "end": w["end"] + 2500} for w in spoken]
+    assert f"“{shown}”?" in brief.render(timeline([*SHOTS, caption, *late], 6000), [])
+
+
+def test_a_word_that_the_caption_itself_has_put_right_is_no_second_witness(cases):
+    cases["text"] = {"": ((4, 10),), "said too": ((9, 9),)}
+    caption = event("text", 1200, 1900, "text", id="t1", text="bel", role="caption", box=[60, 20, 60, 30]) | {"conf": 0.9}
+    assert "“bel”?" in brief.render(timeline([*SHOTS, caption, event("word", 1300, 1500, "voice", id="w1", text="bel", heard="bell")]), [])
+
+
+def test_a_beat_at_a_cut_is_sure_where_so_many_cannot_all_be_luck(cases):
+    cases["beat at a cut"] = {"": ((7, 12),)}
+    made = timeline([*SHOTS, event("music", 0, 3000, "music", id="m1", tempo=120), *(event("beat", t, t, "music", id=f"b{t}") for t in range(0, 3000, 500))])
+    for on_purpose, told in ((True, "cut, on a beat\n"), (False, "cut, on a beat?\n")):
+        made["sync"] = {"beats": {"cuts": 1, "on_beat": 1, "within_ms": 50, "luck": 0.0001, "on_purpose": on_purpose}}
+        assert told in brief.render(made, [])
+
+
 def test_of_music_only_its_times_are_in_doubt(cases):
     cases["music"] = {"under a voice": ((5, 12),), "": ((18, 20),)}
     song = event("music", 0, 2600, "music", id="m1", tempo=90)
     text = brief.render(timeline([*SHOTS, song, *words(200, 2400)]), [])
     assert "0.00-2.60? music, 90 BPM\n" in text and "music at 90 BPM" in text
+    within = timeline([event("shot", 0, 3000, id="S01", n=1), song, *words(200, 2400)])  # told in its shot, and not once for all
+    assert "sound: 0.00-2.60? music, 90 BPM" in brief.render(within, []) and "sound: 0.00-2.60? music, 90 BPM" in brief.render(within, [], only=(1100, 1900))
     assert "0.00-2.60 music, 90 BPM\n" in brief.render(timeline([*SHOTS, song]), [])
 
 

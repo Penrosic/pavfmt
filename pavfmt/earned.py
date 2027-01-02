@@ -14,10 +14,13 @@ from difflib import SequenceMatcher
 from functools import cached_property
 from math import sqrt
 
+from .words import NO_SPACES, tokens
+
 SURE = 0.8  # from this share of right ones on a line is told without a `?`
 ENOUGH = 6  # judged lines, before a sort is left out
 PULL = 4  # a sort with few cases is drawn towards the share of its whole kind, as if it had so many cases more
 MOST = 4
+LATE = 1000  # ms, how far a caption may be from its words
 CASES: dict[str, dict[str, tuple[tuple[int, int], ...]]] = {
     "J-cut": {"": ((1.0, 1), (0.0, 1))},
     "L-cut": {"": ((2.0, 5), (2.0, 5))},
@@ -61,7 +64,7 @@ CASES: dict[str, dict[str, tuple[tuple[int, int], ...]]] = {
     "section": {"": ((11.0, 20), (6.0, 9)), "at the start": ((10.0, 10), (8.0, 9)), "under a voice": ((4.0, 10), (3.0, 17))},
     "silence": {"": ((8.0, 8), (12.0, 12))},
     "still": {"": ((8.0, 9), (7.0, 8))},
-    "text": {"": ((3.7, 15), (12.9, 22)), "clear": ((16.4, 19), (14.0, 18))},
+    "text": {"": ((3.7, 15), (12.9, 22)), "clear": ((16.4, 19), (14.0, 18)), "said too": ((0, 0), (10.0, 10))},
     "usual look": {"": ((0, 0), (0.0, 1))},
     "vanish": {"": ((0, 0), (4.0, 6))},
     "zoom": {"clear": ((1.0, 1), (6.7, 8))},
@@ -119,6 +122,18 @@ class Sorts:
         last = bisect_right(over, end, key=lambda e: e["start"])
         return sum(max(0, min(end, e["end"]) - max(start, e["start"])) for e in over[max(0, last - 400) : last]) / max(1, end - start)
 
+    def said(self, text: str, start: float, end: float) -> bool:
+        """Whether the voice says just these words at about this time: read from the picture and heard from the sound, two witnesses that fail in different ways.
+        What a caption has put right is no second witness, so of such a word counts what was heard."""
+        space = "" if NO_SPACES.search(text) else " "  # a caption whose spaces were not read is misread, where the script has any
+        row, begins, ends = "", set(), set()
+        for e in self.words[bisect_left(self.words, start - LATE, key=lambda e: e["end"]) : bisect_right(self.words, end + LATE, key=lambda e: e["start"])]:
+            begins.add(len(row))
+            row += "".join(word + space for word in tokens(e["data"].get("heard", e["data"]["text"])))
+            ends.add(len(row))
+        mine = "".join(word + space for word in tokens(text))
+        return bool(mine) and any(at + len(mine) in ends and row.startswith(mine, at) for at in begins)
+
     @cached_property
     def twins(self) -> set[str]:
         """Texts that stand there again with a letter or two changed: one of the two is misread."""
@@ -141,7 +156,9 @@ class Sorts:
             bare, (x, y, w, h) = _bare(d["text"]), d.get("box") or (1, 1, 0, 0)
             edge = min(x, y, self.source["width"] - x - w, self.source["height"] - y - h) if d.get("box") else 99
             long = sum(2 if ord(c) > 0x2E80 else 1 for c in bare) >= 6
-            return kind, "clear" if conf >= 0.985 and long and length >= 1000 and edge > 0.01 * min(self.source["width"], self.source["height"]) and bare not in self.twins else ""
+            if conf >= 0.985 and long and length >= 1000 and edge > 0.01 * min(self.source["width"], self.source["height"]) and bare not in self.twins:
+                return kind, "clear"
+            return kind, "said too" if self.said(d["text"], e["start"], e["end"]) else ""
         if kind == "cut":
             at = bisect_left(self.shots, e["start"] - 1)
             near = self.shots[max(0, at - 1) : at] + self.shots[at + 1 : at + 2]

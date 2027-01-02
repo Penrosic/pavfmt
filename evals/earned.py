@@ -4,7 +4,8 @@
 
 VERDICTS is the folder of a run of judges: plan.json with the lines, answers/ with a verdict on each. PACKS holds the packs the lines came from.
 `mended.json` in VERDICTS may say what has changed since: {"right": ids of lines that were false only in a part that is not told any more,
-"old": kinds of lines that are measured in another way now, and do not count}.
+"old": kinds of lines that are measured in another way now, and do not count, "labels": [[kind, sort, video, right, of]], counted by
+hand-made labels where the judges met too few}.
 Prints, for each set of videos, what a table learned from all the others does to it: the share of sure lines that is true, and how many are left.
 """
 
@@ -61,6 +62,8 @@ def read(given: str) -> list[dict]:
             key = sorts[s["clip"]].of(e)
         right = words[s["id"]] == "true" or s["id"] in good["right"]
         found.append({"key": key, "right": right, "weight": plan["told"][version][s["group"]][0] / judged[s["group"]], "group": s["group"], "id": s["id"], "clip": s["clip"], "text": s["text"]})
+    for kind, sort, clip, right, of in good.get("labels", []):
+        found += [{"key": (kind, sort), "right": n < right, "weight": 0, "group": kind, "clip": clip} for n in range(of)]
     return found
 
 
