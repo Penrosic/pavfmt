@@ -2134,6 +2134,11 @@ def run(job: Job) -> None:
     for shot in job.of("shot"):
         if any(e.start < shot.end and e.end > shot.start for e in job.of("camera")):  # still in one part of it only
             shot.data = {k: v for k, v in shot.data.items() if k not in ("camera", "sway")}
-    job.absent += [words for kind, words in (("camera", "camera movement"), ("freeze", "frozen footage")) if not job.of(kind)]
+    job.absent += ["frozen footage"] if not job.of("freeze") else []
+    if not job.of("camera"):
+        if all("camera" in shot.data for shot in job.of("shot")):  # each was seen to stand still, or to be held by hand
+            job.absent.append("camera movement")
+        else:
+            job.events.append(Event("picture", "gap", 0, job.media.duration_ms, by="motion", data={"what": "camera movement: none found, but very fast moves, and slow ones behind something large, are missed"}))
     # Only a steady drift of the whole picture tells it. Where people or things are filmed, a camera that turns faster looks the same to every measure tried.
     job.events.append(Event("picture", "gap", 0, job.media.duration_ms, by="motion", data={"what": "changes of playback speed in filmed pictures, slow motion and time lapse are not read"}))

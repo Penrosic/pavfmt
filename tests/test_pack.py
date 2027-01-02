@@ -1372,7 +1372,7 @@ def test_where_the_sound_is_loudest_is_told_only_when_one_moment_stands_out():
 def test_the_brief_says_which_of_its_lines_are_safe_and_which_can_be_misread():
     text = brief.render(timeline([*SHOTS, event("effect", 1500, 1600, "sound", shape="pop")]), [])
     assert "measured and holds" not in text
-    assert "Sure: " in text and "Not sure, even without a `?`: that no cut, join, camera move, small print or voice under another is missing" in text and "believe the picture" in text
+    assert "Sure: " in text and "Not sure, even without a `?`: that no cut, join, camera move, small print, second voice or short sound under a voice is missing; joins that are no plain cut" in text and "believe the picture" in text
 
 
 def test_what_is_unsure_is_counted_as_unsure_and_is_never_the_only_one():

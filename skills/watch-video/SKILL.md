@@ -49,13 +49,15 @@ Every command first measures a new video, in one to two times its length, and ke
 ## 1. A question about a video
 
 1. `pavfmt VIDEO` prints the brief. Read all of it, uncut by `head` or `tail`, then open every file in `PACK/sheets/`, all in one step: who and what is in the picture stands only there.
-2. What is said, beats, loudness and the time of each thing told are measured: do not check them again. But a cut, a join or small print can be missing, and a letter, a camera move or the name of a sound can be wrong. If your answer depends on such a thing, on a count, a "there is none", a moment between two cells or a `?`, look once. Ask for all of it in one command, then open the pictures it names, all in one step: before that you have seen nothing. A part costs 100 to 700 tokens, a frame 1,200, a sheet up to 4,700.
+2. What is said, beats, loudness and the time of each thing told are measured: do not check them again. But a cut, a join, small print or a short sound under a voice can be missing, and a letter, a camera move or the name of a sound can be wrong. If your answer depends on such a thing, on a count, a "there is none", a moment between two cells or a `?`, look once. Ask for all of it in one command, then open the pictures it names, all in one step: before that you have seen nothing. A part costs 100 to 700 tokens, a frame 1,200, a sheet up to 4,700.
 
         pavfmt look PACK 6.75 1:14 "some words" S03    frames: at a time, while words are said or shown, of a shot
         pavfmt look PACK 6.4-7.1 9-9.5 --every         all frames of stretches, with --fps 5 five a second
         pavfmt look PACK 6.75 --box 640,1000,165,80    a part enlarged: x,y,width,height in pixels of the video
         pavfmt listen PACK 6-9                         the sound as a picture and text
         pavfmt at PACK 6.75 "some words"               boxes, sizes and exact values of what was measured
+        pavfmt answer PACK                             all doubts on one picture, to say yes or no to: for counts, lists of cuts, camera moves
+        pavfmt answer PACK "3 7 yes, rest no" --by YOUR_MODEL
 
 3. If the brief says that nobody has, save what you saw: `pavfmt note PACK "what the video is" "S01 ..." "S02-S04 ..."`, for each shot who, in what clothes, where, what they do from the first frame to the last, and words the brief does not have. Then nobody has to open the pictures again. Skip it when the user wants one small fact.
 4. Answer in full: the user may see only your last message.

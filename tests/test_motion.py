@@ -658,6 +658,18 @@ def test_in_film_only_what_may_be_laid_over_it_is_worked_out_and_the_rest_leaves
         job.events, worked_out[:] = [motion.Event("picture", "shot", 0, job.media.duration_ms, data=dict(shot.data))], []
         run(job)
         sift(job)
-        told[name] = [(e.kind, round(e.start), e.data["box"]) for e in job.of("appear", "vanish", "change", "move")], len(worked_out), [e.kind for e in job.of("gap")]
+        told[name] = [(e.kind, round(e.start), e.data["box"]) for e in job.of("appear", "vanish", "change", "move")], len(worked_out), [e.data["what"] for e in job.of("gap")]
     assert told["all"][0] == told["film"][0] and len(told["film"][0]) == 1  # the card
-    assert told["film"][1] < told["all"][1] and told["film"][2] == ["gap"]
+    assert told["film"][1] < told["all"][1] and any(what.startswith("small movements") for what in told["film"][2])
+
+
+@pytest.mark.parametrize("seen", [{"camera": "still"}, {"camera": "drifts"}, {}])
+def test_no_camera_movement_is_told_only_where_each_shot_was_judged(monkeypatch, seen):
+    shot = motion.Event("picture", "shot", 0, 3000)
+    job = SimpleNamespace(events=[shot], absent=[], media=SimpleNamespace(duration_ms=3000), of=lambda *kinds: [e for e in job.events if e.kind in kinds])
+    monkeypatch.setattr(motion, "_spans", lambda job: [(shot, 0, 3000)])
+    monkeypatch.setattr(motion, "_filmed", lambda job: [])
+    monkeypatch.setattr(motion, "_stretch", lambda *_: ([], dict(seen)))
+    motion.run(job)
+    gaps = [e.data["what"] for e in job.of("gap") if "camera movement" in e.data["what"]]
+    assert ("camera movement" in job.absent) == bool(seen) and len(gaps) == (not seen)
