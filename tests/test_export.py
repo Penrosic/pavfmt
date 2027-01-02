@@ -198,7 +198,9 @@ def test_things_on_one_frame_share_a_marker(tmp_path):
         event("effect", 2799, 2800, "sound", shape="click"),
     ]
     pack = pack_of(media, [*shots(media), *events])
-    assert "what comes at the same moment shares one." in export.export(str(pack.folder))  # 2 markers for 4 things looks like a fault
+    told = export.export(str(pack.folder))
+    assert "what comes at the same moment shares one." in told  # 2 markers for 4 things looks like a fault
+    assert "No subtitle file, because no spoken words were made out." in told
     old, new = read(pack)
     assert old["markers"][0][:3] == (25, 38, "text: “50% <OFF> & more”, title +2")
     assert old["markers"][0][3].count(" · ") == 2 and "first of bar 2" in old["markers"][0][3]

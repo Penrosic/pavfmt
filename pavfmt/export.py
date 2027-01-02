@@ -304,6 +304,8 @@ def export(given: str, out: Path | None = None) -> str:
         *(line for name in made for line in stays((out or own) / name, got[name])),
         f"{many(len(edit.clips), 'clip')} at {float(edit.rate):.5g} frames a second. {many(len(edit.markers), 'marker')} for {told or 'nothing'}.",
     ]
+    if edit.name + ".srt" not in made:
+        lines.append("No subtitle file, because no spoken words were made out.")
     left = [name for kind, name in names.items() if edit.counts[kind] < sum(e["kind"] == kind and e["data"].get("role") != "scene" for e in events)]
     if left:
         only = ": of the beats only the first of each bar" if left == ["beat"] and edit.counts["beat"] else f", so there is none for {listed([f'a {name}' for name in left])}"
