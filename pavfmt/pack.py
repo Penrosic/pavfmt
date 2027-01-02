@@ -276,7 +276,7 @@ class Pack:
 
     def need_picture(self, instead: str) -> None:
         """Ends a command that has nothing to do on a recording, and names one that has."""
-        if not self.timeline["source"]["width"]:
+        if not self.timeline["source"].get("picture", True):
             raise SystemExit(f"{self.timeline['source']['file']} has no picture, only sound. {instead}")
 
     def fits(self, video: Path, track: int | None = None) -> bool:

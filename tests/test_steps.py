@@ -8,8 +8,15 @@ from PIL import Image
 
 from pavfmt import steps
 from pavfmt.media import Frame
+from pavfmt.pack import Pack
 
 SIZE, FPS = (540, 960), 10
+
+
+def packed(timeline: dict, media, folder) -> Pack:
+    pack = Pack(folder, timeline)
+    pack.media = media
+    return pack
 
 
 def slide(title, *lines, grey=250):
@@ -171,7 +178,7 @@ def test_steps_are_written_as_half_a_guide(tmp_path, monkeypatch):
         return rows
 
     monkeypatch.setattr("pavfmt.look.save_frames", save_frames)
-    told = steps.steps(SimpleNamespace(timeline=timeline, media=film, folder=tmp_path), tmp_path)
+    told = steps.steps(packed(timeline=timeline, media=film, folder=tmp_path), tmp_path)
     assert told.startswith((tmp_path / "steps.md").read_text("utf-8")) and "steps.webp · " in told and (tmp_path / "steps.webp").is_file()
     first, second = told.split("\n## ")[1:]
     assert first.startswith("1 · 0.00-3.00 and again 6.00-9.00 · “Spring”\n![](01_2.90.png)")
@@ -204,7 +211,7 @@ def test_what_no_picture_shows_is_told(tmp_path, monkeypatch):
     monkeypatch.setattr(steps, "overview", lambda *_: [])
     flash = {"id": "t", "kind": "text", "start": 9000, "end": 9500, "conf": 1, "data": {"text": "New order / Saving failed (17)", "box": [0, 0, 9, 9], "role": "ui"}}
     timeline = {"source": {"file": "a.mp4", "duration": 12000}, "events": [flash, *(flash | {"data": flash["data"] | other} for other in ({"text": "Terror of the seas, offliners"}, {"text": "I cannot say how it ends", "role": "caption"}, {"text": "The first reader had an error of one letter in a hundred. " * 3}))]}
-    told = steps.steps(SimpleNamespace(timeline=timeline, media=SimpleNamespace(width=960, height=540), folder=tmp_path), tmp_path)
+    told = steps.steps(packed(timeline=timeline, media=SimpleNamespace(width=960, height=540), folder=tmp_path), tmp_path)
     assert "nothing stood still: 0.00-4.00, 8.00-12.00." in told
     assert "first one first: 9.00 for 0.5 s “Saving failed (17)”\n" in told  # and neither a name, nor what somebody says, nor an article
 
@@ -219,7 +226,7 @@ def test_the_slides_come_as_one_file_too(tmp_path, monkeypatch):
     monkeypatch.setattr("pavfmt.look.save_frames", save_frames)
     monkeypatch.setattr(steps, "states", lambda *_: [steps.State(np.zeros((90, 160), np.uint8), np.zeros((7, 13), bool), n, [[2000 * n, 2000 * n + 1900]]) for n in range(3)])
     monkeypatch.setattr(steps, "is_page", lambda *_: True)
-    pack, paper = SimpleNamespace(timeline={"source": {"file": "a.mp4", "duration": 6000}, "events": []}, media=SimpleNamespace(width=160, height=90), folder=tmp_path), tmp_path / "slides.pdf"
+    pack, paper = packed(timeline={"source": {"file": "a.mp4", "duration": 6000}, "events": []}, media=SimpleNamespace(width=160, height=90), folder=tmp_path), tmp_path / "slides.pdf"
     for _ in range(2):  # a second try takes the place of the first
         assert str(paper) in steps.steps(pack, tmp_path, paper) and re.findall(rb"/Count (\d+)", paper.read_bytes())[-1] == b"3"
     paper.write_bytes(b"notes of somebody")
@@ -233,7 +240,7 @@ def test_a_guide_somebody_wrote_is_not_overwritten(tmp_path, monkeypatch):
     monkeypatch.setattr(steps, "is_page", lambda *_: True)
     monkeypatch.setattr(steps, "overview", lambda *_: [])
     monkeypatch.setattr("pavfmt.look.save_frames", lambda *_: [(tmp_path / "guide/01_0.00.png", 0.0, 1)])
-    pack, guide = SimpleNamespace(timeline={"source": {"file": "a.mp4", "duration": 6000}, "events": []}, media=SimpleNamespace(width=160, height=90), folder=tmp_path), tmp_path / "guide"
+    pack, guide = packed(timeline={"source": {"file": "a.mp4", "duration": 6000}, "events": []}, media=SimpleNamespace(width=160, height=90), folder=tmp_path), tmp_path / "guide"
     guide.mkdir()
     for _ in range(2):
         steps.steps(pack, guide)
@@ -254,4 +261,4 @@ def test_a_filmed_shot_without_strokes_is_not_the_slide_with_less_on_it():
 def test_a_video_without_slides_says_what_to_do_instead(tmp_path):
     film = Film((PLAN, 6), over=lambda image, k: np.random.default_rng(k).integers(0, 255, SIZE, np.uint8))
     with pytest.raises(SystemExit, match="pavfmt look"):
-        steps.steps(SimpleNamespace(timeline={"source": {"file": "a.mp4", "duration": 6000}, "events": []}, media=film, folder=tmp_path), tmp_path)
+        steps.steps(packed(timeline={"source": {"file": "a.mp4", "duration": 6000}, "events": []}, media=film, folder=tmp_path), tmp_path)

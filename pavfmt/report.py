@@ -214,7 +214,7 @@ def report(pack: Pack) -> str:
     found = gather(pack)
     file = pack.folder / "report.html"
     write(file, page(found))
-    name, still = found["name"], f"shows {many(len(found['frames']), 'frame')} instead" if found["frames"] else "stays silent"
+    name, still = found["name"], f"shows {many(len(found['frames']), 'frame')} instead" if found["size"][0] else "stays silent"
     plays = f"It plays {name} from where that is now: nothing has to be copied. To send it, put report.html and {name} into one folder. Without the video it {still}."
     lines = [
         f"{file}: one page for a person, {file.stat().st_size / 1e6:.1f} MB. It opens in any browser, without a network.",
