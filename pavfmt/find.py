@@ -78,6 +78,7 @@ ALSO = {  # what things are called besides the words they are told in
     "flash": "flash of light",
     "singing": "singing song",
 }
+ROLES = {"label", "title", "caption"}  # what texts are called here. Asked for by itself it is a word like any other, and may be written somewhere
 SKIPPED = {"word", "speech", "text", "beat", "loudness", "pause", "section", "overlap"}  # told elsewhere, or by nobody looked for
 SOUNDS = str.maketrans("bcqgjdvzxn", "pkkkktfssm", "aeiouhwy")  # letters that are heard as one another, without those that are hardly heard
 CELL = re.compile(f"{NO_SPACES.pattern}|[^{NO_SPACES.pattern[1:]}+")
@@ -145,7 +146,7 @@ def things(b: Brief, findings: list[dict]) -> Iterator[Thing]:
         names = {x[0]: x[1] for key in ("names", "labels") for x in d.get(key) or [] if not isinstance(x, str)}
         yield Thing("sound", e["start"], e["end"], f"{shape} {ALSO.get(e['kind'], 'sound effect')}", "heard", tell(b.apt(e)), e.get("conf", 1), {e["kind"], shape})
         for name, sure in names.items():
-            yield Thing("sound", e["start"], e["end"], name, "heard", f"{shape}, perhaps {name}~{sure:.2f}", sure, {e["kind"], shape, "label"})
+            yield Thing("sound", e["start"], e["end"], name, "heard", f"{shape}, perhaps {name}~{sure:.2f}", sure, {e["kind"], shape, "name of a sound"})
     for s in b.shots:
         d = s["data"]
         faces = many(d["faces"], "face") if d.get("faces") else ""
@@ -401,7 +402,10 @@ class Searched:
                 first, last = row[i], row[j]
                 if wanted(first) and last.start - first.end <= SILENCE:
                     found.append(self.hit(score, first, last, self.around(row, i, j) if first.lane == "said" else first.line, why))
+        named = {root(w) for w in asked.words} <= ROLES | {"text"}
         for words, thing in self.single:
+            if named and thing.lane == "picture" and thing.how == "shown":
+                continue
             if (not asked.meant.keys().isdisjoint(words) or asked.whole in "".join(words)) and wanted(thing):
                 found += [self.hit(score, thing, thing, thing.line, why) for score, *_, why in asked.stretches(words, lambda i, j: False)[:1]]
         best: dict[tuple, Hit] = {}  # a sound has many names, and a word is there as it was written and as it was spoken
@@ -411,7 +415,7 @@ class Searched:
 
     def hit(self, score: float, first: Thing, last: Thing, text: str, why: str) -> Hit:
         sure = min(first.conf, last.conf)
-        if first.lane == "sound" and "label" in first.sorts:  # every sound is a little like everything
+        if first.lane == "sound" and "name of a sound" in first.sorts:  # every sound is a little like everything
             score *= 1 if sure >= GUESS else 0.6 + sure / 2
         elif sure < UNSURE:
             score *= 0.95
@@ -440,7 +444,7 @@ def hits(timeline: dict, findings: list[dict], phrase: str, least: float = FOUND
     here, asked = Searched(timeline, findings), Asked(phrase)
     asked.weigh(here.count())
     found = [h for h in here.hits(asked) if h.score >= NEAR]
-    names = [h for h in found if "label" in h.thing.sorts]
+    names = [h for h in found if "name of a sound" in h.thing.sorts]
     sure = [h for h in found if h.score >= least and h not in names] + sorted((h for h in names if not h.why), key=lambda h: -h.thing.conf)[:5]
     sure = [h for h in sure if h.thing.lane not in ("picture", "music")] or sure
     rows = sure or sorted((h for h in found if h not in names), key=lambda h: -h.score)[:5]
@@ -493,9 +497,11 @@ def find(args: list[str]) -> str:
         whole = " ".join(phrases)
         phrases = [whole] if any(h.sure for h in search(books, wanted, [whole])) else [w for w in phrases if w.lower() not in FILLING] or [whole]
     found = search(books, wanted, phrases) if phrases else everything(books, wanted)
+    meant = [role for role in sorted(ROLES) if any(root(p.lower()) == role for p in phrases) and any(role in t.sorts for book in books for t in book.things)]
+    as_kind = [f"All texts that serve as a {role}, whatever is written on them: pavfmt find {path(place)} --kind {role}" for role in meant]
     glimpsed = ["Not all is in there yet: sounds, people and many texts of a video that had only a quick look are missing. `pavfmt VIDEO` measures them."] * any(pack.quick for pack in packs)
     guessed = [f"No place was given, so {many(len(packs), 'video')} in {place.resolve().name or place.resolve()} {'was' if len(packs) == 1 else 'were'} searched. Name a video or folder first: pavfmt find PLACE \"words\"."] * (not here)
-    return "\n".join([report(books, found, phrases, a.max, bare, place), *glimpsed, *guessed])
+    return "\n".join([report(books, found, phrases, a.max, bare, place), *as_kind, *glimpsed, *guessed])
 
 
 def where(what: list[str]) -> tuple[list[Path], list[str]]:
@@ -522,7 +528,7 @@ def kinds(asked: str, books: list[Searched]) -> set[str]:
         elif mine := {s for s in there if s.lower().replace(" ", "_").startswith(root(kind).replace("-", "_"))}:
             found |= mine
         else:
-            raise SystemExit(f"There is no kind {kind!r} here. Take one of: {', '.join(LANES)}, or {', '.join(sorted(there - {'None', '', 'label'}))}.")
+            raise SystemExit(f"There is no kind {kind!r} here. Take one of: {', '.join(LANES)}, or {', '.join(sorted(there - {'None', '', 'name of a sound'}))}.")
     return found
 
 
@@ -568,7 +574,7 @@ def everything(books: list[Searched], wanted: list) -> list[Hit]:
     """All that passes the filters, in the order of time."""
     found = []
     for book, want in zip(books, wanted):
-        mine = [t for t in book.things if t.lane != "said" and "label" not in t.sorts] + list(sentences(book.brief)) if want else []
+        mine = [t for t in book.things if t.lane != "said" and "name of a sound" not in t.sorts] + list(sentences(book.brief)) if want else []
         rows = {(t.how, t.start, t.end, t.line): Hit(1, t, t.start, t.end, t.line, pack=book.pack) for t in mine if want(t)}
         found += sorted(rows.values(), key=lambda h: h.start)
     return found
@@ -634,12 +640,17 @@ def tell_hit(hit: Hit, books: list[Searched], alone: bool) -> str:
     return line if alone else f"{hit.pack.timeline['source']['file']} {line}\n   {closer(hit)}"
 
 
+def ends(hit: Hit) -> float:
+    """When the video of a hit is over."""
+    return hit.pack.timeline["source"]["duration"]
+
+
 def closer(hit: Hit) -> str:
     """The command that shows or plays it."""
     if "video" in hit.thing.sorts:
         return f"pavfmt {path(hit.pack.folder)}"
     if hit.thing.lane in ("sound", "music"):
-        return f"pavfmt listen {path(hit.pack.folder)} {clock(max(0, hit.start - 500))}-{clock(min(hit.end, hit.start + 9500) + 500)}"
+        return f"pavfmt listen {path(hit.pack.folder)} {clock(max(0, hit.start - 500))}-{clock(min(hit.end + 500, hit.start + 10_000, ends(hit)))}"
     return f"pavfmt look {path(hit.pack.folder)} {clock((hit.start + hit.end) / 2)}"
 
 
@@ -649,7 +660,7 @@ def after(books: list[Searched], shown: list[Hit], sure: bool, alone: bool, bare
     if shown:
         first = next((h for h in shown if "video" not in h.thing.sorts), None)
         out += [f"Look or listen closer: {closer(first or shown[0])}"] if alone else []
-        out += [f"All that happens around it: pavfmt at {path(first.pack.folder)} {clock(max(0, first.start - 5000))}-{clock(min(first.end, first.start + 10_000) + 5000)}"] if first and sure else []
+        out += [f"All that happens around it: pavfmt at {path(first.pack.folder)} {clock(max(0, first.start - 5000))}-{clock(min(first.end + 5000, first.start + 15_000, ends(first)))}"] if first and sure else []
     if not sure:
         spoken = Counter(e["data"].get("language") for b in books for e in b.brief.of("speech")[:1])
         foreign = sorted(filter(None, spoken.keys() - {"en", None}))

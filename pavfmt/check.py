@@ -239,7 +239,7 @@ class Check:
         mute = [(p.start, p.end) for p in self.hide if not (p.box or p.line)]
         cover.save(film, places, mute, out, self.pack.folder)
         done = [f"{many(len(places), 'place')} blurred in every frame"] * bool(places) + [f"{many(len(mute), 'stretch', 'stretches')} silent"] * bool(mute)
-        lines = [f"{out} has {listed(done)}." if done else f"Nothing private was found in what can be read or is said, so nothing is covered in {out}."]
+        lines = [f"{out} has {listed(done)}." if done else f"Nothing is covered in {out}." if self.left else f"Nothing private was found in what can be read or is said, so nothing is covered in {out}."]
         if self.left:
             named = listed([f"{p.kind}, {p.masked} {clock(p.start)}-{clock(p.end)}" for p in self.left[:6]] + [f"{len(self.left) - 6} more"] * (len(self.left) > 6))
             lines.append(f"LEFT IN, because it seems meant to be known: {named}. To cover that too, the same with --all and another name.")

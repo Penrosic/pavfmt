@@ -1,4 +1,5 @@
 import io
+import re
 
 import pytest
 from test_pack import SHOTS, event, timeline
@@ -239,3 +240,22 @@ def test_other_words_for_the_same_thing(tmp_path):
         assert line.startswith("1. ") and sentence in line and " for “" in line, (asked, line)  # found, and told which word it was
     for other in ("navy", "bicycle", "nurse", "glove", "400"):
         assert "was not found" in find.find([str(pack), other]), other
+
+
+def test_a_word_for_a_kind_of_text_finds_first_where_it_stands(tmp_path):
+    """Asked for "label" somebody wants the word, or labels at all, but never first what was only called so here."""
+    texts = [event("text", 1000 * k, 1000 * k + 900, "text", id=f"t{k}", text=text, role=role, colour="#d02020") for k, (text, role) in enumerate([("Kettle 4", "label"), ("Opening", "title"), ("Print label", "ui"), ("Title deed", "scene")], 1)]
+    pack = packed(tmp_path, "a.mp4", texts).folder
+    for word, text in (("label", "Print label"), ("title", "Title deed")):
+        told = find.find([str(pack), word]).splitlines()
+        assert text in told[1] and told[0].endswith("1 time in a.mp4"), told[:4]
+    assert "Kettle 4" in first(pack, "--kind", "label") and "Opening" in first(pack, "red title")  # with its colour, or asked for as a kind
+
+
+def test_no_line_leads_behind_the_end_of_a_video(tmp_path):
+    bell = event("effect", 3600, 3900, "sound", id="e1", shape="tone", level=9.0, labels=[["Church bell", 0.91]])
+    pack = packed(tmp_path, "a.mp4", [*talk("The kettle sings", 1500), bell], length=4000).folder
+    for asked in ("kettle", "bell"):
+        told = find.find([str(pack), asked])
+        ends = [float(b) for b in re.findall(r"\d-(\d+\.\d\d)", told)]
+        assert ends and max(ends) <= 4.0, told

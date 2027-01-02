@@ -333,6 +333,8 @@ def test_a_covered_video_is_never_called_free_of_what_was_found(kept, tmp_path):
     assert "1 stretch silent" in told and "LEFT IN" in told and "an e-mail address, mi…le 0.50-3.50" in told and "--all" in told and "castell" not in told
     told = kept(*SECRET, MAIL).run(tmp_path / "new.mp4", everything=True)
     assert len(kept.done["covers"]) == 1 and "LEFT IN" not in told
+    told = kept(MAIL).run(tmp_path / "new.mp4")
+    assert "Nothing private was found" not in told and "Nothing is covered" in told and "LEFT IN" in told
     told = kept().run(tmp_path / "new.mp4")
     assert "Nothing private was found" in told and "not looked for" in told and "had to be covered" not in told
 
