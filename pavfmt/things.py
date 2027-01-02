@@ -38,7 +38,8 @@ def sift(job: Job) -> None:
     screens = {id(s) for s in shots if screen(job, s)}
     for e in job.events:
         shot = next((s for s in shots if s.start <= e.start < s.end), None)
-        if e.kind in KINDS and e.by == "motion" and shot and shot.data.get("made") not in ("graphics", "page") and id(shot) not in screens and e.data.get("what") not in laid and not laid_over(job.scan, e, shot):
+        filmed = e.kind in KINDS and e.by == "motion" and shot and shot.data.get("made") not in ("graphics", "page") and id(shot) not in screens and e.data.get("what") not in laid
+        if filmed and not laid_over(job.scan, e, shot):
             shot.data.setdefault("stirs", []).append(round(e.start))  # no word of it, but a pause in which something happens is none to cut
             if shot.data.get("movement") == "still":
                 shot.data["movement"] = "some"  # too little to change the measure, and yet somebody moved
@@ -58,7 +59,7 @@ def sift(job: Job) -> None:
             lives = about.get("living", 0) > LIVING
             slow = e.end - e.start > SLOW_MS and (lives or any(c.start < middle < c.end for c in moves))  # drawn things arrive quickly: this is somebody, or the view, going by
             doubtful = id(e) in loose or slow
-            if e.data.get("what") not in laid:
+            if e.data.get("what") not in laid and not filmed:  # over film it is proven by now
                 if doubtful and about.get("made") not in ("graphics", "page"):
                     continue
                 if doubtful or lives:

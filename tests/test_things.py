@@ -103,6 +103,14 @@ def test_in_film_only_what_was_laid_over_it_is_told_and_the_gap_is_named():
     assert len(drawn.events) == 4 and not drawn.of("gap")
 
 
+def test_what_is_proven_stays_though_the_picture_around_it_moves():
+    """`loose`: the motion stage could not see it stand on its own."""
+    card = event("appear", 1000, 1000, box=[160, 120, 640, 240], style="cut", loose=True)
+    job = film(card)
+    sift(job)
+    assert card in job.events and card.conf == 0.95
+
+
 def test_on_a_recorded_screen_things_are_told_though_photos_hide_that_it_is_drawn():
     def told(*signs):
         opens = event("appear", 2000, 2100, box=[900, 300, 400, 300], style="cut")
