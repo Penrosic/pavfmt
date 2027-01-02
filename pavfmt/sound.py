@@ -297,7 +297,8 @@ def pulled_down(number: np.ndarray, edges: np.ndarray, level: np.ndarray, bar: i
 def ducks(job: Job, power: np.ndarray) -> list[tuple[float, float, float]]:
     """(start, end, depth) where the music goes down, mostly for a voice, and comes back. `power` is the spectrum without the voice.
 
-    The music must be louder on both sides, or on one side when the other is its own start or end.
+    The music must be louder on both sides, or after it on one when it ends so. What begins softly was not turned down, and less than 5 dB or half a second is
+    within the error, or the gap between two strokes.
     """
     beats = np.array([e.start for e in job.of("beat")])
     has_beat = len(beats) >= 8
@@ -358,7 +359,8 @@ def ducks(job: Job, power: np.ndarray) -> list[tuple[float, float, float]]:
             last = min((right + after) // 2 if right < b else after, right + 150)
             i = first + ramp(line[first : max(middle, first + 1)], full[0], under)[0]
             j = middle + ramp(line[middle:last], under, full[1])[1]
-            found.append(((low + i) * 10.0, (low + min(j, len(line))) * 10.0, depth))
+            if i >= 50 and min(j, len(line)) - i >= 50 and depth >= 5:
+                found.append(((low + i) * 10.0, (low + min(j, len(line))) * 10.0, depth))
     return found
 
 

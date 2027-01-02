@@ -465,6 +465,12 @@ def without_beats(talk=(0, 0)):
     return SimpleNamespace(of=lambda kind: [] if kind == "beat" else events.of(kind))
 
 
+@pytest.mark.parametrize("since, until, by, told", ((5, 9, 12, 1), (0, 4, 12, 0), (5, 9, 4, 0)))
+def test_music_can_only_be_turned_down_after_it_was_heard_and_by_more_than_the_error(since, until, by, told):
+    talk = (1000 * since + 100, 1000 * until - 200)
+    assert len(sound.ducks(playing(16, talk=talk), hearing.mel(turned_down(song(), since, until, by=by))[0])) == told
+
+
 def test_music_without_a_beat_has_ducks():
     ((start, end, depth),) = sound.ducks(without_beats((5100, 8800)), hearing.mel(turned_down(pads(), 5, 9))[0])
     assert abs(start - 5000) < 200 and abs(end - 9000) < 200 and abs(depth - 12) < 2
@@ -516,13 +522,14 @@ def test_a_name_needs_its_evidence_air_for_a_whoosh_and_pitch_for_a_tone():
     assert [name(x) for x in (air, call, bell, clatter)] == ["whoosh", "other", "tone", "other"]
 
 
-@pytest.mark.parametrize("down", (((3, 5), (5.5, 7), (7.6, 9), (9.6, 12)), ((0, 2), (2.6, 5), (5.5, 8), (8.6, 11))))  # the second: a voice from the first moment on
+@pytest.mark.parametrize("down", (((3, 5), (5.5, 7), (7.6, 9), (9.6, 12)), ((0, 2), (2.6, 5), (5.5, 8), (8.6, 11))))  # the second: a voice from the first moment on, and nobody heard the music before it
 def test_music_that_comes_back_in_every_pause_is_ducked_phrase_by_phrase(down):
     x, asked = song(), playing()
     for a, b in down:
         turned_down(x, a, b)
     said = [SimpleNamespace(start=1000 * a + 100, end=1000 * b - 100, data={}) for a, b in down]
     found = sound.ducks(SimpleNamespace(of=lambda kind: said if kind == "word" else asked.of(kind)), hearing.mel(x)[0])
+    down = [(a, b) for a, b in down if a]
     assert len(found) == len(down)
     assert all(abs(a - 1000 * start) < 150 and abs(b - 1000 * end) < 150 for (a, b, _), (start, end) in zip(found, down))
 
