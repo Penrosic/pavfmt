@@ -12,7 +12,7 @@ from av.codec.codec import UnknownCodecError
 from . import news
 from .brief import colour
 from .core import Event, Job
-from .joins import EXPLAINED, hurried
+from .joins import hurried
 from .scan import BLOCK, Scan, block_likeness, chain, likeness, lit, tiles, warp
 
 LAGS = (1600, 1000, 530, 270, 130)  # ms between frames compared for slow changes. Longest first, to see each change whole
@@ -92,7 +92,6 @@ class Film:
         self.doubts: list[int] = []  # frames that may begin a new shot
         beside = np.pad(scan.diff, 1)
         self.alone = np.flatnonzero(np.maximum(beside[:-2], beside[2:]) < 0.5 * scan.diff)  # frames that change much more than the two beside them
-        self.turns: list[tuple[int, int]] = []  # the camera turns so fast that all is blurred: no shot begins there
         self.arrivals: list[tuple] = []  # what fades in or out on an empty page, which is no join between pictures
         self.leap = np.maximum.reduce([np.abs(self.x), np.abs(self.y), np.abs(scan.step[:, 2])])
 
@@ -448,9 +447,6 @@ class Film:
                 continue
             way = (("left", "right"), ("up", "down"))[side][int(travel[side] > 0)]
             one_way = abs(travel[side]) > 0.8 * np.abs((x, y)[side]).sum()
-            if self.alien[a:b].max() < EXPLAINED and np.abs(grow).sum() < 0.06 and abs(abs(travel[side]) - 1) > 0.05:
-                self.turns.append((a, b))  # a picture that is pushed in comes to fill the frame, a camera stops anywhere
-                continue
             if side and self.recoloured(a - 1, end) < 6 and np.abs(grow).sum() < 0.25:
                 continue  # a page scrolled up or down by a screen
             if self.page(a - 1, end) > PAGE:
@@ -526,12 +522,6 @@ class Film:
         alike = (both / rough)[rough > 10]
         return float(1 - np.clip(np.median(alike), 0, 1)) if len(alike) > 5 else 0
 
-    def same_blurred(self, t: int) -> bool:
-        """Frame t shows what was there before it, sharper or more blurred and a little further on."""
-        one, two = (cv2.GaussianBlur(self.scan.luma[k].astype(np.float32), (0, 0), 4) for k in (t - 1, t))
-        high, wide = (side // 5 for side in one.shape)
-        return float(cv2.matchTemplate(one, two[high:-high, wide:-wide], cv2.TM_CCOEFF_NORMED).max()) > 0.7
-
     def goes_on_beside(self, t: int) -> bool:
         """Most of the picture stays at frame t and moves on as before: something large on it was exchanged, a panel or a caption. A frame around pictures stands still."""
         alike = block_likeness(self.scan.luma[t - 1 : t], self.scan.luma[t : t + 1])[0]
@@ -559,8 +549,6 @@ class Film:
         free = np.ones(self.n, bool)
         for a, b, *_ in taken:
             free[a : b + 1] = False
-        for a, b in self.turns:
-            free[a:b] = False
         packed = np.zeros(self.n, bool)
         for a, b in runs((self.jump > 0.5) & ~self.rests):
             packed[a:b] = b - a > 2

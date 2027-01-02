@@ -233,24 +233,6 @@ def test_things_that_wander_over_a_table_before_a_still_wall_are_no_sure_cuts(tm
     assert max((e.conf for e in told(tmp_path / "a.mp4", frames).events if e.kind in ("cut", "transition")), default=0) <= most
 
 
-def test_a_fast_turn_in_one_take_is_no_join_and_a_cut_after_it_is_one(tmp_path):
-    there, rng = np.hstack([view(textured(k)) for k in (90, 91, 92)]), np.random.default_rng(5)
-    other = view(textured(93))
-    wide = other.shape[1]
-
-    def turns(share, speed):
-        left, blur = round(share * 1.8 * wide), max(1, round(speed))
-        frame = cv2.blur(there, (blur, 1))[:, left : left + wide]
-        return np.clip(frame + rng.normal(0, 2, frame.shape), 0, 255).astype(np.uint8)
-
-    path = [t * t * (3 - 2 * t) for t in np.arange(1, 9) / 8]
-    turn = [turns(p, (p - q) * 1.8 * wide) for p, q in zip(path, [0, *path])]
-    still, after = [turns(0, 1) for _ in range(20)], [turns(1, 1) for _ in range(20)]
-    assert [e[0] for e in found(tmp_path / "a.mp4", still + turn + after)[0]] == ["shot"]
-    joins = [e[:2] for e in found(tmp_path / "b.mp4", still + turn[:5] + [other] * 20)[0] if e[0] != "shot"]
-    assert joins == [("cut", 25)]
-
-
 def test_every_cut_of_a_quick_montage_is_found(tmp_path):
     frames = [_picture(k + 40, 640, 480) for k in range(14) for _ in range(3)]
     assert [e[1] for e in found(tmp_path / "a.mp4", [frames[0]] * 20 + frames + [frames[-1]] * 20, 60)[0] if e[0] == "cut"] == list(range(23, 62, 3))
