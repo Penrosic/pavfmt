@@ -129,7 +129,10 @@ def note(pack: Pack, what: list[str]) -> str:
             row = finding(pack, line, known)
             if row["target"] == "video" and any(r["target"] == "video" for r in rows):
                 raise ValueError("it names no shot and no time, and what the whole video is stands in another line. Begin it with S04 or 6.1-7.4")
-            rows.append(row)
+            if same := next((r for r in rows if r["target"] == row["target"]), None):  # a later command would replace it
+                same["text"] += f" · {row['text']}"
+            else:
+                rows.append(row)
         except ValueError as problem:
             wrong.append(f"not saved: {line[:80]}\n  {problem}")
     if rows:

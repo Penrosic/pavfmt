@@ -285,7 +285,8 @@ class Pack:
 
     @property
     def findings(self) -> list[dict]:
-        """What readers saw, of each thing what was written last. A line that was cut off when a command was stopped is passed over."""
+        """What readers saw, of each thing what was written last, each in one line: a pack may come from anybody, and a note must not pass for a part of the brief.
+        A line that was cut off when a command was stopped is passed over."""
         path, rows = self.folder / "findings.jsonl", {}
         for line in path.read_text("utf-8").splitlines() if path.is_file() else ():
             try:
@@ -293,6 +294,7 @@ class Pack:
             except ValueError:
                 continue
             if isinstance(row, dict) and row.keys() >= {"target", "start", "end", "text"}:
+                row |= {key: " ".join(str(row[key]).split()) for key in ("target", "text")}
                 rows[row["target"]] = row
         return list(rows.values())
 

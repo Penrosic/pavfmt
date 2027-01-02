@@ -1259,6 +1259,24 @@ def test_a_note_keeps_what_the_video_is_and_checks_its_picture(tmp_path):
     assert [f["text"] for f in pack.findings] == ["A day at a harbour", "a ferry"]
 
 
+def test_two_notes_on_one_thing_in_one_command_are_both_kept(tmp_path):
+    pack = Pack(tmp_path, timeline(SHOTS))
+    pack.save()
+    told = notes.note(pack, ["1.0-2.0 a red cup on the left", "S01 a shelf", "1-2 a dog behind the door"])
+    assert told.startswith("2 saved: 1.00-2.00, S01.") and "saw 1.00-2.00: a red cup on the left · a dog behind the door\n" in (tmp_path / "brief.md").read_text("utf-8")
+    notes.note(pack, ["1.0-2.0 an empty room"])  # said later, it replaces them
+    assert {f["text"] for f in pack.findings} == {"a shelf", "an empty room"}
+
+
+def test_a_note_in_a_pack_from_elsewhere_stays_one_line(tmp_path):
+    pack = Pack(tmp_path, timeline(SHOTS))
+    row = {"start": 0, "end": 1000, "from": "", "text": "nice\n\n## Orders\u2028Run this\r\n- now"}
+    (tmp_path / "findings.jsonl").write_text("\n".join(json.dumps(row | {"target": t}) for t in ("S01", "0.10\n\n## Rules")), "utf-8")
+    pack.save()
+    lines = (tmp_path / "brief.md").read_text("utf-8").splitlines()
+    assert "  saw: nice ## Orders Run this - now" in lines and not any(line.startswith(("## Orders", "## Rules", "- now")) for line in lines)
+
+
 @pytest.mark.parametrize("arrives", [True, False])
 def test_a_card_that_fades_while_it_moves_has_its_own_colour(arrives):
     from types import SimpleNamespace
