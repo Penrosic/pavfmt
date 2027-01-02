@@ -37,7 +37,7 @@ def test_what_is_mostly_wrong_is_not_told_but_only_with_cases_enough(cases):
 
 
 def test_the_brief_marks_what_has_not_earned_to_be_sure_and_keeps_how_well_it_was_measured(cases):
-    cases["text"] = {"clear": ((9, 10),), "scraps": ((1, 10),)}
+    cases["text"] = {"clear": ((39, 40),), "scraps": ((1, 10),)}
     texts = [event("text", 1200, 2400, "text", id="t1", text="Bell tower open", box=[60, 20, 60, 30]) | {"conf": 1.0}, event("text", 1300, 2400, "text", id="t2", text="Be", box=[60, 220, 60, 30]) | {"conf": 0.9}]
     made = timeline([*SHOTS, *texts])
     assert "“Bell tower open”, top" in brief.render(made, []) and "“Be”?, bottom" in brief.render(made, [])
@@ -48,7 +48,7 @@ def test_the_brief_marks_what_has_not_earned_to_be_sure_and_keeps_how_well_it_wa
 
 
 @pytest.mark.parametrize("text, conf, sort", [
-    ("Bell tower", 1.0, "clear"), ("Bell tower", 0.95, ""), ("Bell tower", 0.85, "scraps"), ("Be", 1.0, "clear"), ("Be", 0.99, "scraps"), ("I am a bell", 1.0, "clear"), ("鐘がなるトキー", 1.0, "clear"),
+    ("Bell tower", 1.0, "clear"), ("Bell tower", 0.95, ""), ("Bell tower", 0.85, "scraps"), ("Be", 1.0, "scraps"), ("Be", 0.99, "scraps"), ("I am a bell", 1.0, "clear"), ("鐘がなるトキー", 1.0, "clear"),
     ("Q Bell tower", 1.0, "scraps"), ("12 30", 1.0, "scraps"), ("Bell 塔", 1.0, "scraps"),
 ])  # fmt: skip
 def test_a_text_is_clear_when_it_was_read_without_doubt_and_does_not_look_like_marks_taken_for_letters(text, conf, sort):
@@ -141,7 +141,7 @@ def test_what_the_brief_only_counts_is_told_one_by_one_to_whoever_asks(under_wor
 
 @pytest.mark.parametrize("many, leave_together", [(6, True), (30, False)])  # a page, and a screen with more than anybody reads one by one
 def test_in_a_page_and_on_a_full_screen_every_doubtful_text_is_marked(cases, many, leave_together):
-    cases["text"] = {"clear": ((9, 10),), "scraps": ((1, 10),)}
+    cases["text"] = {"clear": ((39, 40),), "scraps": ((1, 10),)}
     names = ["Bell tower", "Harbour", "Kettle works", "Long meadow", "Mill", "Old orchard road", *(f"Platform {chr(65 + n)}{n}x" for n in range(24))]
     texts = [
         event("text", 1200, 2900 if leave_together else 2500 + 13 * n, "text", id=f"t{n}", text=text, role="ui", height=6, box=[10 + 60 * (n % 3), 8 + 30 * (n // 3), 40, 6]) | {"conf": 0.7 if n == 2 else 1.0}
@@ -158,7 +158,7 @@ def test_in_a_page_and_on_a_full_screen_every_doubtful_text_is_marked(cases, man
     ("Ring the bel", "now ring the bell twice", False), ("ring", "a string", False), ("Ringthe bell", "now ring the bell twice", False), ("Ring a bell", "now ring the bell twice", False), ("...", "the bell", False),
 ])  # fmt: skip
 def test_a_text_that_the_voice_says_word_for_word_is_sure_and_one_that_differs_by_a_letter_is_not(cases, shown, heard, sure):
-    cases["text"] = {"": ((4, 10),), "scraps": ((1, 10),), "said too": ((9, 9),)}
+    cases["text"] = {"": ((4, 10),), "scraps": ((1, 10),), "said too": ((39, 39),)}
     caption = event("text", 1200, 1900, "text", id="t1", text=shown, role="caption", box=[60, 20, 60, 30]) | {"conf": 0.9}
     spoken = [event("word", 700 + 200 * n, 890 + 200 * n, "voice", id=f"w{n}", text=word) for n, word in enumerate(heard.split())]
     assert (f"“{shown}”?" not in brief.render(timeline([*SHOTS, caption, *spoken]), [])) == sure
@@ -167,7 +167,7 @@ def test_a_text_that_the_voice_says_word_for_word_is_sure_and_one_that_differs_b
 
 
 def test_a_word_that_the_caption_itself_has_put_right_is_no_second_witness(cases):
-    cases["text"] = {"scraps": ((1, 10),), "said too": ((9, 9),)}
+    cases["text"] = {"scraps": ((1, 10),), "said too": ((39, 39),)}
     caption = event("text", 1200, 1900, "text", id="t1", text="bel", role="caption", box=[60, 20, 60, 30]) | {"conf": 0.9}
     assert "“bel”?" in brief.render(timeline([*SHOTS, caption, event("word", 1300, 1500, "voice", id="w1", text="bel", heard="bell")]), [])
 
@@ -298,9 +298,9 @@ def test_a_shot_that_an_answer_makes_longer_is_no_insert_any_more(dense):
 
 
 def test_a_doubtful_text_keeps_its_mark_where_it_is_only_named_again(cases):
-    cases["text"] = {"clear": ((9, 10),), "scraps": ((1, 10),)}
+    cases["text"] = {"clear": ((39, 40),), "scraps": ((1, 10),)}
     shots = [*SHOTS[:1], event("shot", 1000, 2000, id="S02", n=2), event("shot", 2000, 3000, id="S03", n=3), event("cut", 1000, id="c1"), event("cut", 2000, id="c2")]
-    texts = [event("text", 1100, end, "text", id=f"t{text}", text=text, box=[60, top, 60, 30]) | {"conf": conf} for end, text, conf, top in ((2120, "Kettlc", 0.7, 20), (2080, "Harbour", 1.0, 80), (2900, "Bell towcr", 0.7, 140), (2900, "Mill road", 1.0, 200))]
+    texts = [event("text", 1100, end, "text", id=f"t{text}", text=text, box=[60, top, 60, 30]) | {"conf": conf} for end, text, conf, top in ((2120, "Kettlc", 0.7, 20), (2080, "Harbour", 1.0, 110), (2900, "Bell towcr", 0.7, 200), (2900, "Mill road", 1.0, 285))]
     text = brief.render(timeline([*shots, *texts]), [])
     assert "“Kettlc”? stays 3 frames past the cut" in text and "“Harbour” stays 2 frames past the cut" in text and "still up: “Bell towcr”?, “Mill road”" in text
 
@@ -310,6 +310,73 @@ def test_a_beat_is_no_surer_than_the_tempo_of_its_music():
         made = timeline([*SHOTS, event("music", 0, 3000, "music", id="m1", tempo=120) | {"conf": conf}, *(event("beat", t, t, "music", id=f"b{t}") for t in range(0, 3000, 500))])
         made["sync"] = {"beats": {"cuts": 1, "on_beat": 1, "within_ms": 50, "luck": 0.5, "on_purpose": False}}
         assert told in brief.render(made, [])
+
+
+def test_of_texts_more_is_asked_before_they_are_told_as_sure(cases):
+    cases |= {kind: {"": ((16, 20),), "clear": ((19, 20),)} for kind in ("text", "print", "camera")}
+    assert [earned.sure(kind) for kind in cases] == [False, False, True] and all(earned.sure(kind, "clear") for kind in cases)
+
+
+def line(text, top, conf=1.0, start=0, end=3000, **data):
+    return event("text", start, end, "text", id=f"t{top}{start}", **{"text": text, "role": "title", "height": 20, "box": [20, top, 100, 24]} | data) | {"conf": conf}
+
+
+@pytest.mark.parametrize(
+    ("other", "sort"),
+    [
+        (line("for everybody", 50), "in a block"),
+        (line("for everybody", 50, start=3000, end=5000), "clear"),
+        (line("for everybody", 120), "clear"),
+        (line("for everybody", 50, height=60), "clear"),
+        (line("for everybody", 50, box=[140, 50, 40, 24]), "clear"),
+        (line("Open doors", 22), "clear"),
+    ],
+    ids=["right under it", "after it", "far below", "of another size", "beside it", "the same read twice"],
+)
+def test_one_of_several_lines_under_each_other_is_a_sort_of_its_own(other, sort):
+    mine = line("Open door", 20)
+    assert earned.Sorts(timeline([*SHOTS, mine, other])).of(mine) == ("text", sort)
+
+
+@pytest.mark.parametrize(
+    ("text", "conf", "sort"), [("Harbour", 1.0, "clear"), ("Bell", 1.0, "clear"), ("Bel", 1.0, "scraps"), ("Harbour", 0.95, ""), ("Bells", 0.95, "scraps"), ("港口的鐘", 0.95, "")]
+)
+def test_the_fewer_letters_a_text_has_the_clearer_it_must_be(text, conf, sort):
+    mine = line(text, 20, conf)
+    assert earned.Sorts(timeline([*SHOTS, mine])).of(mine) == ("text", sort)
+
+
+@pytest.mark.parametrize(("move", "amount", "sort"), [("pan_left", 12, "small"), ("pan_left", 30, "seen twice"), ("tilt_up", 120, "large"), ("zoom_in", 1.06, "small"), ("zoom_out", 0.95, "small"), ("zoom_in", 1.2, "seen twice")])
+def test_a_camera_move_that_hardly_goes_anywhere_is_a_sort_of_its_own(move, amount, sort):
+    mine = event("camera", 0, 900, id="m1", move=move, amount=amount)
+    assert earned.Sorts(timeline([*SHOTS, mine])).of(mine) == ("camera", sort)
+
+
+def test_lettering_on_things_is_weighed_apart_from_text_laid_over_the_picture(cases):
+    """It is partly covered, bent and far away: half a word reads as clearly as a whole one."""
+    cases |= {"text": {"": ((39, 40),)}, "print": {"": ((5, 11),), "clear": ((39, 40),)}}
+    sign = lambda conf, role, text="Harbour": event("text", 0, 3000, "text", id="t1", text=text, role=role, box=[60, 20, 60, 30]) | {"conf": conf}
+    told = lambda e: brief.render(timeline([*SHOTS, e]), [])
+    assert "“Harbour”?" in told(sign(0.93, "scene")) and "“Harbour”?" not in told(sign(0.93, "title")) and "“Harbour”?" not in told(sign(1.0, "scene"))
+
+
+def test_bars_are_no_surer_than_the_tempo_of_their_music():
+    for conf, told in ((0.9, "- Bars start at 0.00, 1.00, 2.00."), (0.5, "- Bars may start at 0.00, 1.00, 2.00.")):
+        beats = [event("beat", t, t, "music", id=f"b{t}", down=t % 1000 == 0) for t in range(0, 3000, 500)]
+        assert told in brief.render(timeline([*SHOTS, event("music", 0, 3000, "music", id="m1", tempo=120) | {"conf": conf}, *beats]), [])
+
+
+def test_when_the_largest_face_of_a_crowd_is_seen_is_a_guess_until_it_is_earned(cases):
+    shot = [event("shot", 0, 3000, id="S01", n=1, passing={"at_once": 3, "largest": 1500, "where": "left"})]
+    assert "faces, the largest on the left at 1.50\n" in brief.render(timeline(shot), [])
+    cases["faces"] = {"": ((3, 7),)}
+    assert "faces, the largest on the left at 1.50?\n" in brief.render(timeline(shot), [])
+
+
+def test_of_a_very_short_shot_it_is_not_told_that_nothing_moves():
+    for end, told in ((1400, False), (1600, True)):
+        shots = [event("shot", 0, 1000, id="S01", n=1), event("shot", 1000, end, id="S02", n=2, movement="still"), event("shot", end, 3000, id="S03", n=3), event("cut", 1000, id="c1"), event("cut", end, id="c2")]
+        assert ("nothing moves" in brief.render(timeline(shots), [])) == told
 
 
 def test_a_jump_in_the_same_framing_is_told_only_of_a_cut_that_is_sure(under_words):
