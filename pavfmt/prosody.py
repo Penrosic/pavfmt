@@ -7,7 +7,7 @@ import re
 import numpy as np
 from swift_f0 import SwiftF0
 
-from .hearing import butterworth, db, filtered, runs
+from .hearing import butterworth, db, filtered
 
 RATE = 16000
 PITCH_STEP, LEVEL_STEP = 0.016, 0.01  # s
@@ -120,15 +120,19 @@ def expected(text: str) -> float:
     return 0.005 + 0.055 * letters + 0.034 * syllables(text)
 
 
-def describe(words: list, curve: Curve) -> None:
-    """Adds pitch, level and stretch against the speaker's norm, and marks the words that stand out from those around them."""
+def describe(words: list, curve: Curve) -> dict[int, int]:
+    """Adds pitch, level and stretch against the speaker's norm, and marks the words that stand out from those around them. Gives back the usual pitch of
+    each speaker in Hz, where enough was said."""
     curve.keep(words)
+    usual = {}
     for who in {w.speaker for w in words}:
         mine = [w for w in words if w.speaker == who and "sung" not in w.data]
         voiced = [curve.pitches(w.start, w.end) for w in mine]
         if len(mine) < 5 or len(everything := np.concatenate(voiced)) < 20:
             continue
         base = float(np.median(everything))
+        if base <= 280:  # above that somebody shouts, and how he speaks is not known
+            usual[who] = round(base)
         steps = [12 * np.log2(p / base) for p in voiced]
         top = np.array([np.percentile(p, 90) if len(p) >= 3 else np.nan for p in steps])
         level = np.array([curve.loud(w.start, w.end) for w in mine])
@@ -146,6 +150,7 @@ def describe(words: list, curve: Curve) -> None:
         for i, w in enumerate(mine):
             if score[i] >= 2.8 and score[i] == score[max(0, i - 3) : i + 4].max() and not {"filler", "doubt"} & w.data.keys():
                 w.data["stressed"] = True
+    return usual
 
 
 def standout(i: int, top: np.ndarray, level: np.ndarray, length: np.ndarray, after: np.ndarray) -> float:
@@ -206,28 +211,3 @@ def tone(line: list, fact: dict, same: list[dict], curve: Curve) -> str:
         if 3 <= turn <= 14 or -14 <= turn <= -7:  # a fall of a few semitones is how most sentences end
             told.append(f"ends {abs(turn):.0f} semitones {'higher' if turn > 0 else 'lower'}")
     return ", ".join(told)
-
-
-def breaths(sound: np.ndarray, words: list) -> list[tuple[float, float, float]]:
-    """Noisy, pitchless stretches of 0.12 to 0.8 s between words. Silent when something else plays under the voice."""
-    found = []
-    f = np.fft.rfftfreq(400, 1 / RATE)
-    body, high, low = (f > 300) & (f < 7000), (f > 1000) & (f < 7000), (f > 80) & (f < 500)
-    for a, b in zip(words, words[1:]):
-        if not 0.2 <= b.start - a.end <= 3:
-            continue
-        clip = sound[int(a.start * RATE) : int(b.end * RATE)]
-        frames = np.lib.stride_tricks.sliding_window_view(clip, 400)[::80]
-        spectrum = np.square(np.abs(np.fft.rfft(frames * np.hanning(400)))) + 1e-10
-        level = db(spectrum[:, body].sum(1))
-        flat = np.exp(np.log(spectrum[:, body]).mean(1)) / spectrum[:, body].mean(1)
-        tilt = db(spectrum[:, high].sum(1)) - db(spectrum[:, low].sum(1))
-        i, j = int((a.end - a.start) * 200) + 4, int((b.start - a.start) * 200) - 4
-        speech, floor = np.median(np.concatenate([level[:i], level[j:]])), np.percentile(level[i:j], 10) if j > i else 0
-        if j - i < 24 or speech - floor < 35:
-            continue
-        noisy = (level > max(floor + 8, speech - 42)) & (level < speech - 8) & (flat > 0.12) & (tilt > -3)
-        for p, q in runs(noisy[i:j]):
-            if 24 <= q - p <= 160:
-                found.append((a.start + (i + p) / 200, a.start + (i + q) / 200, 0.6))
-    return found

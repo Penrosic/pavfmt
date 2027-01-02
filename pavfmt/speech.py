@@ -5,10 +5,12 @@ from __future__ import annotations
 import gc
 import json
 import re
+from collections import defaultdict
 from collections.abc import Callable, Iterator
 from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import dataclass, field
 from hashlib import sha256
+from itertools import takewhile
 from math import ceil, floor
 from pathlib import Path
 from types import SimpleNamespace
@@ -25,6 +27,7 @@ WORDS = ("istupakov/cohere-transcribe-2.0-nano-onnx", "973ca64d832712b3f731cf6c3
 FILLERS = {"um", "umm", "uh", "uhm", "erm", "er", "hmm", "hm", "mm", "mhm", "ah", "eh", "euh", "äh", "ähm", "eeh", "ehm"}
 ENGLISH_FILLERS = {"um", "er"}  # elsewhere these are words: "um acht", "er sagt", "um carro"
 SHORT_FORMS = {"mr.", "mrs.", "ms.", "dr.", "st.", "vs.", "e.g.", "i.e.", "no.", "prof.", "sr.", "jr."}
+VOICES = ("Speech", "Male speech", "Female speech", "Child speech", "Shout", "Yell", "Screaming", "Children shouting")
 UNSPACED = {"zh", "ja"}  # written without spaces: every token is a word
 COMMAS = (",", ";", ":", "،", "؛", "、", "，", "；", "：")
 PAUSE, LONGEST_PAUSE = 0.25, 4.0  # s, a longer gap is not a pause in talk but its end
@@ -53,23 +56,29 @@ def run(job: Job) -> None:
     if len(sound) < RATE:
         job.absent.append(f"Voice: {len(sound) / RATE:.1f} s of sound is too short to tell.")
         return
+    length, two = len(sound) / RATE, apart(job.audio)
+    back = lambda t: t - length - 1 if two is not None and t >= length else t
+    if two is not None:  # one after the other, or the words of two who talk at once are lost
+        sound = two
     kept = answers(job)
     with ThreadPoolExecutor(2) as aside:
         loading: list[Future] = []
         chance = voice_chance(sound, lambda: loading.append(aside.submit(Recalled, kept) if kept.known else aside.submit(main_recogniser)))
-        talk = Talk(sound, chance, PIECE if kept.known else LONGEST)
+        sounds = models.unless_missing(job.warnings, "Singing was not looked for", lambda: job.once(hearing.over_time))
+        talk = Talk(sound, chance, PIECE if kept.known else LONGEST, unheard(chance, *sounds) if sounds and two is None else [])
         curve = aside.submit(prosody.Curve, sound, [span for part in talk.parts for span in talk.spans(*part)])
         try:
             words, unknown = recognise(talk.sound, talk.parts, talk.chance, loading, None, job.warnings)
         except models.Missing:
             heard = [(a * STEP / RATE, b * STEP / RATE) for a, b in runs(hearing.bridged(chance > 0.5, 10)) if b - a > 2]
-            job.warnings.append(f"A voice is heard at {clock(heard, job.media.offset)}. What it says was not read.")
+            job.warnings.append(f"A voice is heard at {clock([(back(a), back(b)) for a, b in heard], job.media.offset)}. What it says was not read.")
             kept.close()
             raise
         curve = curve.result()
     kept.close()
-    words = settle(job, talk, chance, words, unknown)
-    sounds = models.unless_missing(job.warnings, "Singing was not looked for", lambda: job.once(hearing.over_time))
+    words = settle(job, talk, chance, words, unknown, back=back)
+    if two is not None:
+        words = one_side_each(words, job.audio, back)
     for a, b, sure in singing(*sounds, words) if sounds else ():
         job.events.append(event("singing", a, min(b, len(sound) / RATE), sure, 1000, {}))
     if not words:
@@ -77,16 +86,22 @@ def run(job: Job) -> None:
         return
     over, doubtful = models.unless_missing(job.warnings, "Voices were not told apart", lambda: voices.assign(sound, words)) or ([], {})
     lines = list(sentences(words))
-    if sounds:
+    if sounds and two is None:
         mark_sung(*sounds, lines)
-    prosody.describe(words, curve)
+    usual = prosody.describe(words, curve)
     tones = prosody.tones(lines, curve)
-    sides = one_sided(job.audio, words)
+    sides = one_sided(job.audio, words) if two is None else {w.speaker: "left" if back(w.start) == w.start else "right" for w in words}
+    if two is not None:
+        for w in words:
+            w.start, w.end = back(w.start), w.end - w.start + back(w.start)
+        words.sort(key=lambda w: w.start)
+        over = crossings(words)
     names = {v: f"V{i + 1}" for i, v in enumerate(dict.fromkeys(w.speaker for w in words))}
     for line, tone in zip(lines, tones):
         spaced = line[0].language not in UNSPACED
         data = {"text": (" " if spaced else "").join(w.text for w in line), "speaker": names[line[0].speaker], "language": line[0].language}
         data |= {"wpm": round(60 * len(line) / max(line[-1].end - line[0].start, 0.1))} if spaced else {}
+        data |= {"hz": usual[line[0].speaker]} if line[0].speaker in usual else {}
         data |= {"tone": tone} if tone else {}
         data |= {"sung": True} if "sung" in line[0].data else {}
         data |= {"side": sides[line[0].speaker]} if line[0].speaker in sides else {}
@@ -94,31 +109,43 @@ def run(job: Job) -> None:
         job.events.append(event("speech", line[0].start, line[-1].end, float(np.mean([w.prob for w in line])), line[0].err, data))
     for w in words:
         job.events.append(event("word", w.start, w.end, w.prob, w.err, {"text": w.text, "speaker": names[w.speaker]} | w.data))
+    silent = 0.0
     for a, b in zip(words, words[1:]):
-        if PAUSE <= b.start - a.end <= LONGEST_PAUSE:
-            job.events.append(event("pause", a.end, b.start, 1, a.err, {}))
+        silent = max(silent, a.end)  # of two who talk at once the other may still speak
+        if PAUSE <= b.start - silent <= LONGEST_PAUSE:
+            job.events.append(event("pause", silent, b.start, 1, a.err, {}))
     for a, b, who, begins in entrances(over, words):
         job.events.append(event("overlap", a, b, 0.8, 50, ({"speaker": names[who]} if who in names else {}) | ({"begins": True} if begins else {})))
-    for a, b, sure in prosody.breaths(sound, words):
-        job.events.append(event("breath", a, b, sure, 40, {}))
 
 
-def settle(job: Job, talk: Talk, chance: np.ndarray, words: list[Word], unknown: dict[str, list[tuple[float, float]]], later: dict = {}) -> list[Word]:
-    """The words on the clock of the whole sound, without those it does not carry. Says where somebody speaks in a language that could not be read, here or only `later`."""
-    for w in words:
+def settle(job: Job, talk: Talk, chance: np.ndarray, words: list[Word], unknown: dict[str, list[tuple[float, float]]], later: dict = {}, back: Callable[[float], float] = lambda t: t) -> list[Word]:
+    """The words on the clock of the whole sound, without those it does not carry. Says where somebody speaks in a language that could not be read, here or only `later`, in times that `back` puts on the clock of the video."""
+    words, extra = ([w for w in words if (w.start >= talk.end) == late] for late in (False, True))
+    for w in (*words, *extra):
         start = talk.when(w.start)
         w.start, w.end = start, start + w.end - w.start
     unknown, later = ({name: [span for part in parts for span in talk.spans(*part)] for name, parts in found.items()} for found in (unknown, later))
-    words = backed(words, chance)
+    words, lost = backed(words, chance), []
+    for a, b in talk.more:
+        said = [w for w in extra if a - 0.5 <= w.start < b + 0.5]
+        if any(w.start < b and w.end > a for w in words):
+            continue
+        if said and np.mean([w.prob for w in said]) >= 0.7:
+            words += said
+        else:  # out of noise a recogniser makes words, but no sure ones
+            lost.append((a, b))
+    words.sort(key=lambda w: w.start)
     to_voice(words, chance)
-    hold(words, chance, job.mono16)
+    hold(words, chance, talk.whole)
     prosody.read_numbers(words)
+    at = lambda spans: clock([(back(a), back(b)) for a, b in spans], job.media.offset)
     for name, spans in unknown.items():
-        job.warnings.append(f"Someone speaks {name} at {clock(spans, job.media.offset)}. Its words are missing: no word recogniser for it here.")
+        job.warnings.append(f"Someone speaks {name} at {at(spans)}. Its words are missing: no word recogniser for it here.")
     for name, spans in later.items():
-        job.warnings.append(f"Someone speaks {name} at {clock(spans, job.media.offset)}. A quick look cannot read it, the full run can.")
-    if stray := unworded(words, chance, [s for v in (*unknown.values(), *later.values()) for s in v]):
-        job.absent.append(f"Words: a voice-like sound with no clear words at {clock(stray, job.media.offset)}.")
+        job.warnings.append(f"Someone speaks {name} at {at(spans)}. A quick look cannot read it, the full run can.")
+    for a, b in [*unworded(words, chance, [s for v in (*unknown.values(), *later.values()) for s in v]), *lost]:
+        if b - a >= 0.5:
+            job.events.append(event("gap", back(a), back(a) + b - a, 1, 50, {"what": "a voice, its words not made out"}))
     return words
 
 
@@ -145,6 +172,62 @@ def clock(spans: list[tuple[float, float]], offset: float = 0) -> str:
     return ", ".join(told) + (f" and {len(spans) - 6} more" if len(spans) > 6 else "")
 
 
+# ---- two voices, each on a side of its own
+
+
+def apart(sound: np.ndarray) -> np.ndarray | None:
+    """The left side, a second of silence and the right side, at 16 kHz, where one person speaks on the left and another on the right. None for all other sound."""
+    left, right = (hearing.levels(sound[:, [c]], 100) for c in (0, 1))
+    loud = np.maximum(left, right)
+    more = (right - left)[loud > np.percentile(loud, 95) - 20] if len(loud) else loud  # without the room between the sentences
+    if not len(more) or min((more > 12).mean(), (more < -12).mean()) < 0.1 or (np.abs(more) > 12).mean() < 0.5:
+        return None
+    both = [hearing.resample(sound[:, c], 1, 3) for c in (0, 1)]
+    speaks = loud > np.percentile(loud, 95) - 20
+    both = [without(both[0], both[1], speaks & (right - left > 12)), without(both[1], both[0], speaks & (left - right > 12))]
+    if min((voice_chance(side) > 0.5).sum() for side in both) < RATE / STEP:  # a second of voice
+        return None
+    return np.concatenate([both[0], np.zeros(RATE, np.float32), both[1]])
+
+
+def without(side: np.ndarray, other: np.ndarray, silent: np.ndarray) -> np.ndarray:
+    """A side without what it hears of the other one: as much of it as where only the other speaks, which `silent` marks for every 0.1 s."""
+    step = RATE // 10
+    count = min(len(side) // step, len(silent))
+    mine, theirs = (x[: count * step].reshape(count, step)[silent[:count]] for x in (side, other))
+    return side - float((mine * theirs).sum() / max((theirs * theirs).sum(), 1e-9)) * other
+
+
+def louder(word: Word, sound: np.ndarray, back: Callable[[float], float]) -> float:
+    """dB by which a word of one side is louder there than on the other side at that moment."""
+    at = back(word.start)
+    left, right = hearing.db(np.square(sound[int(at * hearing.RATE) : int((at + word.end - word.start) * hearing.RATE) + 1]).mean(0))
+    return float(left - right if at == word.start else right - left)
+
+
+def one_side_each(words: list[Word], sound: np.ndarray, back: Callable[[float], float]) -> list[Word]:
+    """Without the words that are only the other side's voice, heard from afar: much softer than there, or the same word at the same moment as there."""
+    here = [(w, back(w.start), back(w.start) == w.start, louder(w, sound, back)) for w in words]
+    alike = defaultdict(list)
+    for row in here:
+        alike[plain(row[0].text)].append(row)
+    twin = lambda w, at, side, level: any(side != other and abs(at - when) < 0.3 and level < there for _, when, other, there in alike[plain(w.text)])
+    return [row[0] for row in here if row[3] > -12 and not twin(*row)]
+
+
+def crossings(words: list[Word]) -> list[tuple[float, float, int]]:
+    """When two speakers have words at the same time, for 0.1 s and more, and which of them came in later."""
+    turns: list[list] = []
+    for w in words:
+        last = next((t for t in reversed(turns) if t[2] == w.speaker), None)
+        if last and w.start - last[1] < 0.5:
+            last[1] = max(last[1], w.end)
+        else:
+            turns.append([w.start, w.end, w.speaker])
+    found = [(b[0], min(a[1], b[1]), b[2]) for i, a in enumerate(turns) for b in takewhile(lambda b: b[0] < a[1], turns[i + 1 :]) if b[2] != a[2]]
+    return sorted(f for f in found if f[1] - f[0] >= 0.1)
+
+
 # ---- where a voice is
 
 
@@ -165,18 +248,33 @@ def voice_chance(sound: np.ndarray, first: Callable[[], object] = lambda: None) 
     return np.concatenate(out)
 
 
-class Talk:
-    """The sound with long stretches without a voice cut down to a second, so that words cost by how much is said."""
+def unheard(chance: np.ndarray, starts: np.ndarray, scores: np.ndarray) -> list[tuple[float, float]]:
+    """Where the sound names hear somebody speak or shout and the voice detector nobody: it sleeps in loud music and noise."""
+    names, second = hearing.names(), RATE / STEP
+    likely = scores[:, [names.index(n) for n in VOICES if n in names]].max(1) >= 0.4
+    likely &= np.array([(chance[int(at * second) : int((at + 3) * second)] > 0.5).sum() < 4 for at in starts])
+    return [(float(starts[a]) + 1, float(starts[b - 1]) + 2) for a, b in runs(likely)]  # the middle of its 3 s
 
-    def __init__(self, sound: np.ndarray, chance: np.ndarray, longest: float = LONGEST):
+
+class Talk:
+    """The sound with long stretches without a voice cut down to a second, so that words cost by how much is said. And behind it, each to be read by itself,
+    the stretches of `more`, half a second longer on both sides."""
+
+    def __init__(self, sound: np.ndarray, chance: np.ndarray, longest: float = LONGEST, more: list[tuple[float, float]] = []):
         keep = np.ones(len(chance), bool)
         for a, b in runs(chance < 0.3):
             if b - a > 3 * RATE / STEP:
                 keep[a + 16 * (a > 0) : b - 16 * (b < len(chance))] = False
-        self.steps, self.chance = np.flatnonzero(keep), chance[keep]
+        self.whole, self.steps, self.chance = sound, np.flatnonzero(keep), chance[keep]
         self.sound = sound if keep.all() else np.concatenate([sound[a * STEP : b * STEP] for a, b in runs(keep)] or [sound[:0]])
         heard = lambda a, b: (self.chance[int(a * RATE / STEP) : int(b * RATE / STEP) + 1] > 0.5).sum() > 2  # 0.1 s, less is no word
         self.parts = [(a, b) for a, b in chunks(self.chance, len(self.sound) / RATE, 8 * longest / LONGEST, longest) if heard(a, b)]
+        self.more, self.end = more, len(self.steps) * STEP / RATE
+        for a, b in more:
+            steps, begin = np.arange(max(int((a - 0.5) * RATE / STEP), 0), min(int((b + 0.5) * RATE / STEP), len(chance))), len(self.steps) * STEP
+            self.sound = np.concatenate([self.sound, np.zeros(begin - len(self.sound), sound.dtype), sound[steps[0] * STEP : (steps[-1] + 1) * STEP]])
+            self.steps, self.chance = np.append(self.steps, steps), np.append(self.chance, np.zeros(len(steps)))
+            self.parts.append((begin / RATE, len(self.sound) / RATE))
 
     def clip(self, start: float, end: float) -> np.ndarray:
         return self.sound[int(start * RATE) : int(end * RATE)]
@@ -189,7 +287,7 @@ class Talk:
     def spans(self, start: float, end: float) -> list[tuple[float, float]]:
         """The stretches of the whole sound that a stretch of the shortened one is made of."""
         steps = self.steps[int(start * RATE / STEP) : -(-int(end * RATE) // STEP)]
-        return [(float(s[0]) * STEP / RATE, float(s[-1] + 1) * STEP / RATE) for s in np.split(steps, np.flatnonzero(np.diff(steps) > 1) + 1)]
+        return [(float(s[0]) * STEP / RATE, float(s[-1] + 1) * STEP / RATE) for s in np.split(steps, np.flatnonzero(np.diff(steps) != 1) + 1)]
 
 
 def chunks(chance: np.ndarray, length: float, least: float = 8, most: float = LONGEST) -> list[tuple[float, float]]:

@@ -78,7 +78,7 @@ ALSO = {  # what things are called besides the words they are told in
     "flash": "flash of light",
     "singing": "singing song",
 }
-SKIPPED = {"word", "speech", "text", "beat", "loudness", "breath", "pause", "section", "overlap"}  # told elsewhere, or by nobody looked for
+SKIPPED = {"word", "speech", "text", "beat", "loudness", "pause", "section", "overlap"}  # told elsewhere, or by nobody looked for
 SOUNDS = str.maketrans("bcqgjdvzxn", "pkkkktfssm", "aeiouhwy")  # letters that are heard as one another, without those that are hardly heard
 CELL = re.compile(f"{NO_SPACES.pattern}|[^{NO_SPACES.pattern[1:]}+")
 USAGE = """pavfmt find PACK_OR_FOLDER "words" ["other words" ...] [--kind said|shown|sound|music|person|note|picture] [--by NAME] [--from TIME] [--to TIME] [--max N]

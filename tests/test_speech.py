@@ -93,6 +93,36 @@ def test_voice_like_sound_without_words_is_reported():
     assert len(found) == 1 and abs(found[0][0] - 3.2) < 0.05
 
 
+def test_a_voice_whose_words_were_not_made_out_is_a_gap_at_its_own_time(monkeypatch):
+    monkeypatch.setattr(speech, "hold", lambda *_: None)
+    job = SimpleNamespace(events=[], warnings=[], absent=[], media=SimpleNamespace(offset=0))
+    talk = speech.Talk(np.zeros(10 * RATE, np.float32), chance := voiced(10, (1, 2), (4, 5.5), (7, 7.3)))
+    said = speech.settle(job, talk, chance, words(("Hello", 1, 1.9, 1)), {})
+    assert [w.text for w in said] == ["Hello"] and job.absent == []
+    assert [(e.track, e.kind, round(e.start, -2), round(e.end, -2)) for e in job.events] == [("voice", "gap", 4000, 5500)]  # a third of a second may be a hum
+
+
+def test_a_shout_over_loud_music_is_read_by_itself_and_believed_only_when_sure(monkeypatch):
+    names = ["Speech", "Shout", "Music"]
+    monkeypatch.setattr(hearing, "names", lambda: names)
+    scores, starts = np.zeros((18, 3)), np.arange(18.0)
+    scores[2:4, 0], scores[10:13, 1], scores[15, 0] = 0.9, 0.6, 0.3
+    chance = voiced(20, (2, 5))
+    spans = speech.unheard(chance, starts, scores)
+    assert spans == [(11, 14)]  # what the detector hears itself needs no help, and a faint likeness is none
+    assert speech.unheard(voiced(20, (2, 5), (9, 10.5), (12, 15)), starts, scores) == []  # somebody pauses in the middle of the namer's three seconds
+    sound = np.arange(20 * RATE, dtype=np.float32)
+    plain, talk = speech.Talk(sound, chance), speech.Talk(sound, chance, more=spans)
+    assert talk.parts[:-1] == plain.parts and (talk.clip(*plain.parts[0]) == plain.clip(*plain.parts[0])).all()  # the rest is read as if there were no shout
+    a, b = talk.parts[-1]
+    assert abs(talk.clip(a, b)[0] / RATE - 10.5) < 0.05 and abs(b - a - 4) < 0.1 and abs(talk.when(a + 1) - 11.5) < 0.05
+    monkeypatch.setattr(speech, "hold", lambda *_: None)
+    for sure, kept, gaps in ((0.9, 3, 0), (0.55, 1, 1)):
+        job = SimpleNamespace(events=[], warnings=[], absent=[], media=SimpleNamespace(offset=0))
+        said = speech.settle(job, talk, chance, words(("Well", 2.1, 4.9, 1), ("Look", a + 1, a + 1.5, sure), ("out!", a + 1.5, a + 2, sure)), {})
+        assert len(said) == kept and [(e.kind, e.start) for e in job.events] == [("gap", 11000)] * gaps
+
+
 def test_voices_group_by_likeness_and_length():
     alike = np.array([[1, 0.86, 0.2], [0.86, 1, 0.15], [0.2, 0.15, 1]])
     same = lambda local: voices.group(voices.same_voice(alike, np.array([3.0, 3, 3]), np.zeros(3), np.array(local), np.full(3, 0.9)))
@@ -109,9 +139,13 @@ def test_stress_is_measured_against_the_speaker():
     pitch = np.where(loud, 260, 180) * (1 + 0.01 * np.sin(2 * np.pi * 3 * t))
     phase = 2 * np.pi * np.cumsum(pitch) / RATE
     sound = sum(np.sin(k * phase) / k for k in range(1, 9)) * np.where(loud, 0.16, 0.06)
-    prosody.describe(said, prosody.Curve(sound.astype(np.float32), [(0, 4)]))
+    usual = prosody.describe(said, prosody.Curve(sound.astype(np.float32), [(0, 4)]))
     assert [i for i, w in enumerate(said) if w.data.get("stressed")] == [4]
     assert abs(said[4].data["pitch"] - 6.4) < 0.7 and abs(said[4].data["level"] - 8.5) < 1
+    assert usual.keys() == {0} and abs(usual[0] - 180) < 3
+    shout = sum(np.sin(2 * np.pi * 360 * k * t) / k for k in range(1, 9)).astype(np.float32) * 0.1
+    assert prosody.describe([Word("word", i * 0.4, i * 0.4 + 0.35, 1) for i in range(9)], prosody.Curve(shout, [(0, 4)])) == {}
+    assert prosody.describe(said[:3], prosody.Curve(sound.astype(np.float32), [(0, 4)])) == {}  # three words are too few to know a voice by
 
 
 @pytest.mark.parametrize("word, count", [("literally", 4), ("cake", 1), ("table", 2), ("wanted", 2), ("moved", 1), ("I'm", 1), ("नमस्ते", 1)])
@@ -219,6 +253,65 @@ def test_two_people_at_once_are_told_apart_from_one_unclear_voice():
     active[60:90, :2] = 0.48  # one voice that could be either
     active[95:99, 2] = 0.9  # too short to be a word
     assert voices.together(active) == [(20, 45, 1, 3)]
+
+
+def hum(seconds, start, end, pitch):
+    t = np.arange(seconds * hearing.RATE) / hearing.RATE
+    return 0.1 * np.sin(2 * np.pi * pitch * t) * ((start <= t) & (t < end))
+
+
+@pytest.fixture
+def heard_by_level(monkeypatch):
+    monkeypatch.setattr(speech, "voice_chance", lambda sound, first=None: (np.abs(sound[: len(sound) // speech.STEP * speech.STEP]).reshape(-1, speech.STEP).max(1) > 0.01) * 0.9)
+
+
+def test_two_people_on_two_sides_are_read_apart(heard_by_level):
+    left, right = hum(12, 0, 7, 120), hum(12, 6, 12, 170)
+    two = speech.apart(np.stack([left, right], 1).astype(np.float32))
+    assert len(two) == 25 * RATE and np.abs(two[8 * RATE : 18 * RATE]).max() < 1e-3 < np.abs(two[20 * RATE :]).max()
+    middle = np.stack([left + right] * 2, 1).astype(np.float32)
+    assert speech.apart(middle) is None
+    assert speech.apart(np.stack([left, 0 * left], 1).astype(np.float32)) is None  # one person, on one side
+    assert speech.apart(np.zeros((RATE, 2), np.float32)) is None
+
+
+def test_what_one_side_hears_of_the_other_is_taken_out_before_it_is_read(heard_by_level):
+    left, right = hum(12, 0, 7, 120), hum(12, 6, 12, 170)
+    two = speech.apart(np.stack([left + 0.11 * right, right + 0.11 * left], 1).astype(np.float32))
+    assert np.abs(two[8 * RATE : 12 * RATE - 500]).max() < 0.002 and np.abs(two[13 * RATE + 500 : 18 * RATE]).max() < 0.002  # 0.011 before
+    assert np.abs(two[RATE : 6 * RATE]).max() > 0.09
+
+
+def test_a_word_heard_on_both_sides_at_once_belongs_to_the_louder_one():
+    audio = np.stack([hum(4, 0, 4, 120) * 0.3, hum(4, 0, 4, 170)], 1).astype(np.float32)
+    said = words(("still", 1, 1.3, 1), ("alive?", 1.3, 1.9, 1), ("fine", 3, 3.4, 1), ("Still", 6.05, 6.3, 1), ("alive", 6.3, 6.9, 1), ("yes", 8, 8.4, 1))
+    kept = speech.one_side_each(said, audio, lambda t: t - 5 if t >= 4 else t)
+    assert [(w.text, w.start) for w in kept] == [("fine", 3), ("Still", 6.05), ("alive", 6.3), ("yes", 8)]
+
+
+def test_words_of_two_sides_come_back_on_one_clock(monkeypatch, tmp_path, heard_by_level):
+    audio = np.stack([hum(12, 0, 7, 120), hum(12, 6, 12, 170)], 1).astype(np.float32)
+    said = (("So", 0.5, 1), ("I", 1, 2), ("left.", 2.2, 6.9), ("When?", 19.1, 20.2), ("Then", 21, 23), ("what?", 23.2, 24.5))
+    cut = lambda at, sound: at - (at > 12) * (25 - len(sound) / RATE)  # the long silence between the sides is not read
+    monkeypatch.setattr(speech, "recognise", lambda sound, *_: (words(*((text, cut(a, sound), cut(b, sound), 1) for text, a, b in said)), {}))
+    monkeypatch.setattr(speech, "main_recogniser", lambda: None)
+    monkeypatch.setattr(prosody, "Curve", lambda *_: None)
+    monkeypatch.setattr(prosody, "describe", lambda *_: {})
+    monkeypatch.setattr(prosody, "tones", lambda lines, _: [None] * len(lines))
+    monkeypatch.setattr(speech, "hold", lambda *_: None)
+
+    def assign(sound, words):
+        assert len(sound) == 25 * RATE
+        for w in words:
+            w.speaker = int(w.start > 12)
+        return [], {}
+
+    monkeypatch.setattr(voices, "assign", assign)
+    job = SimpleNamespace(out=tmp_path, media=SimpleNamespace(has_audio=True, offset=0), mono16=np.zeros(12 * RATE, np.float32), audio=audio, absent=[], events=[], warnings=[], once=no_model)
+    speech.run(job)
+    told = [(e.kind, e.data.get("speaker"), round(e.start, -2), round(e.end, -2)) for e in job.events if e.kind in ("speech", "overlap", "pause")]
+    assert [e.data["side"] for e in job.events if e.kind == "speech"] == ["left", "right", "right"]
+    assert told == [("speech", "V1", 500, 6900), ("speech", "V2", 6100, 7200), ("speech", "V2", 8000, 11500), ("pause", None, 7200, 8000), ("overlap", "V2", 6100, 6900)]
 
 
 def test_a_turn_that_begins_under_another_voice_is_told_from_its_true_start():
@@ -377,7 +470,7 @@ def test_a_clip_without_a_voice_never_loads_the_recogniser(monkeypatch, tmp_path
     monkeypatch.setattr(speech, "main_recogniser", lambda: pytest.fail("loaded for nothing"))
     monkeypatch.setattr(prosody, "Curve", lambda *_: None)
     scores = np.zeros((1, 527))
-    job = SimpleNamespace(out=tmp_path, media=SimpleNamespace(has_audio=True), mono16=np.zeros(3 * RATE, np.float32), absent=[], events=[], warnings=[], once=lambda _: (np.zeros(1), scores))
+    job = SimpleNamespace(out=tmp_path, media=SimpleNamespace(has_audio=True), mono16=np.zeros(3 * RATE, np.float32), audio=np.zeros((3 * hearing.RATE, 2), np.float32), absent=[], events=[], warnings=[], once=lambda _: (np.zeros(1), scores))
     speech.run(job)
     assert job.absent == ["Voice: no words made out, neither spoken nor sung."]
 
@@ -391,7 +484,7 @@ def test_without_the_recogniser_it_is_still_told_when_somebody_speaks(monkeypatc
     monkeypatch.setattr(speech, "voice_chance", lambda sound, first: first() or chance)
     monkeypatch.setattr(speech, "main_recogniser", no_model)
     monkeypatch.setattr(prosody, "Curve", lambda *_: None)
-    job = SimpleNamespace(out=tmp_path, media=SimpleNamespace(has_audio=True, offset=0), mono16=np.zeros(140 * speech.STEP, np.float32), absent=[], events=[], warnings=[])
+    job = SimpleNamespace(out=tmp_path, media=SimpleNamespace(has_audio=True, offset=0), mono16=np.zeros(140 * speech.STEP, np.float32), audio=np.zeros((140 * 3 * speech.STEP, 2), np.float32), absent=[], events=[], warnings=[], once=lambda _: (np.zeros(1), np.zeros((1, 527))))
     with pytest.raises(models.Missing):
         speech.run(job)
     assert job.warnings == ["A voice is heard at 0:01.3 to 0:03.2. What it says was not read."]
@@ -432,7 +525,7 @@ def test_words_stay_when_only_the_models_for_voices_and_singing_are_missing(monk
     monkeypatch.setattr(speech, "voice_chance", lambda sound, first: np.ones(125))
     monkeypatch.setattr(speech, "recognise", lambda *_: (words(("All", 0.5, 0.8, 1), ("here.", 0.9, 1.4, 1)), {}))
     monkeypatch.setattr(prosody, "Curve", lambda *_: None)
-    monkeypatch.setattr(prosody, "describe", lambda *_: None)
+    monkeypatch.setattr(prosody, "describe", lambda *_: {})
     monkeypatch.setattr(prosody, "tones", lambda lines, _: [None] * len(lines))
     monkeypatch.setattr(voices, "assign", no_model)
     job = SimpleNamespace(out=tmp_path, media=SimpleNamespace(has_audio=True, offset=0), mono16=np.zeros(4 * RATE, np.float32), audio=np.zeros((4 * hearing.RATE, 2)), absent=[], events=[], warnings=[], once=no_model)
