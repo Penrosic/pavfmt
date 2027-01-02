@@ -37,6 +37,7 @@ REACH = {
 REACH |= {"text": 400, "transition": 250, "move": 250, "camera": 400, "speed": 400, "section": 1000, "music": 2500, "speech": 500}
 REACH |= {"duck": 300, "silence": 200, "fade_in": 700, "fade_out": 700}
 NAMES = {"transition": "type", "camera": "move", "appear": "style", "effect": "shape", "section": "label", "text": "enter"}
+SIDEWAYS = {"left": "pan_left", "right": "pan_right", "up": "tilt_up", "down": "tilt_down"}  # a camera that travels aside: the labels have no name of their own for it
 CLAIMED = {"transition", "camera", "effect"}  # kinds whose name is half of what is told: a pan that is a zoom was not found
 SPANS = {"transition", "camera", "move", "freeze", "speed", "text", "duck", "silence", "pause", "fade_in", "fade_out"}
 LINK_REACH, SIGN_FROM = (150, 25)  # ms: how far each side of a link may be off, and the smallest offset whose sign matters
@@ -224,8 +225,8 @@ def unlike(true, guess):
 def same_name(true, guess):
     """Whether a report calls the event what it is. Who names nothing, or where the truth has no name for it, calls it nothing wrong."""
     name = NAMES[true["kind"]]
-    a, b = true["data"].get(name), guess["data"].get(name)
-    return a == b or None in (a, b) or "other" in (a, b) or a in guess["data"].get("ways", ())  # "pans left or tilts up"
+    a, b, *more = (SIDEWAYS.get(x, x) for x in (true["data"].get(name), guess["data"].get(name), *guess["data"].get("ways", ())))  # `ways`: "pans left or tilts up"
+    return a in (b, *more) or None in (a, b) or "other" in (a, b)
 
 
 def excused(true, guess):
@@ -602,6 +603,7 @@ def self_check(truths=None):
     move = lambda n, at, way: event(f"camera{n}", "picture", "camera", at, at + 900, move=way)
     hits, missed, false, _ = judged({"events": [move(1, 1000, "pan_left"), move(2, 1200, "tilt_up")]}, {"events": [move(1, 1020, "tilt_up"), move(2, 1180, "zoom_in")]})["camera"]
     assert [(t["data"]["move"], g["data"]["move"], same_name(t, g)) for t, g in hits] == [("tilt_up", "tilt_up", True), ("pan_left", "zoom_in", False)] and not missed and not false
+    assert same_name(move(1, 0, "pan_left"), move(1, 0, "left")) and not same_name(move(1, 0, "pan_left"), move(1, 0, "right")) and not same_name(move(1, 0, "zoom_in"), move(1, 0, "forward"))
     doubtful = move(3, 1010, "pan_left")
     doubtful["data"]["optional"] = True
     assert len(judged({"events": [doubtful, move(1, 1200, "pan_left")]}, {"events": [move(1, 1020, "pan_left")]})["camera"][0]) == 1  # the one that counts, though the doubtful one is nearer
