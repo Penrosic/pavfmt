@@ -67,7 +67,8 @@ def shelf(place: Path) -> tuple[list[Pack], list[Path]]:
     good = {p.folder for p in packs}
     bare = [v for v in videos if folder_for(v) not in good]
     if not packs:
-        raise SystemExit(f"There is no pack in {path(place)}." + (f" It has {many(len(bare), 'video')}: `pavfmt {path(place)}` makes the packs." if bare else ""))
+        here = place.resolve().name or str(place)
+        raise SystemExit(f"Nothing in {here} is measured yet. It has {many(len(bare), 'video')}: `pavfmt {path(place)}` measures them." if bare else f"There is no video in {here}.")
     return packs, bare
 
 

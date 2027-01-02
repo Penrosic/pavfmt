@@ -716,7 +716,7 @@ def test_a_video_that_was_replaced_is_measured_again_and_one_that_was_only_touch
     for given in (clip, folder):
         main(["at", str(given), "1.5"])
         assert made.pop() == (clip.resolve(), tmp_path.resolve()) and "has changed since it was measured" in capsys.readouterr().err
-    with pytest.raises(SystemExit, match="no pack .* has 1 video"):
+    with pytest.raises(SystemExit, match="Nothing in .* is measured yet. It has 1 video"):
         library.shelf(tmp_path)
 
 

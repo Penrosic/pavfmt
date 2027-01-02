@@ -124,7 +124,7 @@ def test_the_place_may_be_left_out_or_stand_last_and_a_wrong_one_is_named(shelf,
         find.find(["nowhere.mp4", "kettles"])
     (shelf / "new").mkdir()
     (shelf / "new" / "a.MP4").write_bytes(b"")
-    with pytest.raises(SystemExit, match="no pack in new. It has 1 video: `pavfmt new`"):
+    with pytest.raises(SystemExit, match="Nothing in new is measured yet. It has 1 video: `pavfmt new`"):
         find.find(["new", "kettles"])
 
 
@@ -272,6 +272,17 @@ def test_effects_are_no_silence(tmp_path):
         assert "3.60" in find.find([str(both), "--kind", word]) and "9.00" not in find.find([str(both), "--kind", word])
         assert "9.00" not in find.find([str(quiet), "--kind", word])
     assert "9.00" in find.find([str(both), "--kind", "sound"]) and "9.00" in find.find([str(both), "silence"])
+
+
+@pytest.mark.parametrize("command", [["check"], ["ask"], ["at"], ["report"], ["look"]])
+def test_a_folder_given_for_a_video_is_named_as_what_it_is(tmp_path, monkeypatch, command):
+    """"No pack at ." helps nobody who has ten videos there."""
+    (tmp_path / "my clips").mkdir()
+    monkeypatch.chdir(tmp_path / "my clips")
+    with pytest.raises(SystemExit, match='my clips is a folder, and this takes one video: .*pavfmt find . "words"'):
+        main([*command, ".", *(["what is said?"] if command == ["ask"] else ["1"] if command[0] in ("at", "look") else [])])
+    with pytest.raises(SystemExit, match="There is no video in my clips."):
+        find.find([".", "kettle"])
 
 
 def test_no_line_leads_behind_the_end_of_a_video(tmp_path):

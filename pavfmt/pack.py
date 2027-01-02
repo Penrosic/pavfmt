@@ -121,6 +121,13 @@ def typed(what: Path | str) -> str:
     return "".join(f'"{part}"' if part[0] in ends else f"'{part}'" for part in re.findall(f"[{ends}]+|[^{ends}]+", text))
 
 
+def nothing(given: str | Path) -> str:
+    """Why no video can be opened there."""
+    if (place := Path(given)).is_dir() and place.suffix != ".pavfmt":
+        return f'{place.resolve().name or given} is a folder, and this takes one video: name one of those in it. All of them are searched by: pavfmt find {typed(place)} "words"'
+    return f"No pack at {given}, and no video to make one of."
+
+
 class Kept:
     """Answers that took long to get, written down as they come: a run that is cut off need not work them out again. Several threads may share one."""
 
@@ -232,7 +239,7 @@ class Pack:
 
             cli.make(Path(given), None, False)
             return cls(folder_for(Path(given)))
-        raise SystemExit(f"No pack at {given}, and no video to make one of.")
+        raise SystemExit(nothing(given))
 
     @classmethod
     def as_it_is(cls, given: Path) -> Pack:
@@ -247,7 +254,7 @@ class Pack:
             return whole
         video = given if given.is_file() else next((place for p in packs for place in p.places), None)
         if not video:
-            raise SystemExit(packs[0].gone if packs else f"No pack at {given}, and no video to make one of.")
+            raise SystemExit(packs[0].gone if packs else nothing(given))
         from .core import Job
 
         job = Job(video, folder_for(video))
