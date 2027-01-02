@@ -800,6 +800,7 @@ class Brief:
     def files(self) -> str:
         about = {
             "sheets": f"{'the whole video at a glance' if self.overview else 'open for what `saw` leaves open' if len(self.described) == len(self.shots) else 'open those that show your moment' if self.is_part else 'open now, all in one step'}. Above each frame is its time",
+            "signs": "open it with them. Small, doubtful and unread lettering, cut out as it looks, in yellow from when to when it stands, or when it was seen. Where it reads otherwise than a quoted text, believe it",
         }
         rows = []
         groups = defaultdict(list)
@@ -1154,7 +1155,8 @@ class Brief:
                 last = group[-1]["start"]
                 build = f", arriving one after another until {clock(last)}" if last - start > 100 else ""
                 doubted = all(map(doubt, group))  # then one mark says it for all of them
-                found.append(f"{time}a page of text{'?' * doubted}{build}, {self.laid_out([(e['data'].get('box'), e['data']['text'], '' if doubted else doubt(e)) for e in group])}")
+                own = lambda e: timed([(e["start"], e["data"]["text"])]) if build else e["data"]["text"]
+                found.append(f"{time}a page of text{'?' * doubted}{build}, {self.laid_out([(e['data'].get('box'), own(e), '' if doubted else doubt(e)) for e in group])}")
                 continue
             for n, e in enumerate(group):
                 if n:
@@ -1223,7 +1225,8 @@ class Brief:
             else:
                 pages.append([b])
         rows = [f"the screen changes most at {', '.join(turns)}"] if (turns := self.turns(shot)) else []
-        rows += [self.when(page[0], shot) + self.laid_out([(b["box"], b["text"], "?" * b["unsure"]) for b in page]) for page in pages]
+        own = lambda b, page: timed([(b["start"], b["text"])]) if abs(b["start"] - page[0]["start"]) >= 50 else b["text"]
+        rows += [self.when(page[0], shot) + self.laid_out([(b["box"], own(b, page), "?" * b["unsure"]) for b in page]) for page in pages]
         return rows + ([f"and {len(blocks) - len(kept)} more, small or brief"] if len(kept) < len(blocks) else [])
 
     text_room = 12_000  # characters for all dense screens together

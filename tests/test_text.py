@@ -1686,3 +1686,20 @@ def test_one_chinese_sign_is_a_word_and_one_letter_is_a_bit():
 
     kept = lambda *signs: [e.data["text"] for e in text.one_sign(list(signs), [])]
     assert kept(sign("\u85ac", 0.99), sign("N", 0.99), sign("\u51fa", 0.9), sign("\u53e3", 0.99)) == ["\u85ac"]
+
+
+def test_a_text_says_when_all_of_it_can_be_seen_best():
+    screen = Screen("", lambda ink, i: ink)
+    screen.duration_ms = 2000
+
+    def track(words, y, first, read, **more):
+        return Track([line(words, (100, y, 300, y + 30), read, height=30)], before=first, after=50, words=[(w, first) for w in words.split()], first=first, last=50, **more)
+
+    def best(*tracks):
+        (event,) = text.group(screen, list(tracks))
+        return round(event.data["best"] / screen.frame_ms)
+
+    assert best(track("HARBOUR NEWS", 100, 5, 20)) == 20
+    assert best(track("HARBOUR NEWS", 100, 5, 8), track("FROM THE COAST", 136, 12, 30)) == 30  # at 8 the second line is not there yet
+    assert 12 <= best(track("HARBOUR NEWS", 100, 5, 8), track("FROM THE COAST", 136, 12, 9)) < 50  # neither was read while both stood
+    assert best(track("HARBOUR NEWS", 100, 5, 8, ready=9, filmed=True)) == 8

@@ -28,12 +28,15 @@ def read(folder) -> tuple[str, dict]:
 @pytest.mark.parametrize("size", [(1920, 1080), (1080, 1920), (1920, 804), (320, 240), (90, 160)])
 def test_every_frame_comes_back_from_its_sheet_without_what_is_written_around_it(size):
     w, h = sheets.slot(size[0] / size[1], sheets.CELL)
-    shades, sizes = [40 + 20 * n for n in range(8)], [1, 1, 2, 1, 1, 1, 2, 1]
-    small = [sheets.shrink(np.full((size[1], size[0], 3), s, np.uint8), places * w - 2, places * (h + sheets.TILE) - sheets.TILE) for s, places in zip(shades, sizes)]
-    page = sheets.sheet([sheets.Cell(100.0 * n, image, n, size=places) for n, (image, places) in enumerate(zip(small, sizes))], w, h, 4)
-    for spot, places, shade in zip(sheets.arrange(sizes, 4), sizes, shades):
-        found = np.asarray(sheets.cell(page, (*spot, places), size))
+    shades = [40 + 20 * n for n in range(8)]
+    frame = lambda shade, places=1: sheets.shrink(np.full((size[1], size[0], 3), shade, np.uint8), places * w - 2, places * (h + sheets.TILE) - sheets.TILE)
+    page = sheets.sheet([sheets.Cell(100.0 * n, frame(s), n) for n, s in enumerate(shades)], w, h, 4)
+    for n, shade in enumerate(shades):
+        found = np.asarray(sheets.cell(page, (n % 4, n // 4, 1), size))
         assert (found == shade).all() and abs(found.shape[1] / found.shape[0] - size[0] / size[1]) < 0.05
+    large = frame(90, 2)  # packs of an earlier version hold frames of two by two places
+    page.paste(Image.fromarray(large), (w + (2 * w - 2 - large.shape[1]) // 2, sheets.TILE + (2 * h + sheets.TILE - large.shape[0]) // 2))
+    assert (np.asarray(sheets.cell(page, (1, 0, 2), size)) == 90).all()
 
 
 def test_a_thing_that_is_unsure_is_marked_and_not_told_with_a_question_mark():

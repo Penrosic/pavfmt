@@ -356,24 +356,9 @@ def test_a_view_that_comes_back_in_a_long_talk_takes_no_new_frame():
     assert len(pick(60_000)) == 6  # a short one shows each shot
 
 
-def test_large_frames_take_two_by_two_places_and_the_rest_fills_up():
-    assert sheets.arrange([1] * 5, 3) == [(0, 0), (1, 0), (2, 0), (0, 1), (1, 1)]
-    assert sheets.arrange([1, 2, 1, 1], 3) == [(0, 0), (1, 0), (0, 1), (0, 2)]
-
-
-@pytest.mark.parametrize(("sizes", "rows", "cols"), [([1], 9, 1), ([1] * 2, 9, 2), ([1] * 10, 9, 5), ([1] * 7, 9, 4), ([1] * 36, 9, 6), ([2, 1], 9, 3), ([1] * 10, 1, 6)])
-def test_a_page_with_few_frames_has_no_empty_half(sizes, rows, cols):
-    assert sheets.columns(sizes, 6, rows) == cols
-
-
-def test_small_print_is_shown_large_once():
-    sign = lambda a, b, height, role="title": event("text", a, b, "text", id=f"t{a}{height}", text="ATTEMPT 3 OF 6", role=role, height=height)
-    shown = np.array([0, 1000, 2000, 3000.0])
-    which = lambda *texts, most=4: sheets.small_print(timeline(list(texts)), shown, 0.25, most)
-    assert which(sign(500, 2500, 24)) == [1]  # 6 px on a small frame, 12 on a large one
-    assert which(sign(500, 2500, 60)) == which(sign(500, 2500, 8)) == which(sign(500, 2500, 24, "scene")) == []  # large enough, hopeless, or no title
-    assert which(sign(900, 2500, 24)) == [2]  # not while it fades in
-    assert which(sign(0, 500, 24), sign(1900, 2500, 24), sign(2900, 3100, 24)) == [0, 2, 3]
+@pytest.mark.parametrize(("count", "rows", "cols"), [(1, 9, 1), (2, 9, 2), (10, 9, 5), (7, 9, 4), (36, 9, 6), (10, 1, 6)])
+def test_a_page_with_few_frames_has_no_empty_half(count, rows, cols):
+    assert sheets.columns(count, 6, rows) == cols
 
 
 def test_noise_stays_under_the_size_limit(tmp_path):
@@ -401,6 +386,16 @@ def test_a_wild_stretch_does_not_take_the_cells_of_a_calmer_one():
     assert len(picked) == 20 and np.diff([0, *picked, 32_000]).max() <= 4900
     still = times[sheets.choose(timeline([event("shot", 0, 32_000, id="S01", n=1)], 32_000), times, np.zeros((800, 40), np.float32), np.ones(800), 0, 32_000, 20)]
     assert len(still) == 1  # nothing to see twice
+
+
+def test_the_pages_show_what_is_seen_when_a_lone_or_a_loud_sound_comes():
+    sound = lambda t, conf=0.9, **data: event("effect", t, t + 200, "sound", id=f"e{t}", **data) | {"conf": conf}
+    row = [sound(t, level=3, same=1) for t in range(10_000, 14_000, 400)]  # strokes that come one after the other
+    sounds = [sound(3030, level=2), *row, sound(20_030, 0.5, level=20), sound(25_030, level=9, same=2), sound(25_630, level=9, same=2)]
+    assert [e["start"] for e in sheets.lone(sounds)] == [3030, 20_030, 25_030]
+    times, looks = np.arange(0, 32_000, 40.0), np.zeros((800, 40), np.float32)  # nothing else gives a reason to show it
+    picked = times[sheets.choose(timeline([event("shot", 0, 32_000, id="S01", n=1), *sounds], 32_000), times, looks, np.ones(800), 0, 32_000, 20)]
+    assert [t for t in picked if t > 1500] == [3000, 25_000]  # the frame on screen then, and none for a sound that is not sure
 
 
 def test_sound_that_outlasts_the_picture_does_not_cost_the_sheets():
@@ -1257,6 +1252,9 @@ def test_a_page_of_text_stands_where_it_comes_in_time():
     page = [event("text", 2000, 2900, "text", id=f"p{i}", text=f"row {i}", role="ui", box=[10, 40 * i, 50, 9], height=9) for i in range(5)]
     text = brief.render(timeline([*SHOTS, event("text", 1200, 1700, "text", text="Menu", role="title"), *page]), [])
     assert "text: 1.20-1.70 “Menu” · 2.00-2.90 a page of text, top left: “row 0”" in text
+    page[3]["start"] = 2300
+    text = brief.render(timeline([*SHOTS, *page]), [])
+    assert "2.00-2.90 a page of text, arriving one after another until 2.30, top left: “2.00 row 0”" in text and "“2.30 row 3”" in text
 
 
 def test_a_name_that_is_a_guess_stays_out_of_the_brief():

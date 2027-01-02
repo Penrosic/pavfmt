@@ -2606,8 +2606,8 @@ def group(job: Job, tracks: list[Track]) -> list[Event]:
     events = []
     cuts = [int(np.searchsorted(job.media.times, e.start - 1)) for e in job.of("cut")]
     for block in blocks:
-        lines, places = [t.full for t in block], [_resting(t).box for t in block]
-        box = np.array([*np.min([b[:2] for b in places], 0), *np.max([b[2:] for b in places], 0)])
+        lines, rest = [t.full for t in block], [_resting(t) for t in block]
+        box = np.array([*np.min([r.box[:2] for r in rest], 0), *np.max([r.box[2:] for r in rest], 0)])
         text = _told(block[0])
         for one, two in zip(block, block[1:]):  # cells of a row stand further apart than words
             text += ("   " if two.full.box[0] - one.full.box[2] > 1.1 * one.full.height else " ") + _told(two)
@@ -2615,6 +2615,10 @@ def group(job: Job, tracks: list[Track]) -> list[Event]:
         data = {"text": text, "box": [round(float(v), 1) for v in (*box[:2], *(box[2:] - box[:2]))], "height": round(np.median([x.height for x in lines]))}
         data |= {"colour": _colour(max(lines, key=lambda x: len(x.text)).colour), "enter": min(block, key=lambda t: t.first).enter, "exit": block[-1].exit}
         came = max(t.ready for t in block)
+        whole, gone = max(came, *(t.first for t in block)), min(t.last for t in block)
+        read = [r.frame for r in sorted(rest, key=lambda r: -r.conf)]
+        between = read[0] if any(t.filmed for t in block) else min((whole + gone) // 2, len(ends) - 1)  # print in film moves with the camera: its box is true only where it was read
+        data["best"] = round(float(ends[next((f for f in read if whole <= f < gone), between)]), 1)
         went = min((len(ends) - 1 - t.back.ready for t in block if t.back and t.back.ready), default=len(ends) - 1)
         for way, taken in (("enter", ends[min(came, len(ends) - 1)] - start), ("exit", end - ends[went])):
             if data[way] != "cut" and taken > 0:

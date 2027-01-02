@@ -9,8 +9,9 @@ import io
 import unicodedata
 from collections import defaultdict
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import suppress
 from functools import lru_cache
-from itertools import count, groupby
+from itertools import groupby, pairwise
 from math import ceil, log
 from pathlib import Path
 from typing import TYPE_CHECKING, NamedTuple
@@ -19,7 +20,7 @@ import cv2
 import numpy as np
 from PIL import Image, ImageDraw, ImageFilter, ImageFont, WebPImagePlugin  # noqa: F401  (named here, or the first save loads every format)
 
-from .brief import clock, shots_of
+from .brief import UNSURE, clock, shots_of
 from .media import Media
 
 if TYPE_CHECKING:
@@ -30,9 +31,10 @@ TILE = 28  # px. Cells are whole tiles, so no visual token mixes two frames
 SIDE, PATCHES, TOKENS, BYTES = 2048, 2500, 4784, 480_000
 CALM = 1500  # ms into a shot at the most: what it is about is there, and its first title
 SHORT = 60_000  # ms. Up to here a video is short
-CELL = 64  # tiles of a frame on a sheet. One with small print is twice as wide and high
+CELL = 64  # tiles of a frame on a sheet
 MINUTE = 36  # places for a minute, or for a shorter video: more when more shots or titles need one
-READABLE = 6, 11  # px of a letter: what is smaller cannot be read, what is larger is read by everyone
+LOUD = 6  # dB over what else is heard
+READABLE = 11  # px of a letter: what is larger is read by everyone
 BANDS = ((22, 58, 110), (104, 50, 14))  # label strip, switching at every shot
 INK, DARK, CUT = (255, 255, 255), (14, 14, 14), (255, 226, 0)
 VOICE, EFFECT = (240, 240, 240), (255, 140, 40)
@@ -44,7 +46,6 @@ class Cell(NamedTuple):
     shot: int
     first: bool = False
     note: str = ""
-    size: int = 1  # how many places wide and high
 
 
 def tokens(w: int, h: int) -> int:
@@ -154,36 +155,19 @@ class Track:
         self.hits = [(t, t + 60 if "strokes" in e["data"] else e["end"], e["data"].get("shape", "sound")) for e in events if e["kind"] == "effect" for t in e["data"].get("strokes", [e["start"]])]
         self.cuts = [e["start"] for e in events if e["kind"] == "cut"]
 
-def arrange(sizes: list[int], cols: int) -> list[tuple[int, int]]:
-    """The column and row of each frame on a sheet: the first free place, for a large one two by two."""
-    taken: set[tuple[int, int]] = set()
-    found = []
-    for size in sizes:
-        own = lambda c, r: {(c + i, r + k) for i in range(size) for k in range(size)}
-        c, r = next((c, r) for r in count() for c in range(max(1, cols - size + 1)) if not own(c, r) & taken)
-        taken |= own(c, r)
-        found.append((c, r))
-    return found
-
-
-def columns(sizes: list[int], cols: int, rows: int) -> int:
+def columns(count: int, cols: int, rows: int) -> int:
     """How many columns leave the fewest places of a page empty, of at most `cols`: an empty one costs as much as a frame."""
-    places = sum(size * size for size in sizes)
-    high = {c: max(r + size for (_, r), size in zip(arrange(sizes, c), sizes)) for c in range(max(0, *sizes, ceil(places**0.5)), cols + 1)}
-    return min((c for c in high if high[c] <= rows), key=lambda c: (c * high[c], -c), default=cols)
+    return min((c for c in range(ceil(count**0.5), cols + 1) if ceil(count / c) <= rows), key=lambda c: (c * ceil(count / c), -c), default=cols)
 
 
 def sheet(cells: list[Cell | None], w: int, h: int, cols: int) -> Image.Image:
     """Frames in reading order, above each its time."""
-    width, height, tall = w, h, h + TILE
-    sizes = [cell.size if cell else 1 for cell in cells]
-    spots = arrange(sizes, cols)
-    page = Image.new("RGB", (cols * w, max(r + size for (_, r), size in zip(spots, sizes)) * tall), DARK)
+    page = Image.new("RGB", (cols * w, ceil(len(cells) / cols) * (h + TILE)), DARK)
     draw = ImageDraw.Draw(page)
-    for cell, (c, r) in zip(cells, spots):
+    for n, cell in enumerate(cells):
         if cell is None:  # the rest of a row
             continue
-        x, y, w, h = c * width, r * tall, cell.size * width, cell.size * tall - TILE
+        x, y = n % cols * w, n // cols * (h + TILE)
         draw.rectangle((x, y, x + w - 3, y + TILE - 1), BANDS[cell.shot % 2])
         if cell.first:
             draw.rectangle((x, y, x + 4, y + TILE - 1), CUT)
@@ -200,7 +184,7 @@ def sheet(cells: list[Cell | None], w: int, h: int, cols: int) -> Image.Image:
 
 
 def cell(page: Image.Image, spot: tuple[int, int, int], size: tuple[int, int]) -> Image.Image:
-    """The picture at a place of a pack's sheet (column, row, and how many places wide), without what is written around it. `size` is that of the video."""
+    """The picture at a place of a pack's sheet (column, row, and how many places wide: two in some older packs), without what is written around it. `size` is that of the video."""
     c, r, places = spot
     w, h = slot(size[0] / size[1], CELL)
     x, y, w, h = c * w, r * (h + TILE) + TILE, places * w, places * (h + TILE) - TILE
@@ -348,7 +332,8 @@ def visit(timeline: dict, start: float, end: float) -> list[tuple[int, float, fl
     """Moments a reader must be shown, most needed first: (rank, from, until). Any frame in between will do."""
     frame = 1000 / timeline["source"]["fps"]
     joins = [e for e in timeline["events"] if e["kind"] == "transition"]
-    found = []
+    # what is seen when something is heard
+    found = [(2, e["start"], e["start"] + 120) for e in lone([e for e in timeline["events"] if e["kind"] == "effect" and e["conf"] >= UNSURE])]
     for s in shots_of(timeline):
         join = max((j for j in joins if j["start"] - 1 <= s["start"] <= j["end"] + 1 and s["start"] > 0), key=lambda j: j["start"], default=None)  # another may end where this one begins
         first = join["end"] if join else s["start"]
@@ -372,22 +357,15 @@ def visit(timeline: dict, start: float, end: float) -> list[tuple[int, float, fl
     return sorted((rank, a, b) for rank, a, b in found if start <= a < end - 1)
 
 
-def small_print(timeline: dict, shown: np.ndarray, scale: float, most: int) -> list[int]:
-    """Which of the frames `shown` must be large, because letters stand in them that are too small at this scale and can be read at twice of it. Each text once."""
-    short, tall = READABLE
-    texts = [e for e in timeline["events"] if e["kind"] == "text" and e["data"].get("role") not in ("caption", "scene", "mark") and short / 2 <= e["data"].get("height", 0) * scale < tall]
-    open_, found = {e["id"]: e for e in texts}, []
-    while len(found) < min(most, len(shown)):
-        there = [[e for e in open_.values() if e["start"] - 1 <= ms < e["end"]] for ms in shown]
-        # what has just come may still be fading in, or stand in a dissolve
-        letters = [sum(len(e["data"]["text"]) * min(1, 0.2 + (ms - e["start"]) / 600) for e in some) for some, ms in zip(there, shown)]
-        best = int(np.argmax(letters))
-        if sum(len(e["data"]["text"]) for e in there[best]) < 12:
-            break
-        found.append(best)
-        for e in there[best]:
-            del open_[e["id"]]
-    return sorted(found)
+def lone(sounds: list[dict]) -> list[dict]:
+    """Sounds that a viewer notices by themselves: loud ones and those with a second of nothing else around them, and of one that comes again the first."""
+    found, heard = [], set()
+    for n, e in enumerate(sounds):
+        alone = all(abs(e["start"] - o["start"]) > 1000 for o in sounds[max(0, n - 1) : n + 2] if o is not e)
+        if (alone or e["data"].get("level", 0) >= LOUD) and e["data"].get("same") not in heard:
+            found.append(e)
+            heard |= {e["data"]["same"]} if "same" in e["data"] else set()
+    return found
 
 
 def moments(timeline: dict, start: float, end: float) -> int:
@@ -484,7 +462,7 @@ def stands_for(timeline: dict) -> list[float]:
 
 
 def draw(timeline: dict, job: Job, folder: Path) -> list[dict]:
-    """Write the sheets. Returns the index of what each file shows."""
+    """Write the pages of frames and of signs. Returns the index of what each file shows."""
     media, (begin, over) = job.media, job.media.part
     ratio = media.width / media.height
     shots, parts = shots_of(timeline), timeline.get("parts") or []
@@ -496,33 +474,37 @@ def draw(timeline: dict, job: Job, folder: Path) -> list[dict]:
     def shot_at(ms: float) -> int:
         return max(0, int(np.searchsorted(starts, ms + 0.5, side="right")) - 1)
 
-    def store(file: str, start: float, end: float, image, times, part: int | None) -> None:
-        """Draw and write one sheet on a worker. `image` is called there."""
-        row = {"file": file, "kind": "sheets", "start": round(float(start), 1), "end": round(float(end), 1)}
+    def store(kind: str, file: str, start: float, end: float, image, part: int | None, times=()) -> None:
+        """Draw and write one page on a worker. `image` is called there."""
+        row = {"file": file, "kind": kind, "start": round(float(start), 1), "end": round(float(end), 1)}
         row |= {"part": part} if part is not None else {}
-        row |= {"times": [round(float(t), 1) for t in times]}
+        row |= {"times": [round(float(t), 1) for t in times]} if len(times) else {}
         index.append(row)
         work.append(pool.submit(lambda: row.update(tokens=save(image(), folder / file))))
 
-    # What goes where: (file, from when to when, part, frame indexes and how many places wide each is) for every page
+    # What goes where: (file, from when to when, part, frame indexes) for every page
     w, h = slot(ratio, CELL)
     cols, rows = grid(w, h + TILE)
     looks = features(job.scan)
-    pages = []
+    from .signs import board, cut, meet, signs, unread
+    from .text import Reader
+
+    scale = (w - 2) / media.width
+    pages, boards, lettering = [], {}, defaultdict(list)
     per = cols * rows
     for start, end, part in [(begin, over, None)] + [(a, b, n) for n, (a, b) in enumerate(parts)]:
         most = per
         if part is not None or not parts:  # outside an overview
             shown, usual = len(set(views(timeline, start, end)[(starts >= start - 1) & (starts < end - 1)])), ceil(MINUTE * max(1, (end - start) / SHORT))
             most = max(shown, min(8 * per, max(usual, min(2 * usual, moments(timeline, start, end)))))
-        pick = lambda most: choose(timeline, media.times, looks, job.scan.sharp, start, end, most)
-        picked = pick(most)
-        if print_ := small_print(timeline, media.times[picked], (w - 2) / media.width, most // 9):
-            picked = pick(most - 3 * len(print_))  # a large one takes the place of four
-            print_ = small_print(timeline, media.times[picked], (w - 2) / media.width, most // 9)
-        sizes = [2 if n in print_ else 1 for n in range(len(picked))]
+        picked = choose(timeline, media.times, looks, job.scan.sharp, start, end, most)
         head = "sheets/" if part is None else f"parts/{part + 1:02d}-"
-        pages += [(f"{head}{n + 1:02d}.webp", (float(media.times[next(iter(page))]) if n else start, stop), part, page) for n, (page, stop) in enumerate(split_pages(dict(zip(picked, sizes)), cols, rows, media, end))]
+        turns = [start, *media.times[picked[per::per]].tolist(), end]
+        pages += [(f"{head}{n + 1:02d}.webp", turn, part, picked[n * per : (n + 1) * per]) for n, turn in enumerate(pairwise(turns)) if picked]
+        if (part is not None or not parts) and not timeline["source"].get("quick"):
+            boards[part] = f"{head}signs.webp", start, end, [], []
+            for sign in signs(timeline, start, end, scale):
+                lettering[frame_at(media, sign.ms)].append((boards[part][3], sign))
 
     needed: dict[int, list[int]] = defaultdict(list)
     closer: dict[tuple[int, int], list[int]] = {}  # of a page's frame only the box in which something is new
@@ -535,8 +517,7 @@ def draw(timeline: dict, job: Job, folder: Path) -> list[dict]:
     filling: list[dict[int, np.ndarray]] = [{} for _ in pages]
 
     def finish(n: int) -> None:
-        file, (start, stop), part, sizes = pages[n]
-        frames = [*sizes]
+        file, (start, stop), part, frames = pages[n]
         times = media.times[frames]
         cells = []
         for j, i in enumerate(frames):
@@ -546,46 +527,51 @@ def draw(timeline: dict, job: Job, folder: Path) -> list[dict]:
             held, note = after - times[j], ""
             if held >= 5000 and distance(looks[i : frame_at(media, times[j] + held - 1)], looks[i]).max(initial=0) < 2:
                 note = f"held {held / 1000:.0f} s"
-            cells.append(Cell(float(times[j]), filling[n].pop(i), names[k], fresh, ", ".join(["part"] * ((n, i) in closer) + [note] * bool(note)), sizes[i]))
-        wide = columns([c.size for c in cells], cols, rows)
-        store(file, start, stop, lambda: sheet(cells, w, h, wide), times, part)
-        index[-1]["places"] = [[*spot, c.size] for spot, c in zip(arrange([c.size for c in cells], wide), cells)]
+            cells.append(Cell(float(times[j]), filling[n].pop(i), names[k], fresh, ", ".join(["part"] * ((n, i) in closer) + [note] * bool(note))))
+        wide = columns(len(cells), cols, rows)
+        store("sheets", file, start, stop, lambda: sheet(cells, w, h, wide), part, times)
+        index[-1]["places"] = [[j % wide, j // wide, 1] for j in range(len(cells))]
         if boxes := [[round(float(media.times[i]), 1), *closer[n, i]] for i in frames if (n, i) in closer]:
             index[-1]["closer"] = boxes
 
     widths: dict[int, set[int | None]] = defaultdict(set)
-    for i, size in (row for page in pages for row in page[3].items()):
-        widths[i].add(size * w - 2)
-    for _, i in closer:
+    for i in needed:
+        widths[i].add(w - 2)
+    searched: dict[int, tuple[int | None, float]] = {}  # frames in which unread print is looked for: of which part, and when the one before it is
+    for part in boards:
+        before, last = -1.0, None
+        for i in sorted({i for page in pages if page[2] == part for i in page[3]}):
+            if last is None or distance(looks[i : i + 1], looks[last])[0] >= 2:
+                searched[i], before, last = (part, before), float(media.times[i]), i
+    for i in (*lettering, *searched, *(i for _, i in closer)):
         widths[i].add(None)
-    from .models import THREADS  # here, because `look` needs no model
+    from .models import THREADS, Missing  # here, because `look` needs no model
 
+    reader = Reader()
     with ThreadPoolExecutor(max(3, THREADS)) as pool:
         for f in media.frames(pick=widths):
+            if f.index in searched:
+                part, before = searched[f.index]
+                with suppress(Missing):  # the warning of the text stage says so
+                    for sign in unread(reader, f.image[None], float(media.times[f.index]), timeline, scale):
+                        meet(boards[part][4], sign, cut(f.image[None], sign).copy(), before)
+            for pieces, sign in lettering.get(f.index, ()):
+                pieces.append((sign, cut(f.image[None], sign).copy()))
             for n in needed[f.index]:
                 x, y, wide, high = closer.get((n, f.index), (0, 0, 0, 0))
-                size = pages[n][3][f.index]
-                filling[n][f.index] = shrink(f.image[None][y : y + high, x : x + wide], size * w - 2, size * h).copy() if wide else f.image[size * w - 2]
+                filling[n][f.index] = shrink(f.image[None][y : y + high, x : x + wide], w - 2, h).copy() if wide else f.image[w - 2]
                 if len(filling[n]) == len(pages[n][3]):
                     finish(n)
         for n, got in enumerate(filling):
             if got:  # the file ends early or has a broken frame: show what there is
-                pages[n] = (*pages[n][:3], {i: pages[n][3][i] for i in sorted(got)})
+                pages[n] = (*pages[n][:3], sorted(got))
                 finish(n)
+        for part, (file, start, end, pieces, seen) in boards.items():
+            if image := board(pieces + seen):
+                store("signs", file, start, end, lambda image=image: image, part)
         for picture in work:
             picture.result()
-    return sorted(index, key=lambda p: (p.get("part", -1), p["start"]))
-
-
-def split_pages(sizes: dict[int, int], cols: int, rows: int, media: Media, end: float) -> list[tuple[dict[int, int], float]]:
-    """Frames and their sizes by the page, each page with the moment the next one takes over."""
-    found: list[dict[int, int]] = []
-    for i, size in sizes.items():
-        here = [*found[-1].values(), size] if found else []
-        if not here or max(r + n for (_, r), n in zip(arrange(here, cols), here)) > rows:
-            found.append({})
-        found[-1][i] = size
-    return [(page, float(media.times[next(iter(after))]) if after else end) for page, after in zip(found, [*found[1:], None])]
+    return sorted(index, key=lambda p: (p["kind"] == "signs", p.get("part", -1), p["start"]))
 
 
 def frame_at(media: Media, ms: float) -> int:
