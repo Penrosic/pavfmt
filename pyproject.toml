@@ -20,7 +20,7 @@ dependencies = [
 pavfmt = "pavfmt.cli:main"
 
 [dependency-groups]
-dev = ["pytest", "scipy>=1.13"]
+dev = ["pytest", "pytest-xdist", "scipy>=1.13"]
 
 [build-system]
 requires = ["uv_build"]
