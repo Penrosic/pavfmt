@@ -67,7 +67,7 @@ def spoken_and_shown(role, gaps):
 
 
 def test_a_row_of_strokes_is_held_against_its_nearest_stroke():
-    row = Event("sound", "effect", 1000, 4000, 0.9, 5, "", {"shape": "impact", "onset": 1000.0, "times": [1000, 2000, 3000, 3900]}, "e1")
+    row = Event("sound", "effect", 1000, 4000, 0.9, 5, "", {"shape": "impact", "onset": 1000.0, "strokes": [1000, 2000, 3000, 3900]}, "e1")
     ((link,),) = [pair_effects([row, Event("picture", "cut", 2960, 2960, 1, 16, "", {}, "c1")], 5)]
     assert (link["picture"], link["offset"]) == ("c1", 40)
 

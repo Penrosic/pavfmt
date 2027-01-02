@@ -67,7 +67,7 @@ def pair_effects(events: list[Event], length: float) -> list[dict]:
         shape = sound.data.get("shape", "other")
         point = POINT.get(shape, "onset")
         at = sound.data.get(point, sound.end if point == "end" else sound.start)
-        if row := sound.data.get("times"):
+        if row := sound.data.get("strokes"):
             at = min(row, key=lambda ms: min((abs(ms - t) for t in times), default=0))
         taste = UNLIKELY.get(shape, {})
         rated = []

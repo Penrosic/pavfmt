@@ -1159,7 +1159,7 @@ def run(job: Job) -> None:
     for f in kept:
         data = {"shape": f["shape"], "onset": round(f["start"], 1), "peak": round(f["peak"], 1), "level": round(f["level"], 1), "pan": f["pan"]} | ({"band": f["band"]} if f["shape"] == "other" else {}) | ({"sudden": True} if f["hit"] and f["shape"] == "other" else {})
         if row := f.get("times"):
-            data |= {"times": [round(t) for t in row], "count": len(row), "every": round(float(np.median(np.diff(row))))}
+            data |= {"strokes": [round(t) for t in row], "count": len(row), "every": round(float(np.median(np.diff(row))))}
         add("effect", f["start"], f["end"], min(f["sure"], 0.5) if f["doubt"] else 0.5 if f["towers"] else f["sure"], 5 if f["hit"] else 25, "sound over its bed", **data, **{k: f[k] for k in ("steady", "earlier", "same", "names") if f.get(k)})
     hidden = [f for f in found if f["hidden"]]
     much = [name for name, kind in (("the words", "word"), ("the music", "music")) if sum(e.end - e.start for e in job.of(kind)) > job.media.duration_ms / 4]

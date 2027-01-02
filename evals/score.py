@@ -400,8 +400,8 @@ def compare(kind, a, b, more, count):
 
 def strokes(e: dict) -> list[dict]:
     """A row of strokes as so many events: a line that claims 45 is right or wrong 45 times."""
-    times = e.get("data", {}).get("times")
-    return [e] if not times else [{**e, "id": f"{e.get('id')}.{n}" if n else e.get("id"), "start": t, "end": t + e["end"] - times[-1]} for n, t in enumerate(times)]
+    row = e.get("data", {}).get("strokes")
+    return [e] if not row else [{**e, "id": f"{e.get('id')}.{n}" if n else e.get("id"), "start": t, "end": t + e["end"] - row[-1]} for n, t in enumerate(row)]
 
 
 def overlap(a, b):

@@ -189,12 +189,15 @@ def test_the_overview_leaves_out_captions_and_joins_what_comes_at_once():
 
 def test_a_row_of_strokes_is_one_line_and_tells_where_it_breaks():
     times = [*range(1000, 3000, 370), *range(4000, 6000, 370)]
-    row = event("effect", 1000, 5900, "sound", shape="other", band=[200, 5000], level=14, times=times, count=len(times), every=370)
+    row = event("effect", 1000, 5900, "sound", shape="other", band=[200, 5000], level=14, strokes=times, count=len(times), every=370)
     assert brief.tell(row) == "the same short sound of 200 to 5000 Hz 12 times, every 0.37 s, not heard 2.85-4.00, 14 dB over the rest"
-    made = timeline([event("shot", 0, 8000, id="S01", n=1), row], 8000)
-    assert "12 times, every 0.37 s, not heard 2.85-4.00, 14 dB over the rest, here at 1.37 1.74 2.11" in brief.around(made, 1300, 2200)
+    swing = event("move", 1200, 2400, id="swing", box_from=[0, 0, 40, 40], box_to=[90, 0, 40, 40], ease="linear", times=3)  # of a movement `times` is how often
+    made = timeline([event("shot", 0, 8000, id="S01", n=1), row, swing], 8000)
+    near = brief.around(made, 1300, 2200)
+    assert "12 times, every 0.37 s, not heard 2.85-4.00, 14 dB over the rest, here at 1.37 1.74 2.11" in near and "3 times" in near
     bang = event("effect", 7000, 7100, "sound", id="bang", shape="impact", level=20)
     assert "2 sound effects, one of them a row of 12 strokes" in brief.render(timeline([event("shot", 0, 8000, id="S01", n=1), row, bang], 8000), [])
+    assert "1 sound effect, a row of 12 strokes" in brief.render(timeline([event("shot", 0, 8000, id="S01", n=1), row], 8000), [])
     assert "1.00-5.90 the same short sound" in brief.render(timeline([event("shot", 0, 8000, id="S01", n=1), row], 8000), [])
 
 

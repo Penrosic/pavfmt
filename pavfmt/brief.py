@@ -284,7 +284,7 @@ def tell(e: dict, link: str = "", where=box, way=way) -> str:
         parts.append(f"music: {PARTS.get(d.get('label'), d.get('label', 'new section'))}" + (f", {d['level']:+.0f} dB" if abs(d.get("level") or 0) >= 0.5 else ""))
     elif kind == "effect":
         name = d.get("shape", "other")
-        if row := d.get("times"):
+        if row := d.get("strokes"):
             breaks = [f"{clock(a)}-{clock(b)}" for a, b in pairwise(row) if b - a > 1.8 * d["every"]]
             name = f"the same {'short sound of ' + '{} to {} Hz'.format(*d['band']) if name == 'other' and 'band' in d else name} {d['count']} times, every {d['every'] / 1000:.2f} s"
             name += f", not heard {', '.join(breaks[:4])}{' and more' * (len(breaks) > 4)}" if breaks else ""
@@ -837,8 +837,8 @@ class Brief:
         hidden = self.left_out["effect"]
         told = [e for e in self.of("effect") if e not in hidden]
         loose = [e for e in told if (link := self.links.get(e["id"])) and link.get("conf", 1) >= 0.25 and self.by_luck(link)]
-        rows = [str(e["data"]["count"]) for e in told if "times" in e["data"]]
-        line = counted(told, "sound effect") + (f", {'one' if len(rows) == 1 else len(rows)} of them a row of {listed(rows)} strokes" if rows else "")
+        rows = [str(e["data"]["count"]) for e in told if "strokes" in e["data"]]
+        line = counted(told, "sound effect") + (f", {'' if len(told) == 1 else 'one of them ' if len(rows) == 1 else f'{len(rows)} of them '}a row of {listed(rows)} strokes" if rows else "")
         line += ", not counting soft ones under words or music" * any(e["track"] == "sound" for e in self.of("gap"))
         line += f"; {len(hidden)} more under words or music, mostly only these: `pavfmt find PACK --kind effect`" * bool(hidden)
         return line + (f"; {len(loose)} close to what appears or moves, often by chance: `pavfmt at PACK {clock(loose[0]['start'])}`" if loose else "")
@@ -1868,7 +1868,7 @@ def around(timeline: dict, start: float, end: float, heard: bool = False, findin
             continue
         err = f" ±{e['err']:.0f} ms" if e.get("err", 0) >= 50 else ""
         told = b.sentence(e) if e["kind"] == "speech" and not moment else b.told(b.known(e)) + _numbers(e["data"])
-        if here := [clock(t) for t in e["data"].get("times", ()) if start - slack <= t <= end + slack]:
+        if here := [clock(t) for t in e["data"].get("strokes", ()) if start - slack <= t <= end + slack]:
             told += f", here at {' '.join(here[:40])}"
         track = "" if told.startswith(e["track"]) else f"{e['track']}: "
         now_clock = on_clock(e["start"])
