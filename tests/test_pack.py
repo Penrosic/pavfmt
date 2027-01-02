@@ -276,8 +276,72 @@ def test_pack_pictures_are_small_enough_and_show_the_cut(pack):
         assert sheets.tokens(*Image.open(file).size) == p["tokens"]
         assert sheets.fits(*Image.open(file).size)
     first = next(p for p in pack.timeline["pictures"] if p["kind"] == "sheets")
-    assert 0 in first["times"] and 1000 in first["times"]
+    assert 300 <= first["times"][0] < 1000 <= min(t for t in first["times"] if t >= 1000) <= 1900, "each shot is shown once it has settled"
     assert sum(1400 <= t <= 2040 for t in first["times"]) >= 2, "the sliding bar needs more than one frame"
+
+
+def test_accents_are_no_boxes_on_the_sheets(monkeypatch):
+    boxes = lambda text: [bytes(sheets.font(20, text).getmask(c)) for c in ("\uffff", *text)]
+    for text in ("señor, ¿qué?", "für 5 €", "a — b", "Łódź"):
+        box, *drawn = boxes(text)
+        assert box not in drawn, text
+    monkeypatch.setattr(sheets, "FONTS", {})
+    sheets.font.cache_clear()
+    assert sheets.readable("señor é") == "senor e" and sheets.readable("plain “text”…") == "plain “text”…"
+    sheets.font.cache_clear()
+
+
+def test_what_is_new_on_a_still_screen_is_shown_enlarged():
+    def screen(*blocks, by=30):
+        made = np.zeros(240 + 120, np.float32)
+        made[list(blocks)] = by
+        return made
+
+    news = lambda *frames: sheets.news(np.stack(frames), 1920, 1080)
+    typed = screen(129, 130, 149, 150)
+    x, y, w, h = news(screen(), typed)[1]
+    assert x <= 9 * 96 and x + w >= 11 * 96 and y <= 6 * 90 and y + h >= 8 * 90 and 600 < w < 800 and abs(w / h - 16 / 9) < 0.01
+    pointer = typed.copy()
+    pointer[5] = 5
+    assert news(screen(), pointer) == {1: [x, y, w, h]}
+    assert news(screen(), screen(*range(150))) == news(screen(), screen()) == {}  # it scrolls, or nothing is new
+    assert news(screen(), screen(0))[1][:2] == [0, 0]
+    both = news(screen(), typed, typed + screen(133, 153))  # two fields of one dialog: the same part for both
+    assert both[1] == both[2] and both[1][0] + both[1][2] >= 14 * 96
+    apart = news(screen(), screen(0), screen(0, 239))
+    assert apart[1][:2] == [0, 0] and apart[2][0] > 1000
+
+
+def test_the_brief_says_what_an_enlarged_part_is():
+    page = {"file": "sheets/01.webp", "kind": "sheets", "start": 0, "end": 3000, "tokens": 900}
+    told = lambda **more: brief.render(timeline(SHOTS, pictures=[page | more]), [])
+    assert "“part”: only where something is new, enlarged. 900 tokens" in told(closer=[[1500.0, 1, 2, 3, 4]]) and "“part”" not in told()
+
+
+def test_a_view_that_comes_back_in_a_long_talk_takes_no_new_frame():
+    times, looks = np.arange(0, 180_000, 200.0), np.zeros((900, 40), np.float32)
+    shots = [event("shot", t, t + 10_000, id=f"S{n}", n=n, setup=1 + n % 2) for n, t in enumerate(range(0, 180_000, 10_000), 1)]
+    for n in range(0, 18, 2):
+        looks[50 * n : 50 * n + 50] = 90  # the other camera
+    looks[620:640, :20] = 200  # once somebody gets up
+    pick = lambda end: times[sheets.choose(timeline(shots, 180_000), times, looks, np.ones(900), 0, end, 60)]
+    assert len(pick(180_000)) == 3 and any(124_000 <= ms < 128_000 for ms in pick(180_000))
+    assert len(pick(60_000)) == 6  # a short one shows each shot
+
+
+def test_large_frames_take_two_by_two_places_and_the_rest_fills_up():
+    assert sheets.arrange([1] * 5, 3) == [(0, 0), (1, 0), (2, 0), (0, 1), (1, 1)]
+    assert sheets.arrange([1, 2, 1, 1], 3) == [(0, 0), (1, 0), (0, 1), (0, 2)]
+
+
+def test_small_print_is_shown_large_once():
+    sign = lambda a, b, height, role="title": event("text", a, b, "text", id=f"t{a}{height}", text="ATTEMPT 3 OF 6", role=role, height=height)
+    shown = np.array([0, 1000, 2000, 3000.0])
+    which = lambda *texts, most=4: sheets.small_print(timeline(list(texts)), shown, 0.25, most)
+    assert which(sign(500, 2500, 24)) == [1]  # 6 px on a small frame, 12 on a large one
+    assert which(sign(500, 2500, 60)) == which(sign(500, 2500, 8)) == which(sign(500, 2500, 24, "scene")) == []  # large enough, hopeless, or no title
+    assert which(sign(900, 2500, 24)) == [2]  # not while it fades in
+    assert which(sign(0, 500, 24), sign(1900, 2500, 24), sign(2900, 3100, 24)) == [0, 2, 3]
 
 
 def test_noise_stays_under_the_size_limit(tmp_path):

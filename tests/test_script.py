@@ -231,23 +231,6 @@ def test_what_a_script_adds_and_what_it_leaves_out_are_told_apart():
     assert lines == ["a.txt was read as a script. 29% of it is said in this part, and its spelling is used now."]  # the rest may be said outside of the part
 
 
-def test_the_words_under_the_frames_of_a_finished_page_are_written_again(tmp_path):
-    from PIL import Image
-
-    from pavfmt import sheets
-
-    w, h, cols, _ = sheets.plan(180 / 320, said=True)
-    source = {"width": 180, "height": 320}
-    before, after = ({"source": source, "events": [e.to_json() for e in spoken(("V1", text))]} for text in ("one kettle two", "one Kettleby two"))
-    cells = [sheets.Cell(ms, sheets.np.full((h, w, 3), 90, "uint8"), 1) for ms in (0, 300, 600)]
-    page = sheets.sheet(cells, w, h, cols, sheets.Track(before, None, 1), 900)
-    sheets.save(page, tmp_path / "01.webp")
-    after["pictures"] = [{"file": "01.webp", "kind": "sheets", "start": 0, "end": 900, "times": [0, 300, 600]}]
-    sheets.respell(tmp_path, before, after)
-    now, wanted = (sheets.np.asarray(image.convert("RGB")).astype(int) for image in (Image.open(tmp_path / "01.webp"), sheets.sheet(cells, w, h, cols, sheets.Track(after, None, 1), 900)))
-    assert abs(now - wanted).max() < 60 and abs(sheets.np.asarray(page).astype(int) - wanted).max() > 150
-
-
 def test_words_that_are_a_little_alike_in_stretches_that_are_not_are_left():
     """Nothing in the middle is the same, and the recogniser was unsure of all of it."""
     begin, end = "Welcome to the show where we talk about boats and trains.", "That is all we have for you today."

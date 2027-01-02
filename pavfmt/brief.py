@@ -761,13 +761,15 @@ class Brief:
         for kind, group in groups.items():
             first, last = group[0]["file"], group[-1]["file"]
             name = first if len(group) == 1 else f"{first} to {last.split('/')[-1]}"
-            rows.append(f"- {name}: {about[kind]}. {max(p['tokens'] for p in group):,} tokens{' each' if len(group) > 1 else ''}")
+            part = " “part”: only where something is new, enlarged." * any("closer" in p for p in group)
+            rows.append(f"- {name}: {about[kind]}.{part} {max(p['tokens'] for p in group):,} tokens{' each' if len(group) > 1 else ''}")
         from .doubts import offer
 
         rows += [f"- {doubts}"] if not self.is_part and (doubts := offer(self.timeline)) else []
         return "\n".join(rows)
 
     is_part = overview = only = False
+    body = ""  # what is told of the shots, to explain only what comes up there
 
     # Timeline
 

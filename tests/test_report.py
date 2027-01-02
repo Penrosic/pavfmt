@@ -26,15 +26,13 @@ def read(folder) -> tuple[str, dict]:
 
 
 @pytest.mark.parametrize("size", [(1920, 1080), (1080, 1920), (1920, 804), (320, 240), (90, 160)])
-@pytest.mark.parametrize("said", [True, False])
-def test_every_frame_comes_back_from_its_sheet_without_what_is_written_around_it(size, said):
-    w, h, cols, _ = sheets.plan(size[0] / size[1], said)
-    shades = [40 + 20 * n for n in range(cols + 2)]
-    track = sheets.Track(timeline([event("word", 0, 300, text="hello")]), np.zeros(1), 16000) if said else None
-    small = [sheets.shrink(np.full((size[1], size[0], 3), s, np.uint8), w - 2, h) for s in shades]
-    page = sheets.sheet([sheets.Cell(100.0 * n, image, n) for n, image in enumerate(small)], w, h, cols, track, 3000)
-    for n, shade in enumerate(shades):
-        found = np.asarray(sheets.cell(page, n, size, said))
+def test_every_frame_comes_back_from_its_sheet_without_what_is_written_around_it(size):
+    w, h = sheets.slot(size[0] / size[1], sheets.CELL)
+    shades, sizes = [40 + 20 * n for n in range(8)], [1, 1, 2, 1, 1, 1, 2, 1]
+    small = [sheets.shrink(np.full((size[1], size[0], 3), s, np.uint8), places * w - 2, places * (h + sheets.TILE) - sheets.TILE) for s, places in zip(shades, sizes)]
+    page = sheets.sheet([sheets.Cell(100.0 * n, image, n, size=places) for n, (image, places) in enumerate(zip(small, sizes))], w, h, 4)
+    for spot, places, shade in zip(sheets.arrange(sizes, 4), sizes, shades):
+        found = np.asarray(sheets.cell(page, (*spot, places), size))
         assert (found == shade).all() and abs(found.shape[1] / found.shape[0] - size[0] / size[1]) < 0.05
 
 
@@ -110,7 +108,7 @@ def test_the_command_writes_one_file_that_finds_the_video_beside_the_pack(video,
     assert str(pack.folder / "report.html") in out and "pavfmt note PACK" in out and "nothing has to be copied" in out and len(text) < 5_000_000
     assert data["src"] == ["../two%20shots.mp4", "two%20shots.mp4"] and [s["id"] for s in data["shots"]] == ["S01", "S02"]
     times = [ms for ms, _ in data["frames"]]
-    assert times == sorted(times) and {0, 1000} <= set(times)
+    assert times == sorted(times) and {ms < 1000 for ms in times} == {True, False}
     assert Image.open(io.BytesIO(base64.b64decode(data["frames"][0][1]))).getpixel((20, 20)) == pytest.approx((90, 90, 90), abs=6)
     wave = np.frombuffer(base64.b64decode(data["wave"]), np.uint8)
     assert wave[: len(wave) // 3 - 5].max() < 40 and wave[len(wave) // 2 :].min() > 150
@@ -132,10 +130,10 @@ def test_a_video_on_another_drive_is_named_in_full():
 
 def test_a_very_long_video_keeps_a_frame_of_every_shot_first(monkeypatch, tmp_path):
     monkeypatch.setattr(report, "MOST", 4)
-    w, h, cols, _ = sheets.plan(180 / 320, False)
+    w, h = sheets.slot(180 / 320, sheets.CELL)
     times = [0, 200, 400, 600, 1000, 1400]
-    page = sheets.sheet([sheets.Cell(ms, np.zeros((h, w - 2, 3), np.uint8), 1) for ms in times], w, h, cols)
+    page = sheets.sheet([sheets.Cell(ms, np.zeros((h, w - 2, 3), np.uint8), 1) for ms in times], w, h, 6)
     sheets.save(page, tmp_path / "sheets/01.webp")
-    made = timeline(SHOTS, pictures=[{"file": "sheets/01.webp", "kind": "sheets", "start": 0, "end": 3000, "times": times}])
+    made = timeline(SHOTS, pictures=[{"file": "sheets/01.webp", "kind": "sheets", "start": 0, "end": 3000, "times": times, "places": [[n, 0, 1] for n in range(6)], "closer": [[1400, 0, 0, 90, 160]]}])
     found = [ms for ms, _ in report.frames(Pack(tmp_path, made))]
     assert len(found) == 4 and {0, 1000} <= set(found)

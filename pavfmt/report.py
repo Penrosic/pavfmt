@@ -118,20 +118,20 @@ def frames(pack: Pack) -> list[list]:
     timeline, starts = pack.timeline, [s["start"] for s in Brief(pack.timeline, [], FULL, 0, pack.timeline["source"]["duration"]).shots]
     parts = bool(timeline.get("parts"))
     pages = [p for p in timeline.get("pictures", []) if p["kind"] == "sheets" and ("part" in p) == parts and (pack.folder / p["file"]).is_file()]
-    cells = sorted((ms, n, i) for n, p in enumerate(pages) for i, ms in enumerate(p["times"]))
+    parts_only = [{ms for ms, *_ in p.get("closer", ())} for p in pages]  # not all of the picture is there
+    cells = sorted((ms, n, i) for n, p in enumerate(pages) if "places" in p for i, ms in enumerate(p["times"]) if ms not in parts_only[n])
     first = [next(group) for _, group in groupby(cells, key=lambda c: bisect_right(starts, c[0] + 1))]
     evenly = lambda some, most: some if len(some) <= most else [some[i] for i in np.linspace(0, len(some) - 1, most).astype(int)] if most > 0 else []
     kept = evenly(first, MOST)
     kept += evenly([c for c in cells if c not in first], MOST - len(kept))
     size = timeline["source"]["width"], timeline["source"]["height"]
-    said = timeline["source"]["sound"] and any(e["kind"] == "word" for e in timeline["events"])
 
     def cut(n: int) -> list[list]:
         found = []
         with Image.open(pack.folder / pages[n]["file"]) as sheet:
             for ms, _, i in (c for c in kept if c[1] == n):
                 out = io.BytesIO()
-                sheets.cell(sheet, i, size, said).save(out, "webp", method=2, quality=78)
+                sheets.cell(sheet, pages[n]["places"][i], size).save(out, "webp", method=2, quality=78)
                 found.append([ms, base64.b64encode(out.getvalue()).decode()])
         return found
 

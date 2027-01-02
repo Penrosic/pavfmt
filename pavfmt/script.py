@@ -20,7 +20,6 @@ from .brief import clock, listed, many
 from .captions import SIGN, SIGNS, STOPS, Unit, joined, letters, misheard, ordered, rebuilt, reworded, sound, units, unsure
 from .core import Event, Job
 from .pack import Pack, number, write
-from .sheets import respell
 
 FOLDER, TYPED = "words", "typed.txt"  # where a pack keeps what it was given, and what was typed into the command
 RUN, FITS = 3, 0.25  # words in a row that count as the same text, and the least share of the letters of the shorter one, script or voice, that must lie in such runs
@@ -108,9 +107,7 @@ def words(pack: Pack, files: list[str], sure: bool = False) -> str:
         typed_before = told[name]["lines"] if name == TYPED and name in told else []
         told[name] = {"file": name, "lines": list(dict.fromkeys([*typed_before, *lines]))}
     save(pack.folder, files)
-    before = dict(timeline)
     timeline |= {"events": [e.to_json() for e in numbered(events)], "words": list(told.values())}
-    respell(pack.folder, before, timeline)
     pack.save()
     return "\n".join([*(line for name in texts for line in told[name]["lines"]), *renewed(pack)])
 
