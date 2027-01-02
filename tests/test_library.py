@@ -63,6 +63,20 @@ def test_many_new_videos_are_listed_with_their_price_before_any_is_measured(film
     assert not asked and "Nothing was measured now" in capsys.readouterr().out  # few, but long
 
 
+def test_a_folder_in_which_every_video_was_exported_anew_is_no_dead_end(films, capsys, monkeypatch):
+    folder, asked = films
+    monkeypatch.setattr(library, "FEW", 1)
+    main([str(folder), "--all"])
+    for name in ("b.mp4", "deep/a b.MOV"):
+        (folder / name).write_bytes(b"another film " + name.encode())
+    asked.clear()
+    main([str(folder)])
+    told = capsys.readouterr().out.split("Nothing was measured now.")[-2:]
+    assert "b.mp4" in told[-1] and "--all" in told[-1] and not asked  # what it costs, and the line that does it
+    main([str(folder), "--all"])
+    assert {"b.mp4", "a b.MOV"} <= set(asked) and "begins “Hello there”" in capsys.readouterr().out
+
+
 def test_packs_may_go_to_another_folder_under_the_same_names(films, tmp_path_factory, capsys):
     folder, out = films[0], tmp_path_factory.mktemp("out")
     main([str(folder), "--out", str(out)])

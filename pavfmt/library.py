@@ -177,7 +177,8 @@ def make(folder: Path, out: Path | None = None, again: bool = False, quick: bool
     todo = [v for v in videos if again or not Pack.kept(folder_for(v, place[v]), v, quick=quick)]
     lengths = {v: length(v) for v in todo}
     if not everything and (len(todo) > FEW or sum(lengths.values()) > SOON):
-        there = overview(*shelf(out or folder), out or folder) + "\n\n" if len(todo) < len(videos) or packs else ""
+        old = {folder_for(v, place[v]) for v in todo}  # packs of videos that are measured again: nothing to show of them
+        there = overview(*shelf(out or folder), out or folder) + "\n\n" if len(todo) < len(videos) or any(p not in old for p in packs) else ""
         return there + priced(lengths, folder, quick)
     if todo:
         say(f"{many(len(videos), 'video')}, {len(videos) - len(todo)} done before. {lasts(sum(lengths.values()))} of video to measure, which takes {'a part of that' if quick else 'one to two times as long'}. Stop and start again at will.")
