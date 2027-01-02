@@ -46,7 +46,7 @@ def test_each_doubt_has_a_number_that_stays_and_a_question(open_):
 def test_a_yes_to_a_move_makes_its_way_sure_but_not_how_far(open_):
     doubts.answer(open_, ["3 yes"], "haiku")
     text = (open_.folder / "brief.md").read_text("utf-8")
-    assert "camera tilts up" in text and "tilts up?" not in text and "220 px" not in text
+    assert "camera tilts up" in text and "goes up?" not in text and "220 px" not in text
 
 
 def test_a_change_in_one_corner_is_shown_larger(open_):
@@ -74,7 +74,7 @@ def test_a_no_to_a_cut_joins_its_shots_and_leaves_their_names(open_):
 def test_a_no_and_a_yes_to_a_sound_count_only_from_a_reader_that_misses_little(open_):
     told = doubts.answer(open_, ["1 5 yes, rest no"], "haiku")
     assert told.startswith("1 settled: 1 yes.") and "5, 2, 3 and 4 keep their `?`" in told
-    assert "tilts up?" in (open_.folder / "brief.md").read_text("utf-8")
+    assert "goes up?" in (open_.folder / "brief.md").read_text("utf-8")
     assert doubts.answer(open_, ["5 yes, rest no"], "opus").startswith("4 settled: 5 yes, 2 no, 3 no and 4 no.")
     found = Pack(open_.folder).timeline
     assert not any(e["kind"] in ("camera", "text") for e in found["events"]) and [a["by"] for a in found["answers"]] == ["haiku", *["opus"] * 4]

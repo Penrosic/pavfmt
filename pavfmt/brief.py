@@ -53,6 +53,12 @@ MOVES = {
     "rotate": "picture turns",
     "shake": "picture shakes",
 }
+WAYS = {  # where the view goes, whatever moves it
+    **{move: move.split("_")[-1] for move in ("pan_left", "left", "pan_right", "right", "tilt_up", "up", "tilt_down", "down")},
+    **dict.fromkeys(("zoom_in", "forward"), "closer"),
+    **dict.fromkeys(("zoom_out", "back"), "further away"),
+}
+AGAINST = {"left": "right", "up": "down", "closer": "further away"}
 ACROSS = ("camera", "music", "section", "ambience", "duck", "silence")  # kinds that may run over many shots
 SIGNS = {  # how somebody's name is known
     **dict.fromkeys(("plate", "series", "role"), "name plate"),
@@ -104,6 +110,12 @@ def box(b: list[float]) -> str:
 
 def listed(words: list[str]) -> str:
     return " and ".join(filter(None, [", ".join(words[:-1]), words[-1]]))
+
+
+def said(moves: list[str], goes: str, turns: str) -> list[str]:
+    """Camera moves in words that hold whatever moves the view: where it goes, and that it turns."""
+    ways = list(dict.fromkeys(WAYS[move] for move in moves if move in WAYS))
+    return ([f"{goes} {listed(ways)}"] if ways else []) + ([turns] if "rotate" in moves else [])
 
 
 def many(n: int, one: str, more: str | None = None) -> str:
@@ -532,6 +544,8 @@ class Brief:
 
     def plain(self, e: dict, link: str = "") -> str:
         """An event for reading: places in words, without what says nothing. `at` has the numbers."""
+        if e["kind"] == "camera" and e["data"]["move"] != "shake" and doubt(e):
+            return self.guessed([e])
         d = dict(e["data"])
         if d.get("ease") == "too short to tell":
             del d["ease"]
@@ -902,30 +916,58 @@ class Brief:
             if trait in ("nothing moves", "camera still") and any(not self.faint(e) for e in self.within(shot, *("camera", "move") if key == "movement" else ("camera",))):
                 trait = ""  # what does move is told below
             found += [trait] if trait and trait != usual else ["camera not judged"] if usual and key == "camera" and not trait and "starts" not in d and not self.within(shot, "camera") else []
-        events = self.within(shot, "camera", "move", "appear", "vanish", "change", "freeze", "speed", "flash")
+        phrases, silent = self.view([e for e in self.within(shot, "camera") if e["data"]["move"] != "shake"])
+        events = [e for e in self.within(shot, "camera", "move", "appear", "vanish", "change", "freeze", "speed", "flash") if e["id"] not in silent]
         events += [e for e in self.within(shot, "transition") if not e["start"] - 1 <= shot["start"] <= e["end"] + 1 and e["data"].get("type", "").startswith("fade")]
         things = sorted(self.tidy([e for e in events if not self.faint(e)]), key=self.notice, reverse=True)
         clear = sum(self.notice(e) >= CLEAR for e in things)  # equals are not cut in the middle
         keep = [e for e in things if self.notice(e) >= SEEN][: (1, 3, max(5, min(clear, 12)), max(5, min(clear, 16)))[self.detail]]
-        guesses = sorted((e for e in keep if e["kind"] == "camera" and e.get("conf", 1) < UNSURE), key=lambda e: e["start"])
-        groups: list[list[dict]] = []
-        for e in guesses:
-            if groups and e["start"] < max(g["end"] for g in groups[-1]):
-                groups[-1].append(e)
-            else:
-                groups.append([e])
-        groups = [g for g in groups if len(g) > 1]  # at one time: which way it goes is then not known
-        guesses = [e for g in groups for e in g]
-        keep = [e for e in keep if e not in guesses]
-        told = [(e["start"], self.when(e, shot) + self.plain(e)) for e in keep]
-        for g in groups:
-            ways = list(dict.fromkeys(MOVES[e["data"]["move"]].replace("camera ", "").replace("picture ", "").replace("zoom", "zooms") for e in g))
-            how = f"{', '.join(ways[:-1])}{' or ' * (len(ways) > 1)}{ways[-1]}?" if len(ways) < 4 else "moves, how is not sure"
-            told.append((g[0]["start"], f"{clock(g[0]['start'])}-{clock(max(e['end'] for e in g))} camera {how}"))
-        found += self.wobble(events) + [row for _, row in sorted(told)]
-        if rest := len(things) - len(keep) - len(guesses):
+        found += self.wobble(events) + [self.when(e, shot) + (phrases.get(e["id"]) or self.plain(e)) for e in sorted(keep, key=lambda e: e["start"])]
+        if rest := len(things) - len(keep):
             found.append(many(rest, "smaller movement"))
         return found
+
+    def view(self, moves: list[dict]) -> tuple[dict[str, str], set[str]]:
+        """Camera moves that go on together as one phrase, by the id of the largest, and the ids of those that are told with it or not at all.
+
+        One by one, the little way aside that comes with a zoom reads as a pan. What is sure and what is not never share a phrase.
+        """
+        size = {e["id"]: self.reach(e) for e in moves}
+        together: list[list[dict]] = []
+        for e in sorted(moves, key=lambda e: size[e["id"]] or 0, reverse=True):
+            shared = lambda o: min(e["end"], o["end"]) - max(e["start"], o["start"])
+            near = [g for g in together if shared(g[0]) > 0.4 * min(e["end"] - e["start"], g[0]["end"] - g[0]["start"])]
+            little = lambda g: size[e["id"]] is not None and size[e["id"]] < 0.5 * (size[g[0]["id"]] or 0)
+            home = next((g for g in near if little(g) or bool(doubt(g[0])) == bool(doubt(e))), None)
+            home.append(e) if home else together.append([e])
+        phrases, silent = {}, set()
+        for first, *others in together:
+            large = [e for e in others if size[e["id"]] is None or size[e["id"]] >= 0.5 * (size[first["id"]] or 0)]
+            silent |= {e["id"] for e in others}
+            if doubt(first):
+                phrases[first["id"]] = self.guessed([first, *large])
+            else:
+                words = [self.plain(first)] + [self.plain(e).removeprefix("camera ").split(",")[0] for e in large]
+                aside = [e["data"]["move"] for e in others if e not in large and not doubt(e) and size[e["id"]] >= 0.1 * size[first["id"]]]
+                phrases[first["id"]] = listed(words) + "".join(f", {way}" for way in said(aside, "drifting", "turning a little"))
+        return phrases, silent
+
+    @staticmethod
+    def guessed(moves: list[dict]) -> str:
+        """Unsure camera moves name only where the view goes: whether the camera turns or travels is what is known least."""
+        ways = [e["data"]["move"] for e in moves]
+        if any(AGAINST.get(WAYS.get(way)) == WAYS.get(other, "") for way in ways for other in ways):
+            return "the view moves, how is not sure"
+        other = moves[0]["data"].get("or") if len(moves) == 1 else None
+        return f"the view {' and '.join(said(ways, 'goes', 'turns'))}?" + (f" (or {other})" if other and other != "a zoom" else "")
+
+    def reach(self, e: dict) -> float | None:
+        """How far a camera move carries the picture where that is most, in px. None where nobody measured it."""
+        d, width = e["data"], self.source["width"]
+        if "amount" not in d:
+            return None
+        amount = abs(d["amount"])
+        return abs(math.log(max(amount, 0.01))) * width / 2 if "zoom" in d["move"] else math.radians(amount) * width / 2 if d["move"] == "rotate" else amount
 
     def pointer(self, shot: dict) -> list[str]:
         """What is clicked, and where the pointer stays longer without a click."""

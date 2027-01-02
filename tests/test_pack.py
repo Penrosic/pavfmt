@@ -1033,11 +1033,21 @@ def test_bars_that_keep_their_pace_are_told_by_it():
     assert "Bars start at 0.50, 2.50, 4.80, 6.50." in bars((500, 2500, 4800, 6500))
 
 
-def test_guesses_at_the_camera_are_told_as_one_only_while_they_last_together():
-    guess = lambda t, move: event("camera", t, t + 400, id=f"c{t}", move=move, amount=90) | {"conf": 0.5}
-    told = lambda *moves: brief.render(timeline([*SHOTS, *(guess(*m) for m in moves)]), [])
-    assert "picture: 1.10-1.60 camera pans left or tilts up? · 2.20-2.60 zoom in?\n" in told((1100, "pan_left"), (1200, "tilt_up"), (2200, "zoom_in"))
-    assert "picture: 1.10-1.80 camera moves, how is not sure\n" in told((1100, "pan_left"), (1200, "tilt_up"), (1300, "rotate"), (1400, "zoom_in"))
+def test_camera_moves_that_go_on_together_are_one_phrase():
+    def told(*moves):
+        made = [event("camera", a, b, id=f"c{n}", move=move, **({} if size is None else {"amount": size})) | {"conf": conf} for n, (a, b, move, size, conf) in enumerate(moves)]
+        return brief.render(timeline([*SHOTS, *made]), [])
+
+    sure, guess = 0.9, 0.5
+    assert ": 1.10-2.00 zoom in x1.50, drifting up\n" in told((1100, 2000, "zoom_in", 1.5, sure), (1200, 2100, "tilt_up", 10, sure))
+    assert ": 1.10-2.00 camera pans right 45 px and tilts down 40 px\n" in told((1100, 2000, "pan_right", 45, sure), (1100, 2000, "tilt_down", 40, sure))
+    assert ": 1.10-2.00 the view goes left and up? · 2.20-2.60 the view goes closer?\n" in told((1100, 2000, "pan_left", 30, guess), (1200, 2000, "tilt_up", 20, guess), (2200, 2600, "forward", None, guess))
+    assert ": 1.10-2.00 the view moves, how is not sure\n" in told((1100, 2000, "pan_left", 30, guess), (1200, 2000, "pan_right", 20, guess))
+    assert ": 1.10-2.00 the view goes left and turns?\n" in told((1100, 2000, "pan_left", 30, guess), (1200, 2000, "rotate", 15, guess))
+    assert ": 1.10-2.00 picture turns 40°, drifting right\n" in told((1100, 2000, "rotate", 40, sure), (1200, 2000, "pan_right", 15, sure))
+    apart = told((1100, 2000, "pan_left", 30, sure), (1100, 2000, "tilt_up", 20, guess))
+    assert "camera pans left 30 px" in apart and "the view goes up?" in apart  # nobody would know what the `?` is for
+    assert "up" not in told((1100, 2000, "zoom_in", 1.5, sure), (1100, 2000, "tilt_up", 10, guess)).split("zoom in x1.50")[1].split("\n")[0]
 
 
 def test_scripts_without_spaces_keep_none_and_get_fewer_times():
@@ -1401,7 +1411,7 @@ def test_what_is_known_to_be_missing_stands_where_it_is_missing():
 
 def test_an_unsure_line_says_what_else_it_may_be():
     pan = event("camera", 1200, 2000, move="pan_left", amount=90, **{"or": "somebody walks past"}) | {"conf": 0.5}
-    assert "camera pans left? (or somebody walks past)" in brief.render(timeline([*SHOTS, pan]), [])
+    assert "the view goes left? (or somebody walks past)" in brief.render(timeline([*SHOTS, pan]), [])
 
 
 def test_what_is_only_roughly_known_says_how_roughly():
