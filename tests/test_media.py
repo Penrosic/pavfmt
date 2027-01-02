@@ -419,7 +419,16 @@ def test_picked_frames_are_the_same_and_the_others_are_not_all_decoded(tmp_path,
     monkeypatch.setattr(Media, "_decoded", lambda self, *a: (out.append(1) or f for f in real(self, *a)))
     picked = {f.index: f.image for f in media.frames(pick=wanted)}
     assert set(picked) == wanted and all(np.array_equal(picked[i], every[i]) for i in wanted)
-    assert codec != "libx264" or name.endswith(".ts") or len(out) < 55
+    assert codec in ("wmv2", "mjpeg", "mpeg4") or len(out) < 60  # the frames after the last wanted one of a group are left out. Those three files say nothing of their key frames
+
+
+def test_a_file_that_cannot_be_jumped_in_is_read_once_more_and_not_for_every_group(tmp_path, monkeypatch):
+    media = Media(recording(tmp_path / "a.mp4", [], range(0, 250, 2), options={"x264-params": "keyint=20:scenecut=0"}))
+    out, real = [], Media._decoded
+    monkeypatch.setattr(Media, "_decoded", lambda self, *a: (out.append(1) or f for f in real(self, *a)))
+    monkeypatch.setattr(Media, "_after", lambda *_: None)
+    wanted = set(range(0, len(media.times), 20))
+    assert len(wanted) > 4 and {f.index for f in media.frames(pick=wanted)} == wanted and len(out) < 1.5 * len(media.times)
 
 
 @pytest.mark.parametrize("times", [[0] * 30, [0] * 20 + [40] * 10])

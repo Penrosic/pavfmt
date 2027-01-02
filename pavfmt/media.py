@@ -26,6 +26,7 @@ STUDIO = ((np.arange(256) - 16) * 255 / 219).round().clip(0, 255).astype(np.uint
 HOLD = 200  # ms the sound may stick out before or after the picture and still count as together: codecs pad it by up to 100
 WAIT = 64  # packets until a decoder must have shown something: threads and reordering hold back up to 40 frames
 LARGE = 1 << 28  # bytes: 12 minutes of stereo
+JUMP = 12  # frames: a jump to the next key frame costs about as much as decoding so many
 DRIFT = 30  # ms the sound may be off its own times before it is put right: some boxes round them to whole ms
 
 
@@ -273,7 +274,9 @@ class Media:
         """
         box = None
         try:
-            for a, b in [(start, end)] if pick is None else self._spans(pick, start, end):
+            spans = [(start, end)] if pick is None else self._spans(pick, start, end)
+            while spans:
+                (a, b), *spans = spans
                 first = int(np.searchsorted(self.times, a - 0.01))
                 box, found = self._reach(box, first, pick)
                 for index, frame in found:
@@ -285,16 +288,20 @@ class Media:
                         yield Frame(index, float(self.times[index]), {w: self._pixels(frame, w, fmt) for w in pick[index]})
                     elif pick is None or index in pick:
                         yield Frame(index, float(self.times[index]), self._pixels(frame, width, fmt))
+                if spans and len(self.doors) == 1:  # nobody can jump in this file, as has just been seen: the rest in one go
+                    spans = [(spans[0][0], spans[-1][1])]
         finally:
             if box:
                 box.close()
 
     def _spans(self, pick: Iterable[int], start: float, end: float) -> list[tuple[float, float]]:
-        """The stretches of [start, end) that hold the frames in `pick`, without what lies between key frames and holds none."""
+        """The stretches of [start, end) that hold the frames in `pick`, without what comes after the last of them and before the next key frame."""
         at = np.array(sorted(pick), int)
         at = at[(self.times[at] > start - 0.01) & (self.times[at] < end - 0.01)]
-        group = np.searchsorted(self.keys, self.times[at] + 0.01)
-        near = np.split(at, np.flatnonzero(np.diff(group) > 1) + 1)
+        doors = np.array([d.index for d in self.doors])
+        group = np.searchsorted(doors, at, "right")
+        passed = np.diff(group)
+        near = np.split(at, np.flatnonzero((passed > 1) | (passed > 0) & (doors[group[1:] - 1] - at[:-1] > JUMP)) + 1)
         return [(self.times[part[0]], self.times[part[-1]] + 0.02) for part in near if len(part)]
 
     def _open(self):
