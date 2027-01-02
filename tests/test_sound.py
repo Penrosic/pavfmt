@@ -583,7 +583,7 @@ def test_a_shape_is_named_only_when_the_sound_names_bear_it_out(monkeypatch, sha
     assert one["shape"] == told and [name for name, _ in one["names"]] == list(heard) and "labels" not in one  # to be asked for, not to be told
 
 
-def test_what_sets_in_again_and_again_is_a_drum_of_the_music():
+def test_what_sets_in_again_and_again_on_the_beat_is_a_drum_of_the_music():
     rng, power = np.random.default_rng(5), np.full((4800, 64), 1e-7)  # 24 s, a row every 5 ms
     power *= rng.uniform(0.5, 2, power.shape)
     kick, click = np.zeros(64), np.zeros(64)
@@ -592,8 +592,13 @@ def test_what_sets_in_again_and_again_is_a_drum_of_the_music():
         power[i : i + 30] += kick * rng.uniform(0.6, 1.6) * np.geomspace(1, 1e-3, 30)[:, None][: len(power) - i]
     for i in (460, 1310, 2290, 3070, 3390, 4460):  # the same click at six texts
         power[i : i + 6] += click
-    drums = sound.comes_back(power, [5.0 * 1540, 5.0 * 2290])
-    assert list(drums) == [True, False]
+    beats = 200 + 500.0 * np.arange(48)
+    assert sound.comes_back(power, [5.0 * 1540, 5.0 * 2290], beats) == [True, False]
+    assert sound.comes_back(power, [5.0 * 1540], beats[:4]) == [False]  # music in which no beat is known
+    blows = np.full((4800, 64), 1e-7) * rng.uniform(0.5, 2, power.shape)
+    for i in np.cumsum(rng.integers(60, 200, 34)):  # somebody works to music
+        blows[i : i + 30] += kick * np.geomspace(1, 1e-3, 30)[:, None]
+    assert sound.comes_back(blows, [5.0 * int(np.argmax(blows.sum(1)))], beats) == [False]
 
 
 @pytest.mark.parametrize("beside", (False, True))

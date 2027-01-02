@@ -528,16 +528,17 @@ def find_effects(job: Job, whole: np.ndarray, heard: Heard, down: np.ndarray | f
                 f["shape"] = "other"
         f["towers"] = f["music"] and f["talk"] <= 0.3 and f["sure"] < SURE and towers(power, f) > 2.5
     asked = [f for f in found if f["music"] and f["talk"] <= 0.3 and (f["sure"] >= SURE or f["towers"])]
-    for f, drum in zip(asked, comes_back((left + right) / 2, [f["start"] for f in asked])):
+    for f, drum in zip(asked, comes_back((left + right) / 2, [f["start"] for f in asked], beats)):
         if drum and f["shape"] != "riser":  # that one creeps in
             f["sure"], f["towers"] = 0.0, False
     return found
 
 
-def comes_back(power: np.ndarray, starts: list[float]) -> list[bool]:
-    """Whether the energy that is new at each of `starts` sets in again and again, at least every 2.5 s within 20 s on both sides: a drum, or a note of a loop."""
-    if not starts:
-        return []
+def comes_back(power: np.ndarray, starts: list[float], beats: np.ndarray) -> list[bool]:
+    """Whether the energy that is new at each of `starts` sets in again and again, at least every 2.5 s within 20 s on both sides, and on the beat or an even part of it:
+    a drum, or a note of a loop. Blows of somebody at work come again as well, but not in time."""
+    if not starts or len(beats) < 8:
+        return [False] * len(starts)
     sums, rows = np.cumsum(np.pad(power, ((1, 0), (0, 0))), 0, dtype=np.float64), np.arange(len(power))
     after, before = (sums[np.minimum(rows + 12, len(power))] - sums[rows]) / 12, (sums[rows] - sums[np.maximum(rows - 8, 0)]) / 8
     new = np.maximum(after - before, 0)
@@ -550,7 +551,11 @@ def comes_back(power: np.ndarray, starts: list[float]) -> list[bool]:
         low, high = max(at - 4000, 0), min(at + 4000, len(power))
         alike = (shape[low:high] @ shape[at] > 0.9) & (np.abs(level[low:high] - level[at]) < 6)
         alike[max(at - low - 16, 0) : at - low + 16] = False
-        found.append(len(runs(bridged(alike, 14))) >= max(8, 0.4 * (high - low) * STEP / 1000))
+        times = (low + np.array([a for a, _ in runs(bridged(alike, 14))] or [0])) * STEP
+        after = np.clip(np.searchsorted(beats, times), 1, len(beats) - 1)
+        phase = (times - beats[after - 1]) / (beats[after] - beats[after - 1])
+        in_time = max(abs(np.exp(2j * np.pi * part * phase).mean()) for part in (1, 2, 3, 4))
+        found.append(bool(len(times) >= max(8, 0.4 * (high - low) * STEP / 1000) and in_time > 0.75))
     return found
 
 
