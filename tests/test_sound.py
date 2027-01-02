@@ -611,16 +611,18 @@ def test_sounds_that_may_be_syllables_are_told_as_one_gap(monkeypatch, beside):
     assert gaps == ([] if beside else [(2200, gaps[0][1], "2 short sounds under the words: effects or syllables, not told")])
 
 
-@pytest.mark.parametrize("words", (8, 1))
-def test_under_much_talk_no_sound_effects_found_is_a_gap_and_not_a_fact(monkeypatch, words):
-    spoken = [Event("voice", "word", 900 * i + 300, 900 * i + 700) for i in range(words)]
+@pytest.mark.parametrize(("words", "song", "told"), ((8, 0, "the words"), (1, 6000, "the music"), (8, 6000, "the words and the music"), (1, 0, None)))
+def test_under_much_talk_or_music_no_sound_effects_found_is_a_gap_and_not_a_fact(monkeypatch, words, song, told):
+    spoken = [Event("voice", "word", 900 * i + 300, 900 * i + 700) for i in range(words)] + [Event("music", "music", 0, song, data={})] * (song > 0)
     made = SimpleNamespace(audio=both(0.001 * np.random.default_rng(12).standard_normal(8 * RATE)), mono16=np.zeros(8 * 16000), media=SimpleNamespace(duration_ms=8000), events=[], absent=[], warnings=[], once=lambda f: {} if f is sound.ahead else np.zeros(8 * RATE, np.float32))
     made.of = lambda *kinds: [e for e in spoken if e.kind in kinds]
-    for name in ("name_effects", "ambience", "overheard"):
+    for name in ("name_effects", "ambience", "overheard", "ducks"):
         monkeypatch.setattr(sound, name, lambda *_: [])
+    for name in ("add_sections", "add_swaps"):
+        monkeypatch.setattr(sound.music, name, lambda *_: None)
     sound.run(made)
-    gaps = [(e.track, e.start, e.end) for e in made.events if e.kind == "gap"]
-    assert (gaps, "sound effects" in made.absent) == (([("sound", 0, 8000)], False) if words > 1 else ([], True))
+    gaps = [(e.start, e.end, e.data["what"]) for e in made.events if e.kind == "gap" and e.track == "sound"]
+    assert (gaps, "sound effects" in made.absent) == (([(0, 8000, f"sound effects under {told}: short and soft ones are missed")], False) if told else ([], True))
 
 
 def test_what_is_heard_in_a_place_is_named_when_the_namer_is_sure(monkeypatch):

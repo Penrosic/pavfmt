@@ -67,7 +67,7 @@ def test_a_sound_under_a_voice_that_is_mostly_the_voice_is_only_counted(cases):
     cases["effect"] = {"under a voice": ((1, 12),), "stands out": ((9, 9),), "": ((6, 7),)}
     sounds = [event("effect", 1500, 1600, "sound", id="e1", shape="pop", level=3), event("effect", 2700, 2800, "sound", id="e2", shape="click", level=14)]
     text = brief.render(timeline([*SHOTS, *words(1200, 2200), *sounds]), [])
-    assert "1 sound effect, not counting short ones under the words" in text and "click" in text and "pop" not in text
+    assert "1 sound effect, not counting soft ones under words or music" in text and "click" in text and "pop" not in text
 
 
 @pytest.mark.parametrize("many, leave_together", [(6, True), (30, False)])  # a page, and a screen with more than anybody reads one by one

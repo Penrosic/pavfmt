@@ -812,7 +812,7 @@ class Brief:
 
     def effects(self) -> str:
         under = any(e["track"] == "sound" for e in self.of("gap")) or any(e["kind"] == "effect" and self.start <= e["start"] < self.end and not self.sorts.told(e) for e in self.timeline["events"])
-        return counted(self.of("effect"), "sound effect") + ", not counting short ones under the words" * under
+        return counted(self.of("effect"), "sound effect") + ", not counting soft ones under words or music" * under
 
     def all_along(self, e: dict) -> bool:
         return e["end"] - e["start"] >= self.length - 1

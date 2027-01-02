@@ -197,7 +197,7 @@ def test_when_the_bass_goes_and_comes_back_stands_in_one_row():
 def test_no_sound_effects_is_not_counted_as_a_fact_where_they_can_be_missed():
     missed = event("gap", 0, 3000, "sound", what="sound effects under the words: short ones are missed")
     text = brief.render(timeline([*SHOTS, missed]), [])
-    assert "0 sound effects, not counting short ones under the words" in text and "## Not known\n- sound effects under the words" in text
+    assert "0 sound effects, not counting soft ones under words or music" in text and "## Not known\n- sound effects under the words" in text
     assert "not counting" not in brief.render(timeline(SHOTS), [])
 
 
