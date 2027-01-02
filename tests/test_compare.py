@@ -154,6 +154,20 @@ def test_a_stray_frame_that_splits_a_shot_is_one_fault(pack):
     assert told.startswith("b.mp4 (the copy) against a.mp4 (the original): 1 to fix")
 
 
+def test_a_shot_that_lost_its_beginning_is_one_fault(pack):
+    """The most common cut of all. What is said and written in it is all there, only earlier."""
+    shots = [(1, 6000), (2, 3000), (3, 2000)]
+    said = [event("voice", "word", at, at + 300, 20, text=word) for at, word in zip(range(500, 6000, 900), "every kettle sings when it is hot".split())]
+    things = [*said, text("KETTLES", 400, 5500), text("sing along", 3000, 5000, (20, 100, 80, 20)), effect(7000)]
+    left = [e | {"start": max(0, e["start"] - 2000), "end": e["end"] - 2000, "data": e["data"] | {k: e["data"][k] - 2000 for k in ("onset", "peak") if k in e["data"]}} for e in things if e["end"] > 2000]
+    told = compare(pack("a", shots, things), pack("b", [(1, 4000), *shots[1:]], left))
+    assert len(faults(told)) == 1 and "The first 2.00 s of S01 are missing: put 0.00-2.00 of the original before it, at 0.00. The 2 cuts after it then fit." in told, told
+    ends = compare(pack("c", shots, things), pack("d", [(1, 4000), *shots[1:]], [e for e in things[:-1] if e["end"] < 4000] + [effect(5000)]))
+    assert "S01 is 2.00 s too short: end it 2.00 s later" in ends and "The first" not in ends  # here the end is gone
+    frame = compare(pack("e", shots, things), pack("f", [(1, 5960), *shots[1:]], moved(things, -40, 400)))
+    assert "S01 is 0.04 s (1 frame) too short: end it" in frame  # so little the words cannot tell
+
+
 def test_print_in_a_wrong_picture_belongs_to_the_picture(pack):
     wrong = [*SHOTS[:3], (9, 2500), *SHOTS[4:]]
     told = compare(pack("a"), pack("b", wrong, [*THINGS, text("ACME TOURS", 6500, 9000, (40, 250, 60, 10))]))
@@ -449,6 +463,29 @@ def test_two_stills_are_held_against_each_other_at_the_same_moment(pack, moment,
     assert "same. All" in told, told
     b.media = Drawn(until=2000)  # and where it really is another picture, that is told
     assert "S01 (0.00-2.00) shows another picture" in compare(a, b)
+
+
+TURNS = [*SHOTS[:2], (3, 700), (8, 300), (9, 500), *SHOTS[3:]]  # in the third shot the camera turns fast, twice
+
+
+class Turns(Film):
+    """Another picture in every shot, and after every turn."""
+
+    def frames(self, start=0, end=12000, pick=(), width=None):
+        ends = np.cumsum([ms for _, ms in TURNS])
+        for i in sorted(pick):
+            if start <= self.times[i] < end:
+                yield SimpleNamespace(index=i, ms=self.times[i], image=np.random.default_rng(int(np.searchsorted(ends, self.times[i], "right"))).integers(0, 255, (32, 18, 3), np.uint8).repeat(10, 0).repeat(10, 1))
+
+
+def test_a_cut_seen_in_one_of_two_same_films_is_no_fault(pack):
+    """A camera that turns fast looks like a cut in one file, and not in the other."""
+    a, b = pack("a"), pack("b", TURNS)
+    a.media = b.media = Turns()
+    for p in (a, b):
+        p.timeline["pictures"] = [{"file": "sheets/01.webp", "kind": "sheets", "start": 0, "end": 12000, "times": [e["start"] + 200.0 for e in p.timeline["events"] if e["kind"] == "shot"]}]
+    told = compare(a, b)
+    assert "same. All" in told, told
 
 
 class Wide(Film):

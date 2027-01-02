@@ -465,7 +465,7 @@ class Check:
             limit = self.near + self.frame * soft
             step, rest = late - level, late - level - due
             filled = bool(lone) and abs(step) <= limit and last is not None  # the shot before took the time of the missing one
-            told = [None if filled and x is None and self.runs_on(last, y) else self.lone(x, y, last, filled) for x, y in lone]
+            told = [None if filled and x is None and (self.runs_on(last, y) or self.as_there(y, level)) else self.lone(x, y, last, filled) for x, y in lone]
             if filled:
                 rest = 0
             if debt and not lone and abs(rest + debt[1]) <= limit:  # the shot after it gave or took the time, and is back on the clock now
@@ -499,6 +499,17 @@ class Check:
     def runs_on(self, last: int, j: int) -> bool:
         """Is shot j of the copy only the rest of its shot `last`, which something short has split?"""
         return self.pictures and self.liken(self.b.stills[last : last + 1], self.b.stills[j : j + 1])[0, 0] > 0.7
+
+    def as_there(self, j: int, by: float) -> bool:
+        """Does the original show at this moment what shot j of the copy shows? Then a cut was seen where a camera only moved fast. The copy is `by` late there."""
+        if not self.pictures:
+            return False
+        try:
+            film = self.a.pack.media
+        except SystemExit:
+            return False
+        at, size = int(np.abs(film.times - self.b.taken[j] + by).argmin()), self.a.stills.shape[2:0:-1]
+        return any(self.liken(cv2.resize(f.image[..., ::-1], size, interpolation=cv2.INTER_AREA)[None], self.b.stills[j : j + 1])[0, 0] > 0.7 for f in film.frames(width=size[0], pick={at}))
 
     def lone(self, i: int | None, j: int | None, last: int | None, filled: bool) -> Fault | None:
         """A shot that only one of the two has, or both in different places."""
@@ -537,7 +548,31 @@ class Check:
             later = sum(s[1] < len(a.shots) for s in steps[k:])
             what, act = ("too long", "earlier") if rest > 0 else ("too short", "later")
             fits = f" The {many(later, 'cut')} after it then {'fits' if later == 1 else 'fit'}." if later else ""
+            if rest < -limit and last in self.origin and self.headless(i := self.origin[last], rest):
+                first = a.starts[i]
+                self.judge(thing, rest, limit, 2, "length", b.starts[last], f"The first {seconds(rest)}{frames} of {thing[1]} are missing: put {clock(first)}-{clock(first - rest)} of the original before it, at {clock(b.starts[last])}.{fits}")
+                continue
             self.judge(thing, rest, limit, 2, "length", now, f"{thing[1]} is {seconds(rest)}{frames} {what}: end it {seconds(rest)} {act}, at {clock(now - rest)} and not {clock(now)}.{fits}")
+
+    def headless(self, i: int, rest: float) -> bool:
+        """Did shot i lose its beginning and not its end? Then what is said or written in it comes earlier by just as much, and is from now on compared so."""
+        a, b = self.a, self.b
+        if rest > -250:  # words are not known that well
+            return False
+        by = [y["start"] - x["start"] for x, y in self.words()[0] if a.shot_at(x["start"]) == i]
+        if len(by) < 4:
+            one, two = ({plain(e["data"]["text"]): e["start"] for e in side.of("text")} for side in (a, b))
+            by = [two[text] - start for text, start in one.items() if text in two and a.shot_at(start) == i]
+        if len(by) < 4 or abs(median(by) - self.shift.get(i, 1e9) - rest) > 100:
+            return False
+        first, stop, kept = a.starts[i], a.starts[i] - rest, []
+        for e in a.events:
+            if e["kind"] in ("shot", "cut", "transition") or not first <= e["start"] < stop:
+                kept.append(e)
+            elif e["end"] > stop:  # it is there when the copy begins
+                kept.append(e | {"start": stop, "data": {k: v for k, v in e["data"].items() if k != "enter"}})
+        a.events, self.shift[i] = kept, self.shift[i] + rest
+        return True
 
     def joins(self, i: int, j: int) -> None:
         if not i or not j:
