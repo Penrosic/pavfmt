@@ -31,7 +31,9 @@ NEEDS = {"heard": ("mono16", "sound"), "shots": ("scan", "pictures"), "speech": 
 
 GUIDE = Path(__file__).parent / "guide"  # a page for each job, which an AI reads before it does it
 SAME = {"at": "look", "listen": "look", "answer": "note", "export": "captions", "render": "build"}  # commands that share the page of another
-HELP = f"""pavfmt VIDEO [--out DIR] [--again]        make the pack and print its brief
+HELP = f"""Measures the picture and the sound of a video, so that an AI can read it and look at it.
+
+pavfmt VIDEO [--out DIR] [--again]        make the pack and print its brief
             [--part 30:00-32:00]          only this part of a long video, in a pack of its own, with the times of the whole video
             [--words FILE]                with the user's own words from the start, as `pavfmt words`
             [--sound N]                   from the N-th sound track, where the video has several
@@ -115,7 +117,9 @@ pavfmt help NAME                          how to do a whole job well, for an AI:
             {", ".join(sorted(page.stem for page in GUIDE.glob("*.md")))}
 pavfmt describe VIDEO                     that page and then the brief; breakdown, log and rebuild the same way, quick with --quick
 
-PACK is the .pavfmt folder or the video: a new video is measured first. Times are seconds."""
+pavfmt --version                          which version this is
+
+PACK is the .pavfmt folder or the video: a new video is measured first. Times are seconds, or minutes:seconds such as 1:15."""
 
 
 def written(command: str) -> str:

@@ -32,4 +32,4 @@ A sheet shows a few cells of each shot, so "I did not see one" is the honest ans
 
 **A question about a talk**: answer in a sentence, then the words that prove it, in quotes with the time. If it is not in the video, say so, and keep what you know from elsewhere apart.
 
-**Chapters**: start where a title card comes, else where the subject changes at a pause. One line each, `0:00 Title`, the first at 0:00, each at least 10 seconds. Round down, so that nobody misses the first word.
+**Chapters**: `pavfmt help chapters`.

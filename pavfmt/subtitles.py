@@ -419,7 +419,7 @@ def save(pack: Pack, kind: str | None, fixes: list[str] = [], out: Path | None =
     if kind == "txt":
         told.append(f"The transcript is in {path}: {many(sum(len(part) for cue in cues for part in cue.lines), 'word')}, with times{' and who speaks' if len({e['data'].get('speaker') for e in events if e['kind'] == 'speech'}) > 1 else ''}.")
     else:
-        told.append(f"{many(len(cues), 'caption')} in {path}, {'up to three words at a time' if kind == 'ass' and look == 'words' else f'at most two lines of {line_of(size)} signs'}.")
+        told.append(f"{many(len(cues), 'caption')} in {path}, {'up to three words at a time' if kind == 'ass' and look == 'words' else f'at most two lines of {line_of(size)} characters'}.")
     if own:
         late = sum(c.start >= length for c in cues)
         told += [f"{late} of them come after the end of the video."] if late else []

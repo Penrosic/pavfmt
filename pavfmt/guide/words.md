@@ -28,6 +28,6 @@ A script that does not fit the video changes nothing, and says so.
 
 **Who says what.** A meeting's .vtt with names tells who V1 and V2 are. After it, `pavfmt VIDEO` prints every sentence with its speaker, in the spelling of the file and at the measured times. Those are right, the times of the .vtt are rough.
 
-**The transcript or subtitles as a file**: `pavfmt export VIDEO` afterwards.
+**Subtitles or the transcript as a file**: `pavfmt captions VIDEO` afterwards, with `--as txt` for the transcript.
 
 Tell the user what was changed, with the times as 0:42. They have the last word on what was meant.

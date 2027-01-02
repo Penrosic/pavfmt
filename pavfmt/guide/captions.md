@@ -12,7 +12,7 @@
     --fix "Joan Doe=Joanne Dow"        what was heard = what it should be. Kept: every later file and the brief have it too
     pavfmt export VIDEO --out FOLDER   the cuts for an editing program, with subtitles and one word at a time
 
-Never type them from the brief. They have at most two lines of 42 signs, 24 in an upright video, and end with a thought. "Um" and "uh" are left out. Two who talk at once have a line each, with a dash.
+Never type them from the brief. They have at most two lines of 42 characters, 24 in an upright video, and end with a thought. "Um" and "uh" are left out. Two who talk at once have a line each, with a dash.
 
 **Names, terms, another spelling, or the user has the script**: first `pavfmt words VIDEO "Kettleby" "harbor -> harbour"` or `pavfmt words VIDEO script.txt`, then make the captions. That puts them right in every file and in the transcript at once, at their times (`pavfmt help words`).
 

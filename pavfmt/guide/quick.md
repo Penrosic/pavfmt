@@ -9,7 +9,7 @@ It prints a brief in the usual form and draws the sheets: cuts and joins, every 
 - for a stretch of a long video, such as the two minutes you found: `pavfmt VIDEO --part 12:00-14:00`
 - for everything: `pavfmt VIDEO`. It goes on from the quick look and replaces its brief.
 
-`pavfmt FOLDER --quick` does it for every video in a folder. `at`, `look` and `listen` work on a quick look too. `export`, `style`, `compare`, `check` and `report` measure the rest first by themselves.
+`pavfmt FOLDER --quick` does it for every video in a folder. `at`, `look` and `listen` work on a quick look too. Commands that need more, such as `export`, `check` and `report`, measure the rest first by themselves.
 
 A full run of more than two minutes of video writes this brief on its way and says so: read `PACK/brief.md` while you wait, and answer what it can.
 

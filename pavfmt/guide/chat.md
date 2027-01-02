@@ -26,5 +26,5 @@ reply = OpenAI().responses.create(model="gpt-6.3-astra", input=[{"role": "user",
 ```
 
 - Send the sheets in full size: made smaller, their small print is lost. The brief says beside each what it costs.
-- Let the model look again by itself: `pavfmt help mcp` shows how. In tests with four models each of them, small ones too, answered more questions right that way.
+- Let the model look again by itself: `pavfmt help mcp` shows how. In a test with eight models of five makers each of them, small ones too, answered more questions right that way.
 - A model that takes no pictures gets the brief alone, and a low reasoning effort: else it tries for a long time to work out what it cannot see.
