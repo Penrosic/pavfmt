@@ -194,12 +194,12 @@ def test_no_sound_effects_is_not_counted_as_a_fact_where_they_can_be_missed():
     assert "not counting" not in brief.render(timeline(SHOTS), [])
 
 
-def test_print_on_things_is_told_apart_from_added_text():
+def test_print_on_things_is_told_after_what_was_added():
     texts = [event("text", 1100, 2000, "text", id="text1", text="ALMOND", role="scene", box=[9, 9, 9, 9])]
     texts += [event("text", 1200, 1900, "text", id="text2", text="Step 2", role="title")]
     text = brief.render(timeline(SHOTS + texts), [])
-    assert "2 texts on screen, 1 of them in the scene" in text
-    assert "text: 1.20-1.90 “Step 2”, title · in the scene: 1.10-2.00 “ALMOND”" in text
+    assert " · 2 texts read" in text
+    assert "text: 1.20-1.90 “Step 2” · print: 1.10-2.00 “ALMOND”" in text
 
 
 @pytest.mark.parametrize(
@@ -481,13 +481,13 @@ def test_only_what_a_viewer_notices_is_told_and_the_rest_is_counted():
     assert "1.20-1.70 something moves top left → bottom right, slowing down · 7 smaller movements" in text
 
 
-def test_a_shared_look_is_told_once():
-    usual = {"role": "label", "box": [60, 20, 60, 30], "height": 27, "colour": "#fefefe", "highlight": "#ffd400"}
+def test_the_look_captions_share_is_told_once():
+    usual = {"role": "caption", "box": [60, 20, 60, 30], "height": 27, "colour": "#fefefe", "highlight": "#ffd400"}
     names = [event("text", 100 * i, 100 * i + 100, "text", id=f"text{i}", text=f"name {i}", **usual) for i in range(4)]
-    odd = event("text", 2000, 2900, "text", id="text9", text="other", role="label", box=[60, 250, 60, 60], height=60, colour="#d01010")
+    odd = event("text", 2000, 2900, "text", id="text9", text="other", role="caption", box=[60, 250, 60, 60], height=60, colour="#d01010")
     text = brief.render(timeline([*SHOTS, *names, odd]), [])
-    assert "0.10 “name 1”, label ·" in text and "“other”, label, bottom, red" in text
-    assert "Labels: 5, usually white, the newest word is yellow, top" in text
+    assert "0.10 “name 1” ·" in text and "“other”, bottom, red" in text
+    assert "Captions: 5, usually 2 words at a time, white, the newest word is yellow, top" in text
 
 
 def test_diff_and_listen_write_their_files(pack):
@@ -1033,10 +1033,11 @@ def test_bars_that_keep_their_pace_are_told_by_it():
     assert "Bars start at 0.50, 2.50, 4.80, 6.50." in bars((500, 2500, 4800, 6500))
 
 
-def test_several_guesses_at_the_camera_are_one():
-    moves = [event("camera", t, t + 400, id=f"c{t}", move=move, amount=90) | {"conf": 0.5} for t, move in ((1100, "pan_left"), (1600, "tilt_up"), (2200, "rotate"))]
-    assert "picture: 1.10-2.60 the camera moves, how is not sure\n" in brief.render(timeline([*SHOTS, *moves]), [])
-    assert "1.10-1.50 camera pans left?" in brief.render(timeline([*SHOTS, moves[0]]), [])
+def test_guesses_at_the_camera_are_told_as_one_only_while_they_last_together():
+    guess = lambda t, move: event("camera", t, t + 400, id=f"c{t}", move=move, amount=90) | {"conf": 0.5}
+    told = lambda *moves: brief.render(timeline([*SHOTS, *(guess(*m) for m in moves)]), [])
+    assert "picture: 1.10-1.60 camera pans left or tilts up? · 2.20-2.60 zoom in?\n" in told((1100, "pan_left"), (1200, "tilt_up"), (2200, "zoom_in"))
+    assert "picture: 1.10-1.80 camera moves, how is not sure\n" in told((1100, "pan_left"), (1200, "tilt_up"), (1300, "rotate"), (1400, "zoom_in"))
 
 
 def test_scripts_without_spaces_keep_none_and_get_fewer_times():
@@ -1090,7 +1091,7 @@ def test_what_most_shots_share_is_told_once():
 
 def test_passers_by_are_no_empty_street():
     shot = event("shot", 0, 3000, id="S01", n=1, faces=0, passing={"most": 4, "largest": 1500, "where": "left"})
-    assert "faces come and go, up to 4 at a time, the largest on the left at 1.50" in brief.render(timeline([shot]), [])
+    assert "picture: faces, the largest on the left at 1.50" in brief.render(timeline([shot]), [])
 
 
 def test_dark_and_pale_colours_keep_their_name():
@@ -1140,9 +1141,9 @@ def test_a_part_leaves_out_what_ended_where_it_begins():
 def test_lines_that_come_up_together_are_told_from_top_to_bottom():
     low, high = (event("text", a, 2500, "text", id=f"text{a}", text=t, role="title", box=[40, y, 90, 20]) for a, t, y in ((1200, "small print", 250), (1230, "headline", 40)))
     text = brief.render(timeline([*SHOTS, low, high]), [])
-    assert "text: 1.20-2.50 “headline”, title, top · with it “small print”, title, bottom\n" in text
+    assert "text: 1.20-2.50 “headline”, top · with it “small print”, bottom\n" in text
     low["end"] = 1900
-    assert "1.20-2.50 “headline”, title, top · with it until 1.90 “small print”" in brief.render(timeline([*SHOTS, low, high]), [])
+    assert "1.20-2.50 “headline”, top · with it until 1.90 “small print”" in brief.render(timeline([*SHOTS, low, high]), [])
 
 
 def test_many_very_short_shots_are_told_as_one():
@@ -1162,7 +1163,7 @@ def test_a_crowd_is_counted_and_only_those_who_come_back_are_named():
     shots = [event("shot", 0, 1000, id="S01", n=1, faces=5, people=who((1, "left"), (2, "right"), (3, "right"), (4, "centre"), (0, "left")))]
     shots += [event("shot", 1000, 3000, id="S02", n=2, faces=3, people=who((2, "centre"), (0, "left"), (0, "right")))]
     text = brief.render(timeline(shots), [])
-    assert "picture: person 2 on the right · 4 more faces\n" in text and "picture: person 2 in the centre · 2 more faces\n" in text
+    assert "picture: person 2 on the right · several more faces\n" in text and "picture: person 2 in the centre · several more faces\n" in text
     assert "Faces that come back: person 2 in S01, S02." in text
 
 
@@ -1196,13 +1197,13 @@ def test_many_short_silences_are_one_line():
 def test_words_that_arrive_one_by_one_all_have_their_time_inside_the_quotes():
     words = [{"text": w, "start": t, "end": 2000} for w, t in (("It", 1200), ("feels", 1400), ("twice", 1800))]
     title = event("text", 1200, 2000, "text", text="It feels twice", role="title", words=words)
-    assert "text: until 2.00 “1.20 It 1.40 feels 1.80 twice”, title" in brief.render(timeline([*SHOTS, title]), [])
+    assert "text: until 2.00 “1.20 It 1.40 feels 1.80 twice”" in brief.render(timeline([*SHOTS, title]), [])
 
 
 def test_a_page_of_text_stands_where_it_comes_in_time():
     page = [event("text", 2000, 2900, "text", id=f"p{i}", text=f"row {i}", role="ui", box=[10, 40 * i, 50, 9], height=9) for i in range(5)]
     text = brief.render(timeline([*SHOTS, event("text", 1200, 1700, "text", text="Menu", role="title"), *page]), [])
-    assert "text: 1.20-1.70 “Menu”, title · 2.00-2.90 a page of text, top left: “row 0”" in text
+    assert "text: 1.20-1.70 “Menu” · 2.00-2.90 a page of text, top left: “row 0”" in text
 
 
 def test_a_name_that_is_a_guess_stays_out_of_the_brief():
@@ -1236,7 +1237,7 @@ WHOLE = [0, 0, 180, 320]
         ("move", {"box_from": [0, 140, 40, 40], "box_to": [140, 140, 40, 40], "cut_off": True}, "something moves left → right, cut off by the end of the shot"),
         ("music", {"tempo": 90, "key": "A minor", "or_key": "C major", "key_lead": 0.05}, "music, 90 BPM, in A minor or C major (the same notes)"),
         ("music", {"tempo": 90, "tempo_range": [88, 93], "jumps": [1500]}, "music, 90 BPM, drifts between 88 and 93 BPM, cut or held at 1.50, where the beat starts anew"),
-        ("text", {"text": "45 → 36", "role": "ui", "counts": {"from": "45", "to": "36", "per_second": -1.0}}, "“45 → 36”, counts down 1 a second, ui"),
+        ("text", {"text": "45 → 36", "role": "ui", "counts": {"from": "45", "to": "36", "per_second": -1.0}}, "“45 → 36”, counts down 1 a second"),
         ("text", {"text": "HP 90 → 40 → 10", "counts": {"from": "90", "to": "10", "stays": [["90", 0, 1500], ["40", 1500, 3000], ["10", 3000, 4000]]}}, "“HP 90 → 40 → 10”, 90 from 0.00, 40 from 1.50, 10 from 3.00"),
         ("text", {"text": "Rain in the north", "scrolls": {"to": "left", "per_second": 180, "repeats": True}}, "“Rain in the north”, runs to the left at 180 px a second, over and over"),
         ("freeze", {}, "picture frozen, as if playback stopped"),
@@ -1388,12 +1389,12 @@ def test_a_sound_is_found_by_any_of_its_likeliest_names_the_told_ones_first():
 
 def test_what_is_known_to_be_missing_stands_where_it_is_missing():
     gaps = [event("gap", t, t, id=f"g{t}", what="may be a cut") for t in (1480, 2640)] + [event("gap", 1200, 1900, "text", id="g3", what="12 lines too small to read", box=[10, 20, 100, 30])]
-    gaps += [event("gap", 2000, 2500, "voice", id="g4", what="a second voice, its words not made out"), event("gap", 0, 3000, id="g5", what="joins between shots: none found, short ones are missed")]
+    gaps += [event("gap", 2000, 2500, "voice", id="g4", what="a second voice, its words not made out"), *(event("gap", 0, 3000, id=f"g{n}", what=what) for n, what in ((5, "joins between shots: none found, short ones are missed"), (6, "small movements in film: not told")))]
     text = brief.render(timeline([*SHOTS, *gaps], absent=["camera movement", "No text could be read in 13 frames."]), [])
     told = "1.20-1.90 12 lines too small to read, top left (look 1.55 --box 10,20,100,30) · 1.48, 2.64 may be a cut (look 1.33-1.63 2.49-2.79 --every) · 2.00-2.50 a second voice, its words not made out (listen 1.75-2.75)"
     assert f"  not known: {told}\n" in text and "`pavfmt look PACK 1.33-1.63" in text
     assert "## None found\ncamera movement\n- No text could be read in 13 frames.\n" in text
-    assert "## Not known\n- joins between shots: none found, short ones are missed\n" in text
+    assert "## Not known\n- small movements in film: not told\n" in text and "none found, short" not in text  # of cuts and joins the way to read it says so once
     assert "not known" not in brief.render(timeline(SHOTS), []).lower()
     assert "may be a cut" in brief.around(timeline([*SHOTS, *gaps]), 1480, 1480)
 
@@ -1421,7 +1422,7 @@ def test_where_the_sound_is_loudest_is_told_only_when_one_moment_stands_out():
 def test_the_brief_says_which_of_its_lines_are_safe_and_which_can_be_misread():
     text = brief.render(timeline([*SHOTS, event("effect", 1500, 1600, "sound", shape="pop")]), [])
     assert "measured and holds" not in text
-    assert "Sure: " in text and "Not sure, even without a `?`: that no cut, join, camera move, small print, second voice or short sound under a voice is missing; joins that are no plain cut" in text and "believe the picture" in text
+    assert "Sure: " in text and "Not sure, even without one: that no cut, join, camera move, change of speed, small print, second voice or short sound under a voice is missing" in text and "after a text a letter may be wrong" in text and "believe the picture" in text
 
 
 def test_what_is_unsure_is_counted_as_unsure_and_is_never_the_only_one():
@@ -1467,7 +1468,7 @@ def test_facts_a_viewer_notices_are_told():
     drawn = [event("shot", 0, 1000, id="S01", n=1, pictures_per_second=12.5, made="graphics"), event("shot", 1000, 3000, id="S02", n=2, pictures_per_second=11.9)]
     text = brief.render(timeline([*drawn, event("cut", 1000), *cards, title]), [])
     assert "something appears (wipe right) at left, first of 4 alike, 80 ms apart" in text and "3 of 4" in text
-    assert "“Slowly”, title, enters by fade in the first 0.6 s, leaves by fade\n" in text
+    assert "“Slowly”, enters by fade in the first 0.6 s, leaves by fade\n" in text
     assert "- Each picture is held for some frames, about 12 new ones a second: every shot." in text
     assert "- Probably drawn or rendered on a computer: S01, the other shots could not be judged." in text
 

@@ -149,6 +149,21 @@ def test_a_text_that_was_misread_is_put_right(open_):
     assert "“The blue KETTLE”" in (open_.folder / "brief.md").read_text("utf-8")
 
 
+@pytest.mark.parametrize(("said", "reads"), [
+    (["1 yes, 4=KETTLES", "2 no"], "KETTLES"), (["1 yes, 2 no, 4=KETTLES"], "KETTLES"), (["4=KETTLES, 1 yes, 2 no"], "KETTLES"), (["4=tea, milk; 2 sugars, 1 yes", "2 no"], "tea, milk; 2 sugars"),
+])  # fmt: skip
+def test_yes_no_and_what_a_text_reads_may_stand_in_one_answer(open_, said, reads):
+    told = doubts.answer(open_, said, "opus")
+    assert told.startswith("3 settled: ") and "1 yes" in told and "2 no" in told
+    assert next(e for e in Pack(open_.folder).timeline["events"] if e["kind"] == "text")["data"]["text"] == reads
+
+
+def test_an_answer_that_cannot_be_read_settles_nothing(open_):
+    with pytest.raises(SystemExit, match="What does 'four=KETTLES' mean"):
+        doubts.answer(open_, ["1 yes", "four=KETTLES"], "opus")
+    assert len(doubts.left(Pack(open_.folder).timeline)) == 5
+
+
 @pytest.mark.parametrize("name", ["YOUR_MODEL", "your model", "MODEL"])
 def test_the_word_from_the_guide_is_no_name(open_, name):
     with pytest.raises(SystemExit, match="the name of your model"):

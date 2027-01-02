@@ -9,6 +9,7 @@ from __future__ import annotations
 import re
 from typing import TYPE_CHECKING
 
+from . import earned
 from .brief import MAYBE, MOVES, UNSURE, clock, listed, many, named
 
 if TYPE_CHECKING:
@@ -43,24 +44,28 @@ KINDS = {  # what is asked of each kind, and how many of them are counted in the
     ),
 }
 ORDER = list(KINDS)
+PART = r"[,;]\s*(?=\d+\s*=|(?:\d[\d\s,–-]*|rest\s*)(?:yes|no)\b)"  # where the next answer begins behind a comma: a text may hold commas of its own
 
 
 def kind(e: dict) -> str:
     return "cut" if e["kind"] == "gap" else e["kind"]
 
 
-def doubtful(e: dict) -> bool:
+def doubtful(e: dict, sorts: earned.Sorts) -> bool:
     d = e["data"]
     if e["kind"] == "gap":
         return d["what"] == MAYBE
-    return e.get("conf", 1) < UNSURE and (e["kind"] in ("cut", "transition", "flash", "effect") or e["kind"] == "text" and "box" in d or e["kind"] == "camera" and d["move"] not in ("shake", "rotate"))
+    if e["kind"] == "effect" and not sorts.told(e):
+        return False
+    # of texts only those that were hardly read: most others have a `?` for a letter, and there are too many of them
+    return (e.get("conf", 1) < UNSURE or e["kind"] != "text" and "unearned" in sorts.weighed(e)) and (e["kind"] in ("cut", "transition", "flash", "effect") or e["kind"] == "text" and "box" in d or e["kind"] == "camera" and d["move"] not in ("shake", "rotate"))
 
 
 def doubts(timeline: dict) -> dict[int, dict]:
     """All of them by number, kind by kind and in the order of time. Those that were answered keep theirs, so that a number means the same for every reader."""
     answered = timeline.get("answers", [])
-    known = {a["id"] for a in answered}
-    rows = [e for e in timeline["events"] if doubtful(e) and e["id"] not in known] + answered
+    known, sorts = {a["id"] for a in answered}, earned.sorts(timeline)
+    rows = [e for e in timeline["events"] if doubtful(e, sorts) and e["id"] not in known] + answered
     return {n: row for n, row in enumerate(sorted(rows, key=lambda r: (ORDER.index(kind(r)), r["start"], r["end"], r["id"])), 1)}
 
 
@@ -113,7 +118,7 @@ def ask(pack: Pack) -> str:
     file = pack.folder / "look" / f"doubts-{min(rows)}-{max(rows)}.webp"
     cost = save(drawn(pack.timeline["source"], rows, strips(pack, rows, 2 * w)), file)
     lines = [f"{file} · {cost:,} tokens. Open it. The number of each strip stands on its left, time runs to the right.", *questions(rows)]
-    rest = f"{min(rows)}-{max(rows)}" if more > 0 else "rest"
+    rest = f"{min(rows) + 1}-{max(rows)}" if more > 0 else "rest"
     text = next((f' "{n}=what it reads"' for n, e in rows.items() if e["kind"] == "text"), "")
     lines.append(f'Then, with your name: pavfmt answer PACK "{min(rows)} yes, {rest} no"{text} --by YOUR_MODEL')
     return "\n".join(lines + ([f"{more} more come after these: answer them, and ask again."] if more > 0 else []))
@@ -266,10 +271,13 @@ def answer(pack: Pack, said: list[str], by: str = "") -> str:
     with pack.lock():
         timeline = pack.timeline = pack._read()
         rows, all_ = left(timeline), doubts(timeline)
-        texts = {int(found[1]): found[2] for part in said if (found := re.fullmatch(r"\s*(\d+)\s*=\s*(\S.{,399})", part, re.S))}
+        parts = [part for given in said for part in re.split(PART, given)]
+        texts = {int(found[1]): found[2] for part in parts if (found := re.fullmatch(r"\s*(\d+)\s*=\s*(\S.{,399})", part, re.S))}
+        if unread := [part.strip() for part in parts if "=" in part and not re.fullmatch(r"\s*\d+\s*=\s*\S.{,399}", part, re.S)]:
+            raise SystemExit(f"What does {listed([repr(part) for part in unread])} mean? A text that reads something else is answered like this: 4=KETTLE.")
         if odd := [str(n) for n in texts if all_.get(n, {}).get("kind") != "text"]:
             raise SystemExit(f"{listed(odd)} is no text. Write = only after the number of a text, such as 4=KETTLE.")
-        other = " ".join(part for part in said if "=" not in part)
+        other = " ".join(part for part in parts if "=" not in part)
         told = dict.fromkeys(texts, "yes") | (parsed(other, rows, texts) if other.strip() or not texts else {})
         if strange := [str(n) for n in told if n not in all_]:
             raise SystemExit(f"There is no doubt {listed(strange)}. `pavfmt answer PACK` shows them with their numbers.")

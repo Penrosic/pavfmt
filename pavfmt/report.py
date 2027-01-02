@@ -61,15 +61,14 @@ def row(b: Brief, lane: str, e: dict) -> dict:
     """One thing that happens: `s` says what, `m` what else is known of it, `q` that it is unsure, `b` where it is or arrives, `a` where it came from.
     `c` marks what stands in the list only when asked for, `z` what gives way where the timeline is full."""
     found = {"k": lane, "t": e["start"], "e": e["end"]} | ({"q": 1} if doubt(e) else {})
-    e = e | {"conf": max(UNSURE, e.get("conf", 1))}  # the page marks what is unsure in its own way
+    e = e | {"conf": max(UNSURE, e.get("conf", 1)), "unearned": False}  # the page marks what is unsure in its own way
     d, kind = e["data"], e["kind"]
     if kind == "speech":
         found |= {"s": d["text"], "v": d.get("speaker"), "w": words(b, e)}
         more = ", ".join(filter(None, [d.get("tone"), *b.pace(e)]))
     elif kind == "text":
         found |= {"s": d["text"], "c": int(b.spoken(e)), "z": int(d.get("role") == "scene")}
-        role = {"ui": "screen text", "scene": "in the scene"}.get(d.get("role"), d.get("role"))
-        more = b.plain({**e, "data": d | {"role": role}}).removeprefix(f"“{d['text']}”") + b.look(e)
+        more = b.plain(e).removeprefix(f"“{d['text']}”") + b.look(e)
     elif lane == "sound" and d.get("shape", "other") == "other" and (names := b.apt(e)["data"].get("labels")):  # only a model's guess says what it is
         found |= {"q": 1, "s": small(names[0]) + " in the background" * (kind == "ambience" and "level" in d)}
         rest = b.told({**e, "data": d | {"labels": []}}).removeprefix("sound of ").removeprefix("background: steady noise")
