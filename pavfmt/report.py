@@ -89,7 +89,7 @@ def row(b: Brief, lane: str, e: dict) -> dict:
 
 def rows(b: Brief) -> list[dict]:
     """Everything that happens, in time order. Movements nobody would notice stay out, as in the brief."""
-    joined = {e["id"] for e in b.of("transition") if any(e["start"] - 1 <= s["start"] <= e["end"] + 1 for s in b.shots[1:])}  # told at the head of the shot
+    joined = {join["id"] for s in b.shots if (join := b.join_into(s))}  # told at the head of the shot
     moved = b.tidy([e for e in b.of(*LANES["move"]) if e["id"] not in joined and not b.faint(e)])
     found = [row(b, "move", e) for e in moved if b.notice(e) >= SEEN]
     found += [row(b, "said", e) for e in [*b.whole_sentences(), *b.of("overlap", "singing")]]

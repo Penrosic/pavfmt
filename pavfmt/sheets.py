@@ -350,7 +350,7 @@ def visit(timeline: dict, start: float, end: float) -> list[tuple[int, float, fl
     joins = [e for e in timeline["events"] if e["kind"] == "transition"]
     found = []
     for s in shots_of(timeline):
-        join = next((j for j in joins if j["start"] - 1 <= s["start"] <= j["end"] + 1 and s["start"] > 0), None)
+        join = max((j for j in joins if j["start"] - 1 <= s["start"] <= j["end"] + 1 and s["start"] > 0), key=lambda j: j["start"], default=None)  # another may end where this one begins
         first = join["end"] if join else s["start"]
         calm = first + min(0.4 * max(0, s["end"] - first), CALM)
         found.append((0, calm, max(calm + frame, min(calm + 300, s["end"] - 3 * frame))))

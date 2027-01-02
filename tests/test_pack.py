@@ -1495,6 +1495,15 @@ def test_shots_cuts_and_joins_add_up_and_a_still_shot_is_not_told_to_move():
     assert "nothing moves" not in two and "the view goes closer, x1.20" in two and "nothing moves" in three
 
 
+def test_of_two_joins_without_a_gap_each_is_told_where_it_belongs():
+    shots = [event("shot", a, b, id=f"S0{n}", n=n, movement="some") for n, (a, b) in enumerate(((0, 1000), (1000, 2000), (2000, 3000)), 1)]
+    told = lambda *joins: {n: brief.render(timeline([*shots, *(event("transition", a, b, id=f"t{a}", type=kind) for a, b, kind in joins)]), []).split(f"\nS0{n} ")[1].split("\nS0")[0].split("\n\n")[0] for n in (2, 3)}
+    both = told((1000, 2000, "whip"), (2000, 2300, "dissolve"))
+    assert "joined by whip 1.00-2.00" in both[2] and "joined by dissolve 2.00-2.30" in both[3] and "whip" not in both[3]
+    dark = told((1000, 1200, "dissolve"), (1700, 2000, "fade_out"), (2000, 2300, "fade_in"))
+    assert "1.70-2.00" in dark[2] and "2.00-2.30" in dark[3].split("\n")[0]
+
+
 def test_a_doubtful_move_has_no_exact_figures_and_a_sure_one_keeps_them():
     data = {"box_from": [0, 140, 40, 40], "box_to": [140, 140, 40, 40], "scale": 2.83, "overshoot": 39, "rotate": 9, "ease": "overshoot", "peak": 1300}
     told = lambda conf: brief.render(timeline([*SHOTS, event("move", 1200, 1800, **data) | {"conf": conf}]), [])

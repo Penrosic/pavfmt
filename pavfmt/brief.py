@@ -877,7 +877,7 @@ class Brief:
             head += f" {round((shot['end'] - shot['start']) * self.source['fps'] / 1000)}-frame insert{'?' * (not earned.sure('insert'))}"
         same = next((s["id"] for s in self.shots if s["data"].get("setup") == shot["data"].get("setup", object())), shot["id"])
         cut = next((e for e in self.within(shot, "cut") if abs(e["start"] - shot["start"]) < 1), None)
-        join = next((e for e in self.of("transition") if e["start"] - 1 <= shot["start"] <= e["end"] + 1 and shot["start"] > 0), None)
+        join = self.join_into(shot)
         if cut:
             head += (" · cut, a jump in the same framing" if cut["data"].get("jump_cut") else " · cut") + doubt(cut)
             head += f" through a flash of {cut['data']['colour']} light {span(dict(zip(('start', 'end'), cut['data']['light'])))}" if cut["data"].get("light") else ""
@@ -950,7 +950,8 @@ class Brief:
             found += [trait] if trait and trait != usual else ["camera not judged"] if usual and key == "camera" and not trait and "starts" not in d and not self.within(shot, "camera") else []
         phrases, silent = self.view([e for e in self.within(shot, "camera") if e["data"]["move"] != "shake"])
         events = [e for e in self.within(shot, "camera", "move", "appear", "vanish", "change", "freeze", "speed", "flash") if e["id"] not in silent]
-        events += [e for e in self.within(shot, "transition") if not e["start"] - 1 <= shot["start"] <= e["end"] + 1 and e["data"].get("type", "").startswith("fade")]
+        heads = [self.join_into(s) for s in self.shots]
+        events += [e for e in self.within(shot, "transition") if e not in heads and e["data"].get("type", "").startswith("fade")]
         things = sorted(self.tidy([e for e in events if not self.faint(e)]), key=self.notice, reverse=True)
         clear = sum(self.notice(e) >= CLEAR for e in things)  # equals are not cut in the middle
         keep = [e for e in things if self.notice(e) >= SEEN][: (1, 3, max(5, min(clear, 12)), max(5, min(clear, 16)))[self.detail]]
@@ -1189,6 +1190,10 @@ class Brief:
             return named(text)
         self.read.append(bits)
         return text
+
+    def join_into(self, shot: dict) -> dict | None:
+        """The join a shot begins with. Another one may end just there: that belongs to the shot before."""
+        return max((e for e in self.of("transition") if e["start"] - 1 <= shot["start"] <= e["end"] + 1 and shot["start"] > 0), key=lambda e: e["start"], default=None)
 
     def arrivals(self, e: dict) -> list[tuple[float, str]]:
         """The words of a text that come one by one, three or more, each with its start, unless the voice says them."""
