@@ -75,20 +75,31 @@ def plainly(heard) -> str | None:
 
 
 def recogniser(source: tuple[str, str], kind: str, files: list[str], keep: bool = False):
-    """A recogniser from pinned files. With `keep` its prepared graphs stay on disk, which halves the loading time."""
+    """A recogniser from pinned files. With `keep` a prepared copy stays on disk, which needs far less memory."""
     names = ["config.json", "vocab.txt", *files]
     folder = [models.fetch(source[0], f, source[1]) for f in names][0].parent
-    encoder, decoder = models.options(4), models.options(1)  # a decoder's steps, one word piece each, are too small to share out
+
+    def opened(place: Path, level: ort.GraphOptimizationLevel):
+        encoder, decoder = models.options(4), models.options(1)  # a decoder's steps, one word piece each, are too small to share out
+        encoder.graph_optimization_level = decoder.graph_optimization_level = level
+        return onnx_asr.load_model(kind, place, quantization="int8", sess_options=encoder, decoder_config={"sess_options": decoder}).with_timestamps()
+
     if keep and (ready := prepared(folder, names, source[1])):
-        folder = ready
-        encoder.graph_optimization_level = decoder.graph_optimization_level = ort.GraphOptimizationLevel.ORT_DISABLE_ALL
-    return onnx_asr.load_model(kind, folder, quantization="int8", sess_options=encoder, decoder_config={"sess_options": decoder}).with_timestamps()
+        try:
+            return opened(ready, ort.GraphOptimizationLevel.ORT_DISABLE_ALL)
+        except Exception as problem:
+            from .cli import starving
+
+            if starving(problem):
+                raise
+            shutil.rmtree(ready, ignore_errors=True)  # a part of it is gone: the next run makes it anew
+    return opened(folder, ort.GraphOptimizationLevel.ORT_ENABLE_ALL)
 
 
 def prepared(folder: Path, names: list[str], revision: str) -> Path | None:
-    """The model with its graphs already optimised for this processor and runtime. Made on first use, None when it cannot be."""
+    """The model with its graphs already optimised for this processor and runtime. Made when it is not there, None when it cannot be."""
     machine = "".join(c for c in platform.processor() or platform.node() if c.isalnum())  # many Linux systems do not name the processor
-    ready = Path(constants.HF_HUB_CACHE).parent / "pavfmt" / f"{revision[:12]}-{ort.__version__}-{machine}"
+    ready = Path(constants.HF_HUB_CACHE).parent / "pavfmt" / f"{revision[:12]}-{ort.__version__}-{machine}-mapped"
     if ready.exists():
         with suppress(OSError):
             os.utime(ready)  # so that it is known to be in use
@@ -97,15 +108,20 @@ def prepared(folder: Path, names: list[str], revision: str) -> Path | None:
     try:
         ready.parent.mkdir(parents=True, exist_ok=True)
         for old in ready.parent.iterdir():  # each is hundreds of MB, and every new version of the runtime needs its own
-            if time.time() - old.stat().st_mtime > (1 if old.name.startswith("tmp") else 30) * 86400:
+            if old.name == ready.name.removesuffix("-mapped") or time.time() - old.stat().st_mtime > (1 if old.name.startswith("tmp") else 30) * 86400:  # the first is the form of earlier versions
                 shutil.rmtree(old, ignore_errors=True)
         if shutil.disk_usage(ready.parent).free < 3e9:
             raise OSError("less than 3 GB are free")
         making = Path(tempfile.mkdtemp(dir=ready.parent))
+        print("  preparing a model for speech, only this once: about half a minute", file=sys.stderr, flush=True)
         for name in names:
             if name.endswith(".onnx"):
                 how = models.options(4)
                 how.optimized_model_filepath = str(making / name)
+                # its numbers in a file of their own, laid out as the processor wants them: that is mapped, where a copy has to be set aside in memory
+                how.add_session_config_entry("session.optimized_model_external_initializers_file_name", f"{name}.data")
+                how.add_session_config_entry("session.optimized_model_external_initializers_min_size_in_bytes", "1024")
+                how.add_session_config_entry("session.save_external_prepacked_constant_initializers", "1")
                 model = (folder / name).read_bytes()
                 model = float_convolutions(model) if b"ConvInteger" in model else str(folder / name)
                 ort.InferenceSession(model, how, providers=["CPUExecutionProvider"])
@@ -115,6 +131,8 @@ def prepared(folder: Path, names: list[str], revision: str) -> Path | None:
     except Exception as problem:  # a read-only disk or a second run doing the same must not stop the analysis
         if making:
             shutil.rmtree(making, ignore_errors=True)
+        if ready.exists():
+            return ready  # a second run has made it meanwhile
         print(f"  a model is loaded the slow way, no faster copy could be kept: {problem}"[:200], file=sys.stderr, flush=True)
         return None
 
