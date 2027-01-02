@@ -11,6 +11,7 @@ A hand-labelled truth lists kinds it leaves out under `unscored`, and marks word
 import argparse
 import copy
 import json
+import os
 import re
 from collections import Counter, defaultdict
 from difflib import SequenceMatcher
@@ -19,6 +20,8 @@ from itertools import islice, product
 from pathlib import Path
 
 import numpy as np
+
+os.environ.setdefault("OPENBLAS_NUM_THREADS", "1")  # scipy sets 600 MB aside for its threads, none of which is used here
 from scipy.optimize import linear_sum_assignment
 
 # How far apart in ms two events may start and still be the same one. Wide enough to find them, the error is reported on its own.
