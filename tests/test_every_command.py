@@ -142,3 +142,25 @@ def test_a_command_answers_or_refuses_in_a_sentence(measured, tmp_path, monkeypa
         else:
             assert len(told.strip()) > 20, f"{given}: {told!r}"
             assert told.count(SPOKEN) < 2 and (told.rstrip().endswith(SPOKEN) or name in ("open", "help") or not re.search(r"\d\.\d\d-\d+\.\d\d", told)), f"{given}: a small model reads its times as minutes"
+
+
+def test_no_kind_of_event_with_any_of_its_fields_stops_a_command(measured, tmp_path, monkeypatch, capsys):
+    """tests/vocabulary.json holds every kind that was ever measured with every field it ever had. One name for two things once stopped `at` on each movement that comes again."""
+    shutil.copytree(measured, tmp_path / "films")
+    monkeypatch.chdir(tmp_path)
+    video, known = tmp_path / "films" / "one.mp4", json.loads(Path(__file__).with_name("vocabulary.json").read_text("utf-8"))
+    pack = Pack(folder_for(video))
+    first = next(e for e in pack.timeline["events"] if e["kind"] == "shot")
+    for e in known:
+        if e["kind"] == "shot":
+            first["data"] = e["data"] | first["data"]
+    pack.timeline["events"] += [e | {"id": f"{e['kind']}-{n}", "err": 5, "by": "test"} for n, e in enumerate(known) if e["kind"] != "shot"]
+    pack.save()
+    length = pack.timeline["source"]["duration"] / 1000
+    asked = [("watch", {}), ("at", {"what": [f"0-{length}", "1.2", "3.0"]}), ("export", {}), ("report", {}), ("check", {}), ("note", {})]
+    asked += [("find", {"where": str(video), "kind": kind}) for kind in ("said", "shown", "sound", "music", "person", "picture")]
+    asked += [("ask", {"question": [f"What {kind}?"]}) for kind in ("moves", "is heard", "does the camera do", "is clicked", "is written", "is said", "happens from 0 to 9 seconds", "is the music like")]
+    for name, more in asked:
+        options, rest = mcp.command(name, more if name == "find" else {"video": str(video)} | more)
+        cli.main([*([] if name == "watch" else [name]), *options, *rest])
+        assert len(capsys.readouterr().out) > 20, f"{name} {more}"
