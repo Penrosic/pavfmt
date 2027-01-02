@@ -1,6 +1,6 @@
 # Shot lists, footage logs and content checks
 
-**Shot list.** One row for each shot, S01, S02 and so on, none left out and none joined: number, from, to, length, shot size, what is seen, camera, words, sound, how it joins the next. Times, joins, camera, words and sounds come from the brief, shot size and what is seen from the sheets. Times in seconds with two digits, or hours:minutes:seconds:frames if the user edits with it: frame = part of the second times the frame rate.
+**Shot list.** One row for each shot, S01, S02 and so on, none left out and none joined: number, from, to, length, shot size, what is seen, camera, words, sound, how it joins the next. Times, joins, words and sounds come from the brief, shot size and what is seen from the sheets, the camera from both: where they differ, believe the sheet. A cut can be missing in the brief: where two cells of one shot show two places, look there (`pavfmt look VIDEO A-B --every`). Times in seconds with two digits, or hours:minutes:seconds:frames if the user edits with it: frame = part of the second times the frame rate.
 
 **Log of raw footage.** Often one shot runs for minutes. Then split it by what happens, not by guess: where the camera moves, somebody speaks or the scene changes. Each row ends where the next one begins, without gaps or overlaps, and the camera column says how the camera moves all along: held by hand, walking, panning left, still on a stand. Say that there is no cut. Mark what is usable: steady, sharp, clean sound, and what is not.
 

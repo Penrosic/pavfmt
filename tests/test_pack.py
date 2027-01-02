@@ -240,14 +240,14 @@ def test_a_phrase_is_found_over_several_captions_and_in_speech():
 
 @pytest.mark.parametrize(
     ("offset", "old_voice_ends", "says"),
-    [(-300, 600, "J-cut: the next voice starts 300 ms before the picture"), (500, 1400, "L-cut: the voice goes on for 400 ms over the new picture"), (500, 900, None)],
+    [(-300, 600, "J-cut: the next voice starts 300 ms before the picture"), (500, 1400, "goes on from S01"), (500, 900, None)],
 )
-def test_split_edits_have_their_names(offset, old_voice_ends, says):
+def test_a_voice_over_a_cut_is_told(offset, old_voice_ends, says):
     talk = [event("speech", 0, old_voice_ends, "voice", id="speech1", text="a", speaker="A")]
     talk += [event("speech", 1000 + offset, 2500, "voice", id="speech2", text="b", speaker="B")]
     sync = {"voice_at_cuts": [{"cut": "cut1", "voice": "early" if offset < 0 else "late", "offset": offset}]}
     text = brief.render(timeline(SHOTS + talk, sync=sync), [])
-    assert says in text if says else "J-cut" not in text and "L-cut" not in text
+    assert says in text if says else "J-cut" not in text and "goes on from" not in text
 
 
 # Pictures
@@ -887,15 +887,29 @@ def test_captions_are_counted_in_signs_where_no_spaces_part_the_words_and_a_fill
     assert "Captions: 3, usually 1 word at a time, white" in brief.render(timeline([*SHOTS, *alone]), [])
 
 
-def test_the_pace_says_where_the_shots_begin():
-    starts = [0, 1000, 2000, 3000, 4000, 30_000, 60_000]
-    shots = [event("shot", a, b, n=n + 1) for n, (a, b) in enumerate(zip(starts, [*starts[1:], 90_000]))]
-    assert "Shots that begin in each third of the video: 5, 1, 1." in brief.render(timeline(shots, 90_000), [])
+def test_cuts_are_listed_once_to_be_counted():
+    cuts = [event("cut", t, id=f"cut{t}") | {"conf": 0.5 if t == 3000 else 0.9} for t in (1000, 2000, 3000)]
+    whip, gap = event("transition", 3300, 3500, type="whip"), event("gap", 2500, what="may be a cut")
+    told = brief.render(timeline([*SHOTS[:2], event("shot", 3400, 4000, id="S03", n=3), *cuts, whip, gap], 4000), [])
+    assert "Hard cuts at 1.00, 2.00, 3.00?. Perhaps also at 2.50. Other joins: 3.30-3.50 whip; the new shot stands alone from the second time on.\n" in told
 
 
-def test_cuts_against_beats_are_counted_only_while_a_beat_plays():
-    made = timeline(SHOTS) | {"sync": {"beats": {"cuts": 5, "on_beat": 0, "within_ms": 50, "luck": 1.0, "on_purpose": False}}}
-    assert "Beat: none of 5 hard cuts while a beat plays is within 50 ms of it." in brief.render(made, [])
+def test_cuts_near_beats_are_told_only_when_that_is_no_luck():
+    beats = {"cuts": 5, "on_beat": 4, "within_ms": 50, "luck": 0.005}
+    told = lambda purpose: brief.render(timeline(SHOTS) | {"sync": {"beats": beats | {"on_purpose": purpose}}}, [])
+    assert "Beat: 4 of 5 hard cuts while a beat plays are within 50 ms of it" in told(True) and "Beat: " not in told(False)
+
+
+def test_bars_that_keep_their_pace_are_told_by_it():
+    bars = lambda at: brief.render(timeline([*SHOTS, *(event("beat", t, t, "music", id=f"b{t}", down=True) for t in at)], 9000), [])
+    assert "Bars start at 0.50 and then every 2.000 s, the last at 8.50." in bars((500, 2500, 4500, 6500, 8500))
+    assert "Bars start at 0.50, 2.50, 4.80, 6.50." in bars((500, 2500, 4800, 6500))
+
+
+def test_several_guesses_at_the_camera_are_one():
+    moves = [event("camera", t, t + 400, id=f"c{t}", move=move, amount=90) | {"conf": 0.5} for t, move in ((1100, "pan_left"), (1600, "tilt_up"), (2200, "rotate"))]
+    assert "picture: 1.10-2.60 the camera moves, how is not sure\n" in brief.render(timeline([*SHOTS, *moves]), [])
+    assert "1.10-1.50 camera pans left?" in brief.render(timeline([*SHOTS, moves[0]]), [])
 
 
 def test_scripts_without_spaces_keep_none_and_get_fewer_times():
@@ -933,10 +947,10 @@ def test_a_nameless_thing_is_known_by_the_line_beside_it():
 
 
 def test_what_most_shots_share_is_told_once():
-    shots = [event("shot", t, t + 1000, id=f"S{t // 1000 + 1:02d}", n=t // 1000 + 1, camera="still", movement="much" if t == 1000 else "some") for t in range(0, 4000, 1000)]
+    shots = [event("shot", t, t + 1000, id=f"S{t // 1000 + 1:02d}", n=t // 1000 + 1, camera="still", movement="still" if t == 1000 else "some") for t in range(0, 4000, 1000)]
     text = brief.render(timeline(shots, 4000), [])
-    assert "Unless told otherwise: some movement, camera still.\n" in text
-    assert text.count("camera still") == 1 and "S02 1.00-2.00\n  picture: much movement\n" in text
+    assert "Unless told otherwise: camera still.\n" in text
+    assert text.count("camera still") == 1 and "S02 1.00-2.00\n  picture: nothing moves\n" in text
 
 
 def test_passers_by_are_no_empty_street():
@@ -1228,7 +1242,7 @@ def test_where_the_sound_is_loudest_is_told_only_when_one_moment_stands_out():
 def test_the_brief_says_which_of_its_lines_are_safe_and_which_can_be_misread():
     text = brief.render(timeline([*SHOTS, event("effect", 1500, 1600, "sound", shape="pop")]), [])
     assert "measured and holds" not in text
-    assert "Sure: " in text and "Not sure, even without a `?`: that no cut, join or small print is missing" in text and "believe the picture" in text
+    assert "Sure: " in text and "Not sure, even without a `?`: that no cut, join, camera move, small print or voice under another is missing" in text and "believe the picture" in text
 
 
 def test_what_is_unsure_is_counted_as_unsure_and_is_never_the_only_one():
@@ -1246,7 +1260,7 @@ def test_shots_cuts_and_joins_add_up_and_a_still_shot_is_not_told_to_move():
     fades = [event("transition", a, b, id=f"t{a}", type=kind) for a, b, kind in ((0, 300, "fade_in"), (1700, 2000, "fade_out"), (2000, 2300, "fade_in"), (2700, 3000, "fade_out"))]
     zoom = event("camera", 1100, 1600, move="zoom_in", amount=1.2)
     text = brief.render(timeline([*shots, event("cut", 1000), *fades, zoom]), [])
-    assert "3 shots (1 hard cut, 1 other join) · fades in at the start · fades out at the end · 0 flashes" in text
+    assert "3 shots (1 hard cut, 1 other join) · fades in at the start · fades out at the end · 0 texts" in text and "flash" not in text
     one, two, three = (text.split(f"S0{n} ")[1].split("\nS0")[0].split("\n\n")[0] for n in (1, 2, 3))
     assert "nothing moves" not in two and "zoom in x1.20" in two and "nothing moves" in three
 
@@ -1428,6 +1442,9 @@ def test_help_says_when_there_is_no_such_page_and_how_the_command_itself_is_writ
     main(["export", "--help"])
     told = capsys.readouterr().out
     assert told.startswith("pavfmt export PACK") and "pavfmt captions" in told
+    main(["look", "--help"])
+    told = capsys.readouterr().out
+    assert told.startswith("# Closer") and "--diff" in told and "pavfmt find" not in told
 
 
 def test_a_pack_given_with_again_or_another_sound_track_is_measured_and_not_only_shown(pack, monkeypatch, tmp_path, video, capsys):
@@ -1697,3 +1714,18 @@ def test_the_name_of_a_video_cannot_run_a_command_from_a_printed_line():
         assert typed(name) == line
         if os.name != "nt":
             assert subprocess.run(["sh", "-c", f"printf %s {line}"], capture_output=True, text=True).stdout == name
+
+
+@pytest.mark.parametrize(("hz", "told"), [((110, 205), ("low voice, from the left", "high voice")), ((150, 160), ("from the left", "")), ((190, 240), ("low voice, from the left", "high voice")), ((None, None), ("from the left", ""))])
+def test_a_voice_is_told_by_how_it_sounds_at_its_first_words(hz, told):
+    lines = [(0, 900, "V1"), (1000, 1900, "V2"), (2000, 2900, "V1")]
+    talk = [event("speech", a, b, "voice", id=f"s{a}", text="so it goes", speaker=who, **({"hz": hz[who == "V2"]} if hz[0] else {}), **({"side": "left"} if who == "V1" else {})) for a, b, who in lines]
+    text = brief.render(timeline([*SHOTS, *talk]), [])
+    one, two = (f"{who} ({how}) “" if how else f"{who} “" for who, how in zip(("V1", "V2"), told))
+    assert one in text and two in text and text.count("from the left") == 1
+
+
+def test_what_comes_in_from_outside_says_when_it_is_first_seen():
+    slide = lambda box, seen: brief.render(timeline([*SHOTS, event("move", 1200, 2200, box_from=box, box_to=[20, 20, 90, 60], seen=[seen, 2100], ease="in-out") | {"conf": 0.9}]), [])
+    assert ", slow at both ends, first seen at 1.45\n" in slide([20, 320, 90, 60], 1450)
+    assert "first seen" not in slide([20, 320, 90, 60], 1230) and "first seen" not in slide([20, 200, 90, 60], 1450)

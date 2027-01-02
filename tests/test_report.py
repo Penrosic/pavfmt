@@ -74,7 +74,7 @@ def test_what_only_repeats_stands_in_the_list_on_demand_and_a_join_is_told_at_th
     push = event("transition", 900, 1100, type="push", direction="left")
     quiet, music = event("silence", 2000, 2900, "sound"), event("music", 0, 3000, "music", tempo=120)
     found = rows([push, quiet, music, event("section", 0, 2000, "music", label="drop", level=-3)])
-    assert [(r["k"], r["s"], r.get("c")) for r in found] == [("music", "music", 0), ("music", "drop", 0), ("sound", "silence", 1)]
+    assert [(r["k"], r["s"], r.get("c")) for r in found] == [("music", "music", 0), ("music", "at full force", 0), ("sound", "silence", 1)]
 
 
 def test_what_a_reader_saw_stands_with_its_shot_its_moment_or_the_whole_video(pack, tmp_path):  # noqa: F811
