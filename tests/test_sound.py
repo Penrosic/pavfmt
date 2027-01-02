@@ -409,6 +409,20 @@ def test_an_engine_behind_talk_is_a_stretch_of_its_own(monkeypatch):
     assert len(sound.ambience(asked, rest, [{"start": 10100.0, "end": 16900.0, "sure": 0.9}])) == 2  # the engine is an effect already
 
 
+def test_the_echo_of_a_clean_voice_is_no_background_that_comes_and_goes(monkeypatch):
+    monkeypatch.setattr(sound.hearing, "name_sounds", lambda clips: np.zeros((len(clips), 527)))
+    rest = -50 + np.random.default_rng(3).normal(0, 1, 2000)
+    words = [SimpleNamespace(start=10.0 * a, end=10.0 * a + 700) for a in range(100, 900, 100)]
+    for w in words:
+        rest[int(w.start / 10) : int(w.end / 10) + 8] = -33
+    asked = SimpleNamespace(of=lambda kind: words if kind == "word" else [], mono16=np.zeros(20 * 16000, np.float32))
+    ((start, end, data),) = sound.ambience(asked, rest, [])
+    assert (start, end) == (0, 20000) and abs(data["level"] + 50) < 2
+    assert sound.ambience(asked, rest - 12, []) == []  # a room as quiet as that nobody hears
+    rest[:] = -50 + 12 * (np.arange(2000) // 30 % 2)  # glass that keeps clattering is no steady noise
+    assert sound.ambience(asked, rest, []) == []
+
+
 def test_what_taking_out_a_voice_leaves_behind_is_no_background():
     rest = np.full(1000, -90.0)
     rest[100:900] = -58  # somebody talks nearly without a breath, and then the track is silent

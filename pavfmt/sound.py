@@ -965,7 +965,8 @@ def levels_of(level: np.ndarray) -> list[tuple[int, int]]:
 def ambience(job: Job, rest: np.ndarray, found: list[dict]) -> list[tuple[float, float, dict]]:
     """The place that is heard behind talk and effects, in stretches of one level. `rest` is the level without the voice, one value each 10 ms.
 
-    Somebody who talks leaves gaps between the syllables, and there the place is heard: in the quietest tenth of every half second.
+    Somebody who talks leaves gaps between the syllables, and there the place is heard: in the quietest tenth of every half second. In the pauses it is heard
+    better, without the voice's echo: where there are any, they say how loud it is.
     """
     size = 50
     count = len(rest) // size
@@ -986,14 +987,19 @@ def ambience(job: Job, rest: np.ndarray, found: list[dict]) -> list[tuple[float,
         if last - first < 200:
             continue
         for a, b in ((first + a, first + b) for a, b in levels_of(low[first:last])):
-            floor, known = float(np.median(low[a:b])), calm[a:b]
-            if (np.median(rest[a:b][known]) if known.sum() >= 30 else min(place, floor)) < -70:
-                continue
+            known = calm[a:b]
+            paused = known.sum() >= 30
+            floor = float(np.median(rest[a:b][known] if paused else low[a:b]))
+            if (floor if paused else min(place, floor)) < -58 or paused and np.subtract(*np.percentile(rest[a:b][known], [90, 10])) > 10:
+                continue  # hardly to be heard, or no steady noise but one thing after the other
             if any(min(e / 10, b) - max(s / 10, a) > 0.7 * (b - a) for s, e in told):  # a sound that is told already
                 continue
             data = {"level": round(floor, 1)}
             if out and out[-1][1] == a * 10:
                 data["step"] = round(floor - out[-1][2]["level"], 1)
+                if abs(data["step"]) < 6:  # only the echo of the voice made two of it
+                    out[-1] = (out[-1][0], b * 10.0, out[-1][2])
+                    continue
             still = np.concatenate([job.mono16[(a + i) * 160 : (a + j) * 160] for i, j in runs(known) if j - i > 10] or [np.zeros(0)])[: 10 * 16000]
             if len(still) > 16000:
                 score = hearing.name_sounds([still])[0]
