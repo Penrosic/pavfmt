@@ -1728,9 +1728,9 @@ def _numbers(d: dict) -> str:
     return "".join(f", {x}" for x in found)
 
 
-def around(timeline: dict, start: float, end: float, heard: bool = False) -> str:
+def around(timeline: dict, start: float, end: float, heard: bool = False, findings: list[dict] = ()) -> str:
     """Every event at a moment or in a stretch, and the nearest ones on either side of a moment. Only what can be `heard`, without the beats, if asked."""
-    b = Brief(timeline, [], FULL, 0, timeline["source"]["duration"])
+    b = Brief(timeline, findings, FULL, 0, timeline["source"]["duration"])
     skip = lambda e: e["kind"] in ("shot", "loudness") or heard and (e["track"] in ("picture", "text") or e["kind"] == "beat")
     events = sorted((e for e in timeline["events"] if not skip(e)), key=lambda e: (e["start"], e["end"]))
     moment = end - start < 1
@@ -1738,14 +1738,26 @@ def around(timeline: dict, start: float, end: float, heard: bool = False) -> str
     shots = b.shots[max(0, bisect_right(b.starts, start + 1) - 1) : max(1, bisect_right(b.starts, max(end - 1, start + 1)))]
     told_clock = on_clock(start)
     lines = [clock(start) + ("" if moment else f"-{clock(end)}") + told_clock + " · " + ", ".join(f"{s['id']} {span(s)}" for s in shots)]
+    for s in () if heard else shots[:12]:  # what holds for all of a shot
+        d = s["data"]
+        about = [d["size"]] if d.get("size") else []
+        about += b.people(d) + [b.trait(s, key) for key in TRAITS]
+        about += [f"mostly {listed(list(dict.fromkeys(map(colour, d['colours']))))}"] if d.get("colours") else []
+        lines += [f"  {s['id']}: {' · '.join(about)}"] if (about := [x for x in about if x]) else []
+    lines += [f"  saw {f['target']}: {f['text']}" for f in findings if not heard and f["start"] <= end and f["end"] > start]
     now = [e for e in events if e["start"] <= end + slack and e["end"] >= start - slack]
+    beats = [] if moment else [e for e in now if e["kind"] == "beat"]
     for e in now:
-        err = f" ±{e['err']:.0f} ms" if e.get("err") else ""
-        told = b.told(b.known(e)) + _numbers(e["data"])
+        if not moment and e["kind"] in ("beat", "word"):  # told in one row below, and with their sentence
+            continue
+        err = f" ±{e['err']:.0f} ms" if e.get("err", 0) >= 50 else ""
+        told = b.sentence(e) if e["kind"] == "speech" and not moment else b.told(b.known(e)) + _numbers(e["data"])
         track = "" if told.startswith(e["track"]) else f"{e['track']}: "
         now_clock = on_clock(e["start"])
         lines.append(f"  {span(e)}{now_clock if now_clock != told_clock else ''} {track}{told}{err}")
         told_clock = now_clock
+    if beats:
+        lines.append("  beats, * the first of a bar: " + " ".join(clock(e["start"]) + "*" * bool(e["data"].get("down")) for e in beats))
     if not now:
         lines.append("  nothing measured here")
     if moment:

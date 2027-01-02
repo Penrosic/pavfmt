@@ -359,6 +359,15 @@ def test_look_says_which_frames_are_damaged(pack, monkeypatch):
         look.look(pack, "0.9-1.1")
 
 
+def test_a_stretch_tells_beats_in_one_row_and_words_with_their_sentence():
+    beats = [event("beat", 500 * n, 500 * n, "music", id=f"b{n}", down=n % 4 == 0) | {"err": 8} for n in range(6)]
+    words = [event("word", 1100 + 300 * n, 1300 + 300 * n, "voice", id=f"w{n}", text=w, speaker="V1") for n, w in enumerate("bring the lamp".split())]
+    made = timeline([*SHOTS, *beats, event("speech", 1100, 1900, "voice", text="bring the lamp", speaker="V1"), *words])
+    stretch, moment = brief.around(made, 0, 3000), brief.around(made, 1500, 1500)
+    assert "  beats, * the first of a bar: 0.00* 0.50 1.00 1.50 2.00* 2.50" in stretch and "1.10 bring 1.40 the 1.70 lamp" in stretch and stretch.count("lamp") == 1
+    assert "beat" in moment.splitlines()[1] + moment.splitlines()[2] + moment.splitlines()[3] and "±" not in stretch
+
+
 def test_listen_leaves_out_pictures_and_beats_but_no_word_that_is_said():
     events = [event("speech", 1000, 2000, "voice", text="Now beat the eggs"), event("beat", 1500, 1500, "music", down=True), event("camera", 1000, 2000, move="rotate", amount=7)]
     heard = brief.around(timeline([*SHOTS, *events]), 1000, 2000, heard=True)
@@ -1143,6 +1152,15 @@ def test_shots_are_asked_for_by_name_and_a_wrong_word_stops_nothing(tmp_path, ca
     assert "“zebra” is not said" in told and "only 3.00 s long: there is nothing at 1:30" in told
     with pytest.raises(SystemExit, match="only 3.00 s long"):
         notes.moments(pack, ["60-70"], spans=True)
+
+
+def test_at_tells_a_stretch_in_full(tmp_path):
+    shots = [event("shot", 0, 1000, id="S01", n=1), event("shot", 1000, 3000, id="S02", n=2, size="close-up", colours=["#5a0c08", "#c8beb4"], camera="still", people=[{"person": 1, "where": "left"}], faces=1)]
+    pack = Pack(tmp_path, timeline(shots))
+    pack.save()
+    notes.note(pack, ["S02 a baker laughs", "S01 an empty street"])
+    told = notes.at(pack, "1.5")
+    assert "  S02: close-up · person 1 on the left · camera still · mostly dark red and light grey\n  saw S02: a baker laughs\n" in told and "street" not in told
 
 
 def test_a_note_keeps_what_the_video_is_and_checks_its_picture(tmp_path):

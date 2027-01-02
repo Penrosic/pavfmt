@@ -69,7 +69,7 @@ def test_every_line_of_a_long_video_has_it_once():
     source = {"file": "a.mp4", "width": 180, "height": 320, "fps": 25, "frames": 35_000, "duration": 1_400_000, "sound": True, "measured": ["shots", "speech"]}
     made = {"source": source, "events": [*shots, *said], "parts": [[0, 700_000], [700_000, 1_400_000]]}
     near = brief.around(made, 1_320_000, 1_327_000).splitlines()
-    assert near[0].startswith("1320.00-1327.00 (22:00) · S14") and [line.count("(22:0") for line in near[1:]] == [1, 0, 0, 0]  # not again while it is the same
+    assert near[0].startswith("1320.00-1327.00 (22:00) · S14") and [line.count("(22:0") for line in near[1:]] == [1, 0]  # not again while it is the same
     assert find.lines(made, [], "late").startswith("1325.40-1326.30 (22:05) said in S14") and "(0:" not in find.lines(made, [], "early")
     overview, part = brief.render(made, []), brief.render(made, [], 1)
     assert "parts/02.md 700.00-1400.00 (11:40)" in overview and "  1325.40 (22:05) V1: “late”" in overview and "  5.00 V1: “early”" in overview

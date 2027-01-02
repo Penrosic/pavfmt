@@ -62,7 +62,7 @@ def at(pack: Pack, given: str, heard: bool = False) -> str:
         return lines(pack.timeline, pack.findings, given) or f"“{given}” is not said, shown or heard as measured. {advice}"
     if part and not (time[0] < part[1] and time[1] >= part[0]):
         return f"{given} was not measured: this pack holds only {clock(part[0])}-{clock(part[1])} ({told(part[0])} to {told(part[1])}) of the video, in the times of the whole video. For another part: pavfmt VIDEO --part 30:00-32:00"
-    text = around(pack.timeline, *inside(pack, *time), heard)
+    text = around(pack.timeline, *inside(pack, *time), heard, pack.findings)
     if len(text) > LIMIT:
         text = text[:LIMIT].rsplit("\n", 1)[0] + "\nMore than fits. Ask for a shorter stretch."
     return text
