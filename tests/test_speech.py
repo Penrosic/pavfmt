@@ -417,6 +417,17 @@ def test_singing_without_words_is_a_maybe():
     assert list(speech.singing(starts, scores, words(("la", 6, 7, 1), ("le", 10, 11, 1)))) == []
 
 
+def test_a_shout_in_the_shortest_sound_that_is_listened_to_at_all_is_read(monkeypatch):
+    monkeypatch.setattr(hearing, "names", lambda: ["Shout"])
+    monkeypatch.setattr(hearing, "name_sounds", lambda clips: np.ones((len(clips), 1)))
+    for length in range(RATE, 5 * RATE, 1111):
+        sound = np.ones(length, np.float32)
+        chance = np.zeros(-(-length // speech.STEP))
+        spans = speech.unheard(chance, *hearing.over_time(SimpleNamespace(mono16=sound)))
+        talk = speech.Talk(sound, chance, more=spans)
+        assert spans and all(len(talk.clip(*part)) > RATE // 4 for part in talk.parts), length
+
+
 def test_a_song_of_which_only_a_part_was_read_says_so():
     scores = np.zeros((28, 527))
     scores[:, hearing.names().index("Music")] = 0.8
