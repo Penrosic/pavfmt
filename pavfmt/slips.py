@@ -29,12 +29,13 @@ SELDOM = NEVER | set(
 JOIN = {"and", "or", "but", "so", "because", "und", "oder", "aber", "y", "o", "pero", "et", "ou", "mais"}
 # the few that people really say twice while they look for the next one. "That that", "had had" and "no, no" are none
 LITTLE = set(
-    """a an the and or but i we you he she they it my your his her our their to of in on at for with from is are was were if when what how this i'm it's we're they're you're he's she's that's i've we've i'll we'll you'll they'll i'd we'd
+    """a an the and or but i we you he she they it my your his her our their to of in on at for with from is are was were if when what how this i'm it's we're they're you're he's she's that's i've we've i'll we'll you'll they'll i'd we'd which these those as about than by some into there's let's what's
     ich und oder ein eine wir zu mit auf von wie es ist el y que del con por para un una como se yo o porque si los es
     de des les le dans elle et qui c'est je du""".split()  # not "die die", "vous vous", "no no": these are said twice and meant
 )
 CLOSE = set("you it this that is are was were her".split())  # with a comma behind them they may end one thought and begin the next: if you want it, it is yours
 LEAD = JOIN | set("that if when while as then than what how where why now who which well yeah".split())  # behind these a thought begins: now that it, it is ours
+SHORTENED = set("i he she it we they there".split())  # "you" and "that" may end one thought and begin the next: I told you you're late
 TWICE = set("blah die das sie muy vous nous très ça very really so no yes yeah that had much many more long far bye ha go come knock well now there okay never again on".split())  # often said twice and meant
 REMARK = re.compile(
     r"\b(let me (?:just )?(?:(?:do|try|say|start|take) (?:that|this|it|again|over)|redo)|start (?:(?:that|this|it) )?(?:again|over)|(?:do|try|say|take) (?:that|it|this|that one|this one) again|try again|one more time|once more|again from the top|from the top"
@@ -101,7 +102,15 @@ class Line:
     def places(self, at: int) -> list[int]:
         """Where the word at `at` comes again soon, said by the same voice, nearest first."""
         who = self.words[at]["data"].get("speaker")
+        if self.shortened(at):
+            return [at + 1]
         return [k for k in self.where[self.said[at]] if at < k <= at + FAR and self.words[k]["data"].get("speaker") == who]
+
+    def shortened(self, at: int) -> bool:
+        """Whether the next word is this one again in its short form: I I've, it it's. Not "if you want it, it's yours"."""
+        one, two = self.said[at], self.said[at + 1] if at + 1 < len(self.said) else ""
+        same = one in SHORTENED and two.startswith(f"{one}'") and self.words[at]["data"].get("speaker") == self.words[at + 1]["data"].get("speaker")
+        return same and not self.ends(at) and (one == "i" or self.words[at]["data"]["text"][-1].isalnum())
 
     def text(self, a: int, b: int) -> str:
         return " ".join(w["data"]["text"] for w in self.words[a:b])
@@ -132,6 +141,8 @@ class Line:
 
     def judge(self, at: int, again: int) -> tuple[str, bool] | None:
         """What the words from `at` to `again` are, when those from `again` on say them once more, and whether that is sure."""
+        if self.shortened(at):
+            return "stutter", True
         end = self.remark(at, again)
         first, mark = self.said[at:end], self.words[end - 1]["data"]["text"][-1]
         size, later = len(first), self.said[again : again + end - at + 3]

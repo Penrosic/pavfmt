@@ -52,6 +52,16 @@ def test_a_small_word_that_ends_one_thought_and_begins_the_next_is_a_question():
     assert told("If the cook wants to see you, you go. I, I say so.") == [("stutter", "you,", False), ("stutter", "I,", True)]
 
 
+@pytest.mark.parametrize("text", ["And then I I've started.", "I, I'm not from here.", "So it it's closed now.", "They they'd all gone home.", "There there's one more.", "It was green, which which is odd.", "Take these these two cups.", "It is as as cold as ice."])
+def test_a_word_before_its_own_short_form_and_more_small_words_are_said_twice(text):
+    assert [(kind, sure) for kind, _, sure in told(text)] == [("stutter", True)]
+
+
+@pytest.mark.parametrize("text", ["I told you you're late.", "If you want it, it's yours.", "We know that that's true.", "What he does he's good at.", "Do not worry about it. Um, it's solid.", "If you want to do it, um, it's yours."])
+def test_a_short_form_that_begins_something_new_is_none(text):
+    assert [kind for kind, *_ in told(text) if kind != "filler"] == []
+
+
 @pytest.mark.parametrize("text", ["They live on, on the hill.", "And now that it, it seems to work.", "He said this, this, this is mine.", "So you, you go home."])
 def test_a_small_word_that_can_only_begin_something_is_a_slip_in_spite_of_its_comma(text):
     found = told(text)
