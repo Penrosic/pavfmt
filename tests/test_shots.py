@@ -67,6 +67,20 @@ def test_a_push_is_told_with_doubt_and_a_dissolve_is_sure(tmp_path):
     assert joins["push"] < 0.6 <= joins["dissolve"]
 
 
+def test_a_fast_pan_that_sinks_into_black_is_a_fade(tmp_path):
+    """No two frames of it are alike, but the light goes down evenly."""
+    street, room = np.hstack([view(textured(k)) for k in (180, 181, 182)]), view(textured(183))
+    pan = [street[:, 24 * k : 24 * k + room.shape[1]] for k in range(32)]
+    dark = [(picture * (1 - max(0, k - 17) / 14)).astype(np.uint8) for k, picture in enumerate(pan)]
+    joins = [e for e in found(tmp_path / "a.mp4", [pan[0]] * 20 + dark + [room] * 20)[0] if e[0] == "transition"]
+    assert [e[3]["type"] for e in joins] == ["fade_out"] and abs(joins[0][1] - 38) < 3 and abs(joins[0][2] - 51) < 3
+
+
+def test_a_join_that_two_finders_see_is_sure_and_one_that_only_one_sees_is_a_doubt():
+    first, second = [(10, 20, 0.77, {"type": "dissolve"}), (50, 60, 0.95, {"type": "fade_out"})], [(12, 24, 0.55, {"type": "wipe"}), (80, 95, 0.9, {"type": "dissolve"})]
+    assert joins.agreed(first, second) == [(10, 20, 0.9, {"type": "dissolve"}), (50, 60, 0.55, {"type": "fade_out"}), (80, 95, 0.55, {"type": "dissolve"})]
+
+
 def test_a_tall_picture_between_black_bars_is_judged_on_its_own_size(tmp_path):
     def barred(picture):
         frame = np.zeros((360, 640), np.uint8)

@@ -12,7 +12,8 @@ from av.codec.codec import UnknownCodecError
 from . import news
 from .brief import colour
 from .core import Event, Job
-from .joins import EXPLAINED, FAST, hurried, looked_into
+from .joins import EXPLAINED, FAST, agreed, hurried, looked_into
+from .joins import joins as turned
 from .scan import BLOCK, Scan, block_likeness, chain, likeness, lit, tiles, warp
 
 LAGS = (1600, 1000, 530, 270, 130)  # ms between frames compared for slow changes. Longest first, to see each change whole
@@ -36,7 +37,8 @@ def run(job: Job) -> None:
     cuts = film.cuts(flashes + joins)
     cuts = witnessed(job.scan, cuts, {t for t in cuts if t not in film.within and any(a - 2 <= t <= b + 1 for a, b in film.turns)})
     joins += film.emptied(flashes + joins, cuts)
-    joins += film.blends(sorted(flashes + joins + film.arrivals + [(t, t) for t in cuts], key=lambda j: j[:2]))
+    taken = sorted(flashes + joins + film.arrivals + [(t, t) for t in cuts], key=lambda j: j[:2])
+    joins += agreed(film.blends(taken), turned(film, taken))
     joins = sorted((j for j in joins if "fade" in j[3]["type"] or not film.only_moved(max(0, j[0] - 1), min(j[1], film.n - 1))), key=lambda j: j[0])
     joins = [(a, b, min(conf, 0.55) if data["type"] in GUESSED else conf, data) for a, b, conf, data in joins]
     film.dress(cuts, joins + flashes)
@@ -396,7 +398,7 @@ class Film:
                     elif abs(ahead - k) * self.frame_ms > 200:  # a slow end climbs in steps
                         break
                 middle = (k + start) // 2
-                if abs(k - start) > 2 and self.unlike(np.array([k]), np.array([middle]))[0] < 0.6:
+                if abs(k - start) > 2 and (self.unlike(np.array([k]), np.array([middle]))[0] < 0.6 or self.dims(*sorted((k, start)))):
                     span = sorted((k + 1, start) if way < 0 else (start + 1, k))
                     if self.on_a_page(start, k):
                         self.arrivals.append(tuple(span))
@@ -405,6 +407,11 @@ class Film:
                     if not double or way > 0:
                         found = [f for f in found if f not in double] + [(*span, 0.95, {"type": name} | ({"colour": "white"} if self.mean[start] > 200 else {}))]
         return found
+
+    def dims(self, a: int, b: int) -> bool:
+        """The light goes evenly down to black or up from it, whatever moves in the picture meanwhile."""
+        light = self.mean[a : b + 1]
+        return bool(light.min() < 4 and np.ptp(light) > 30 and np.abs(light - np.linspace(light[0], light[-1], len(light))).max() < 0.1 * np.ptp(light))
 
     def emptied(self, taken: list[tuple], cuts: Iterable[int]) -> list[tuple]:
         """Everything on a page goes, and something else comes: a new scene, though the page itself stays."""
