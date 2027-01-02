@@ -530,6 +530,15 @@ def test_a_border_is_told_where_the_sound_changes_and_not_where_only_the_bars_di
     assert sections(job, power, centres) == [("steady", 0.0)]
 
 
+def test_what_a_voice_leaves_behind_is_no_border():
+    job, power, centres = plays([(12, "bass pad drums")])
+    power[2400:, 20:45] *= 20  # somebody else speaks, and the enhancer leaves more of him
+    talk = [("word", float(t), t + 480.0) for t in range(0, 24000, 500)]
+    assert sections(job, power, centres, *talk) == [("steady", 0.0)]
+    job, power, centres = plays([(6, "pad"), (6, "bass pad drums")])
+    assert sections(job, power, centres, *[w for w in talk if abs(w[1] - 12000) > 1000])[1] == ("steady", 12.0)  # the voice pauses there
+
+
 def test_a_border_that_is_hardly_heard_is_told_with_doubt():
     job, power, centres = plays([(6, "bass pad drums"), (6, "bass pad drums")])
     power[2400:] *= 2.3  # 3.6 dB

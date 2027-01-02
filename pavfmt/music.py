@@ -634,22 +634,22 @@ def steps(power: np.ndarray, centres: np.ndarray, start: float, reach: float, mo
     return near[best] / 200, float(size[best]), float(size[np.abs(near - start * 200).argmin()])
 
 
-def turns(power: np.ndarray, voice: np.ndarray, centres: np.ndarray) -> np.ndarray:
+def turns(power: np.ndarray, spoken: np.ndarray, centres: np.ndarray) -> np.ndarray:
     """How much the music changes at every 50 ms, at once and for good: in level, in its bass, or in its bands on average, whichever changes most for its kind.
 
-    The 2.5 s before are held against the 2.5 s after, and count for no more than what half a second on each side differs. Where a voice may hide the
-    music nothing is heard.
+    The 2.5 s before are held against the 2.5 s after, and count for no more than what half a second on each side differs. The music is only heard
+    between the words, which `spoken` marks: what is left of a voice changes with who speaks.
     """
     rows, kinds = len(power) // 10, [centres > 0, centres < 130, *((centres >= a) & (centres < b) for a, b in itertools.pairwise((130, 400, 1000, 2500, 6000, 20000)))]
-    tone, talk = (np.stack([p[: rows * 10, of].sum(1).reshape(rows, 10).mean(1) for of in kinds], 1) for p in (power, voice))
-    level = hearing.db(tone)
-    level = np.where(tone > 0.06 * talk, np.maximum(level, np.percentile(level, 95, axis=0) - 45), np.nan)
+    level = hearing.db(np.stack([power[: rows * 10, of].sum(1).reshape(rows, 10).mean(1) for of in kinds], 1))
+    level = np.maximum(level, np.percentile(level, 95, axis=0) - 45)
+    level[spoken[:rows]] = np.nan
 
     def change(count: int) -> np.ndarray:
         around = np.sort(np.lib.stride_tricks.sliding_window_view(np.pad(level, ((count, count), (0, 0)), constant_values=np.nan), count, 0), 2)
         known = np.isfinite(around).sum(2)
         middle = np.take_along_axis(around, (0.6 * np.maximum(known - 1, 0)).astype(int)[..., None], 2)[..., 0]
-        middle[known < count / 5] = np.nan
+        middle[known < 0.4 * count] = np.nan  # a second of music alone, or it is no witness
         return middle[count : count + rows] - middle[:rows]
 
     lasting, sudden = change(50), change(10)
@@ -798,7 +798,9 @@ def patterns(job: Job, power: np.ndarray, centres: np.ndarray, low: float, high:
     for r, end in zip(rows, [*(r["first"] for r in rows[1:]), len(whole)]):
         level = halves[2 * r["first"] : 2 * end]
         n = np.flatnonzero(np.isfinite(level))
-        if r.get("label") == "steady" and len(n) > 3 and abs(np.corrcoef(n, level[n])[0, 1]) > 0.8:
+        a, b = 1000 * bars[r["first"]], 1000 * bars[end]
+        under_talk = sum(max(min(w.end, b) - max(w.start, a), 0) for w in job.of("word")) > 0.5 * (b - a)
+        if r.get("label") == "steady" and not under_talk and len(n) > 3 and abs(np.corrcoef(n, level[n])[0, 1]) > 0.8:
             drift = np.polyfit(n, level[n], 1)[0] * len(level)
             r["label"] = "swells" if drift > 6 else "fades" if drift < -6 else "steady"
     for r in rows:
@@ -828,7 +830,10 @@ def add_sections(job: Job, power: np.ndarray, voice: np.ndarray, centres: np.nda
         else:
             spans.append([e.start / 1000, e.end / 1000])
     for low, high in spans:
-        change = turns(*(p[int(low * 200) : int(high * 200)] for p in (power, voice)), centres)
+        spoken = np.zeros(int((high - low) * 20) + 1, bool)
+        for w in job.of("word"):
+            spoken[max(int((w.start / 1000 - low - 0.05) * 20), 0) : max(int((w.end / 1000 - low + 0.1) * 20) + 1, 0)] = True
+        change = turns(power[int(low * 200) : int(high * 200)], spoken, centres)
         tops = hearing.peaks(change, FAINT, 30)
         rows = patterns(job, power, centres, low, high, low + tops / 20, change[tops]) or swells(job, power, voice, centres, low, high)
         beats = np.array([e.start / 1000 for e in job.of("beat") if low <= e.start / 1000 < high])
