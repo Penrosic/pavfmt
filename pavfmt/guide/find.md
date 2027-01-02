@@ -26,7 +26,7 @@ It searches what is said, shown as text and heard, people by name, music, cuts, 
 
 A sheet shows a few cells of each shot, so "I did not see one" is the honest answer, not "there is none".
 
-**Many videos.** More than three new ones, or ten minutes of them, are first listed with the time it takes: tell the user, and measure all with `--all` when he agrees, or only those that matter. It takes one to two times their length. Run it in the background. It says how far it is, and may be stopped and started again: finished ones stay. What is done can be searched meanwhile.
+**Many videos.** More than three new ones, or ten minutes of them, are first listed with the time it takes: tell the user, and measure all with `--all` when he agrees, or only those that matter. It takes about twice their length. Run it in the background. It says how far it is, and may be stopped and started again: finished ones stay. What is done can be searched meanwhile.
 
 **Long videos.** Over 10 minutes, or over 3 when a lot happens, the brief is an overview by parts. Find the moment, then open its part and the picture that shows it in one step, such as `PACK/parts/03.md` and `PACK/parts/03-02.webp`. To cover all of it, give each part to a helper: "Read PACK/parts/03.md, open the pictures it names, save what you see with `pavfmt note PACK "P3 what this part is" "S21 what is seen"`, tell me the rest in 10 lines." Then read the overview again: it holds what they found.
 

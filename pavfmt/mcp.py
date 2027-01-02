@@ -186,7 +186,7 @@ TOOLS = {
     "watch": Tool(
         "Watch a video",
         "Watch and listen to a video, to understand or describe it or to answer questions. Not before another job, such as captions, faults, slides or an upright version: its own tool measures by itself. Gives the brief (every shot, cut, camera move, word, beat and sound, with times) and sheets of frames. "
-        "A new video takes a minute and one to two times its length: when the answer says that it is not finished, call again with the same arguments. A folder: all videos in it.",
+        "A new video takes a minute and about twice its length: when the answer says that it is not finished, call again with the same arguments. A folder: all videos in it.",
         {
             "video": text("Its path, or only its name when it lies on the Desktop or in Downloads, Videos or Documents. Its .pavfmt folder works too.", located),
             "--part": text('Only this stretch of a long video, such as "30:00-32:00".'),
@@ -812,7 +812,7 @@ def unfinished(name: str, job: Job) -> str:
         *steps,
         f"Call {name} again with the same arguments: it waits once more and answers as soon as it is done."
         + ' Meanwhile open with files ["brief.md"] gives a first brief: cuts and what is said.' * any("brief.md" in line for line in job.said)
-        + " A new video takes about a minute and then one to two times its own length, and the first one ever longer, because models are downloaded." * job.measures,
+        + " A new video takes about a minute and then about twice its own length, and the first one ever longer, because models are downloaded." * job.measures,
         "If that is long for the user, say so and ask again when they come back.",
     ])  # fmt: skip
 

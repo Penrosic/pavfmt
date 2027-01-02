@@ -718,7 +718,7 @@ class Brief:
         """How to measure what a quick look left open."""
         stretch = (f"{clock(self.start)}-{clock(self.end)}", "this part") if self.is_part else ("1:00-2:30", "one stretch")
         part = "`pavfmt VIDEO --part {}` for {}, or ".format(*stretch) if self.source["duration"] > SHORT and "part" not in self.source else ""
-        return f"{part}`pavfmt VIDEO`{' for all of it' * bool(part)}, which goes on from here and takes one to two times the length"
+        return f"{part}`pavfmt VIDEO`{' for all of it' * bool(part)}, which goes on from here and takes about twice the length"
 
     def quick_look(self) -> str:
         """What a quick look measured, and what it did not."""

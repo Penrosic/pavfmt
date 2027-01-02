@@ -1,6 +1,6 @@
 # Only some minutes of a long video
 
-For "what happens between 30:00 and 32:00?", also of a podcast or another recording without a picture. The whole takes one to two times its length, two minutes of it take a few, however long the video is.
+For "what happens between 30:00 and 32:00?", also of a podcast or another recording without a picture. The whole takes about twice its length, two minutes of it take a few, however long the video is.
 
     pavfmt VIDEO --part 30:00-32:00
 
