@@ -577,7 +577,7 @@ def test_sounds_that_may_be_syllables_are_told_as_one_gap(monkeypatch, beside):
     x, t = 0.001 * np.random.default_rng(12).standard_normal(8 * RATE), np.arange(RATE // 10) / RATE
     for at in (2.2, 4.2):  # as a p on the microphone
         x[int(at * RATE) : int(at * RATE) + len(t)] += 0.3 * np.sin(2 * np.pi * 90 * t) * np.exp(-25 * t)
-    events = [Event("voice", "word", a + 3000 * beside, a + 700 + 3000 * beside) for a in ((1000, 2000, 3000, 4000) if not beside else (2500, 3400))]
+    events = [Event("voice", "word", a + 3000 * beside, a + 400 + 3000 * beside) for a in ((1000, 2000, 3000, 4000) if not beside else (2500, 3400))]
     made = SimpleNamespace(audio=both(x), mono16=np.zeros(8 * 16000), media=SimpleNamespace(duration_ms=8000), events=[], absent=[], warnings=[], once=lambda f: {} if f is sound.ahead else np.zeros(len(x), np.float32))
     made.of = lambda *kinds: [e for e in events if e.kind in kinds]
     for name in ("name_effects", "ambience", "overheard"):
@@ -585,6 +585,18 @@ def test_sounds_that_may_be_syllables_are_told_as_one_gap(monkeypatch, beside):
     sound.run(made)
     gaps = [(round(e.start, -2), round(e.end, -2), e.data["what"]) for e in made.events if e.kind == "gap"]
     assert gaps == ([] if beside else [(2200, gaps[0][1], "2 short sounds under the words: effects or syllables, not told")])
+
+
+@pytest.mark.parametrize("words", (8, 1))
+def test_under_much_talk_no_sound_effects_found_is_a_gap_and_not_a_fact(monkeypatch, words):
+    spoken = [Event("voice", "word", 900 * i + 300, 900 * i + 700) for i in range(words)]
+    made = SimpleNamespace(audio=both(0.001 * np.random.default_rng(12).standard_normal(8 * RATE)), mono16=np.zeros(8 * 16000), media=SimpleNamespace(duration_ms=8000), events=[], absent=[], warnings=[], once=lambda f: {} if f is sound.ahead else np.zeros(8 * RATE, np.float32))
+    made.of = lambda *kinds: [e for e in spoken if e.kind in kinds]
+    for name in ("name_effects", "ambience", "overheard"):
+        monkeypatch.setattr(sound, name, lambda *_: [])
+    sound.run(made)
+    gaps = [(e.track, e.start, e.end) for e in made.events if e.kind == "gap"]
+    assert (gaps, "sound effects" in made.absent) == (([("sound", 0, 8000)], False) if words > 1 else ([], True))
 
 
 def test_what_is_heard_in_a_place_is_named_when_the_namer_is_sure(monkeypatch):

@@ -12,7 +12,7 @@ It prints only the lines of the brief that bear on the question, each with its t
 **How to answer.** What comes back is evidence, not the answer: read it, then answer in a sentence with the time. `?` marks a guess.
 
 - `Nowhere in what is said, shown, heard or noted: “car”` means that nobody measured or wrote it down. It can still be in the picture. Run the line after `To see it`, and say so if you did not.
-- `Looked for, not found` is an answer: it was looked for.
+- `Looked for, not found` means that the measuring met none. If the answer hangs on it, look or listen there before you say "none".
 - `May be missing` names what the measuring is known to overlook there. Do not say "none" then.
 - What things and people look like, and what they do, is known only from notes: `pavfmt note VIDEO "S03 what is seen"`. What you write down is found by the next question.
 

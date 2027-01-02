@@ -283,7 +283,7 @@ def plays(plan, tempo=120):
         at += bars * 4 * beat
     beats = [Event("music", "beat", 5.0 * i, 5.0 * i, data={"down": i % (4 * beat) == 0}) for i in range(0, at, beat)]
     events = [Event("music", "music", 0, 5 * at), *beats]
-    return SimpleNamespace(events=events, absent=[], of=lambda *kinds: [e for e in events if e.kind in kinds]), power, centres
+    return SimpleNamespace(events=events, absent=[], media=SimpleNamespace(duration_ms=5.0 * len(power)), of=lambda *kinds: [e for e in events if e.kind in kinds]), power, centres
 
 
 def sections(job, power, centres, *known):
@@ -501,6 +501,13 @@ def test_a_bar_nobody_can_hear_is_not_like_the_others():
 def test_even_music_without_a_pattern_has_no_parts():
     job, power, centres = film([-40] * 40)
     assert sections(job, power, centres) == [] and "changes of section in the music" in job.absent
+
+
+def test_parts_of_the_music_not_found_under_much_talk_are_a_gap_and_not_a_fact():
+    job, power, centres = film([-40] * 40)
+    assert sections(job, power, centres, *[("word", 1000.0 * t, 1000.0 * t + 500) for t in range(20)]) == []
+    ((gap,), length) = job.of("gap"), job.media.duration_ms
+    assert job.absent == [] and (gap.track, gap.start, gap.end) == ("music", 0, length) and "none found" in gap.data["what"]
 
 
 def test_a_part_that_is_no_louder_is_no_drop():

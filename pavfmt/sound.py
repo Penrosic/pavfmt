@@ -1069,10 +1069,13 @@ def run(job: Job) -> None:
     for f in kept:
         data = {"shape": f["shape"], "onset": round(f["start"], 1), "peak": round(f["peak"], 1), "level": round(f["level"], 1), "pan": f["pan"]} | ({"band": f["band"]} if f["shape"] == "other" else {}) | ({"sudden": True} if f["hit"] and f["shape"] == "other" else {})
         add("effect", f["start"], f["end"], min(f["sure"], 0.5) if f["doubt"] else 0.5 if f["towers"] else f["sure"], 5 if f["hit"] else 25, "sound over its bed", **data, **{k: f[k] for k in ("steady", "earlier", "same", "labels", "names") if f.get(k)})
-    if hidden := [f for f in found if f["hidden"]]:
-        what = f"{len(hidden)} short sound{'s' * (len(hidden) > 1)} under the words: effects or syllables, not told"
+    hidden, much = [f for f in found if f["hidden"]], music.talked_over(job)
+    what = f"{len(hidden)} short sound{'s' * (len(hidden) > 1)} under the words: effects or syllables, not told" if hidden else "sound effects under the words: short and soft ones are missed"
+    if much:
+        add("gap", 0, job.media.duration_ms, 1, 0, "sound over its bed", what=what)
+    elif hidden:
         add("gap", hidden[0]["start"], max(f["end"] for f in hidden), 1, 0, "sound over its bed", what=what)
-    if not kept:
+    elif not kept:
         job.absent.append("sound effects")
     music.add_sections(job, lifted, voice, heard.centres)
     music.add_swaps(job)

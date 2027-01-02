@@ -187,6 +187,13 @@ def test_the_overview_leaves_out_captions_and_joins_what_comes_at_once():
     assert "parts/01.md 0.00-300.00 · S01-S01 · 0 sound effects · pictures parts/01-01.webp from 0.00\n" in text
 
 
+def test_no_sound_effects_is_not_counted_as_a_fact_where_they_can_be_missed():
+    missed = event("gap", 0, 3000, "sound", what="sound effects under the words: short ones are missed")
+    text = brief.render(timeline([*SHOTS, missed]), [])
+    assert "0 sound effects, not counting short ones under the words" in text and "## Not known\n- sound effects under the words" in text
+    assert "not counting" not in brief.render(timeline(SHOTS), [])
+
+
 def test_print_on_things_is_told_apart_from_added_text():
     texts = [event("text", 1100, 2000, "text", id="text1", text="ALMOND", role="scene", box=[9, 9, 9, 9])]
     texts += [event("text", 1200, 1900, "text", id="text2", text="Step 2", role="title")]

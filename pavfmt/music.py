@@ -813,6 +813,11 @@ def patterns(job: Job, power: np.ndarray, centres: np.ndarray, low: float, high:
     return rows
 
 
+def talked_over(job: Job) -> bool:
+    """Whether words cover so much of the time, a quarter, that what they hide may be all there was: nothing found is no fact then."""
+    return sum(w.end - w.start for w in job.of("word")) > job.media.duration_ms / 4
+
+
 def add_sections(job: Job, power: np.ndarray, voice: np.ndarray, centres: np.ndarray) -> None:
     """Where the music changes, and where it is out for a moment. The sound stage calls it when dips, fades and effects are known, with the
     spectrum of the music alone, the voice taken out and dips lifted, and with that of the voice."""
@@ -835,7 +840,11 @@ def add_sections(job: Job, power: np.ndarray, voice: np.ndarray, centres: np.nda
             job.events.append(Event("music", "section", r["start"] * 1000, end * 1000, 0.5 if r.get("doubt") else 0.8, 30, "spectrum per bar", data))
         for a, b in silent:
             job.events.append(Event("music", "stop", a * 1000, b * 1000, 0.8, 60, "level against nearby beats"))
-    if spans and not any(e.kind == "section" for e in job.events):
+    found = any(e.kind == "section" for e in job.events)
+    if spans and talked_over(job):
+        words = f"changes of the music under the words: {'some' if found else 'none found, but they'} can be missed"
+        job.events.append(Event("music", "gap", 0, job.media.duration_ms, by="music", data={"what": words}))
+    elif spans and not found:
         job.absent.append("changes of section in the music")
 
 

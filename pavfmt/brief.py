@@ -622,7 +622,7 @@ class Brief:
             tempos = [f"{e['data']['tempo']:g}{doubt(e)}" for e in self.of("music") if e["data"].get("tempo")]
             counts.append("no music" if not self.of("music") else "music" + (f" at {' then '.join(tempos[:4])} BPM" if tempos else ""))
         if "sound" in has and s["sound"]:
-            counts.append(counted(self.of("effect"), "sound effect"))
+            counts.append(self.effects())
         if has & {"sound", "heard"} and s["sound"]:
             quiet = max(self.of("silence"), key=lambda e: e["end"] - e["start"], default=None)
             counts.append(f"longest silence {(quiet['end'] - quiet['start']) / 1000:.2f} s, from {clock(quiet['start'])}" if quiet else "never silent")
@@ -781,6 +781,10 @@ class Brief:
         lines += [f"  not known: {' · '.join(gaps)}"] if (gaps := self.missing(shot)) else []
         lines += self.saw(shot)
         return "\n".join(lines)
+
+    def effects(self) -> str:
+        under = any(e["track"] == "sound" for e in self.of("gap"))
+        return counted(self.of("effect"), "sound effect") + ", not counting short ones under the words" * under
 
     def all_along(self, e: dict) -> bool:
         return e["end"] - e["start"] >= self.length - 1
@@ -1627,7 +1631,7 @@ def _index(timeline: dict, findings: list[dict], n: int, part: list[float], room
     b = Brief(timeline, findings, FULL, *part)
     head = [f"parts/{n + 1:02d}.md {clock(part[0])}-{clock(part[1])}{on_clock(part[0])}"]
     head += [f"{b.shots[0]['id']}-{b.shots[-1]['id']}"] if b.shots else []
-    head += [many(len(b.of("effect")), "sound effect")] if "sound" in b.measured else []
+    head += [b.effects()] if "sound" in b.measured else []
     head += [", ".join("music" + (f" {d['tempo']:g} BPM{doubt(e)}" if d.get("tempo") else "") + f" {span(e)}" + (f" (the song of {clock(d['again'])})" if "again" in d else "") for e in map(b.song, b.of("music")[:4]) for d in [e["data"]])] if b.of("music") else []
     pictures = [f"{p['file']} from {clock(p['start'])}" for p in timeline.get("pictures", []) if p.get("part") == n]
     head += [f"pictures {', '.join(pictures)}"] if pictures else []
