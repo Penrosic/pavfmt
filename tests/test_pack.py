@@ -187,6 +187,13 @@ def test_the_overview_leaves_out_captions_and_joins_what_comes_at_once():
     assert "parts/01.md 0.00-300.00 · S01-S01 · 0 sound effects · pictures parts/01-01.webp from 0.00\n" in text
 
 
+def test_when_the_bass_goes_and_comes_back_stands_in_one_row():
+    out = [event(kind, a, b, "music", id=f"{kind}{a}") for kind, a, b in (("bass_out", 0, 940), ("bass_out", 1500, 2600), ("stop", 2700, 3000))]
+    text = brief.render(timeline([*SHOTS, event("music", 0, 3000, "music"), *out]), [])
+    assert "- In the music the bass is out 0.00-0.94, 1.50-2.60, all of it is out 2.70-3.00. Each ends with the stroke that brings it back.\n" in text
+    assert text.count("2.70") == 1 and "In the music" not in brief.render(timeline(SHOTS), [])
+
+
 def test_no_sound_effects_is_not_counted_as_a_fact_where_they_can_be_missed():
     missed = event("gap", 0, 3000, "sound", what="sound effects under the words: short ones are missed")
     text = brief.render(timeline([*SHOTS, missed]), [])

@@ -607,6 +607,30 @@ def stops(power: np.ndarray, voice: np.ndarray, beats: np.ndarray, hidden: list[
     return [(float(edges[a]), float(edges[b])) for a, b in found if a and b < len(out) and edges[b] - edges[a] < longest and (np.sort(fall[a:b])[:3] < -28).sum() == 3]  # a last hit may ring on
 
 
+def usual(level: np.ndarray) -> float:
+    """How loud the stronger strokes are, in dB: a quarter of all half seconds reach more. `level` has a value every 5 ms."""
+    return float(np.percentile([level[i : i + 100].max() for i in range(0, len(level), 100)], 75))
+
+
+def without_bass(power: np.ndarray, centres: np.ndarray, low: float, high: float) -> list[tuple[float, float]]:
+    """Stretches of a second or more of the music from `low` to `high`, in seconds, in which everything under 160 Hz stays far under its usual strokes."""
+    rows = power[int(low * 200) : int(high * 200)]
+    bass = hearing.db(rows[:, centres < 160].sum(1))
+    if len(rows) < 400 or usual(bass) < usual(hearing.db(rows.sum(1))) - 20:  # it has none to miss
+        return []
+    return [(low + a / 200, low + b / 200) for a, b in hearing.runs(bass < usual(bass) - 12) if b - a >= 200 and b < len(rows)]
+
+
+def sunk(power: np.ndarray, low: float, high: float) -> list[tuple[float, float]]:
+    """Moments in which the music sinks by 20 dB or more and strikes again at once. In some music each beat is followed by such a gap: then it is its rhythm."""
+    level = hearing.db(power[int(low * 200) : int(high * 200)].sum(1))
+    if len(level) < 400:
+        return []
+    full = usual(level)
+    found = [(low + a / 200, low + b / 200) for a, b in hearing.runs(level < full - 20) if a and 50 <= b - a <= 800 and level[b : b + 12].max(initial=-200) > full - 10]
+    return found if len(found) <= (high - low) / 5 else []
+
+
 def repeats(apart: np.ndarray) -> float:
     """The share of the bars that are played again one, two or four bars away, of those that can be compared. Loops and songs do that, the music of a
     film does not."""
@@ -838,6 +862,7 @@ def add_sections(job: Job, power: np.ndarray, voice: np.ndarray, centres: np.nda
         rows = patterns(job, power, centres, low, high, low + tops / 20, change[tops]) or swells(job, power, voice, centres, low, high)
         beats = np.array([e.start / 1000 for e in job.of("beat") if low <= e.start / 1000 < high])
         silent = stops(power, voice, beats, job.of("effect"))
+        silent += [(a, b) for a, b in sunk(power, low, high) if not any(a < d and b > c for c, d in silent)]
         for r in rows:  # what begins with a stop begins when the music is back
             r["start"] = next((b for a, b in silent if a - 0.5 < r["start"] < b), r["start"])
         for r, end in zip(rows, [*(r["start"] for r in rows[1:]), high]):
@@ -845,6 +870,9 @@ def add_sections(job: Job, power: np.ndarray, voice: np.ndarray, centres: np.nda
             job.events.append(Event("music", "section", r["start"] * 1000, end * 1000, 0.5 if r.get("doubt") else 0.8, 30, "spectrum per bar", data))
         for a, b in silent:
             job.events.append(Event("music", "stop", a * 1000, b * 1000, 0.8, 60, "level against nearby beats"))
+        for a, b in without_bass(power, centres, low, high):
+            if not any(c <= a + 0.1 and b <= d + 0.1 for c, d in silent):
+                job.events.append(Event("music", "bass_out", a * 1000, b * 1000, 0.8, 20, "level under 160 Hz"))
     found = any(e.kind == "section" for e in job.events)
     if spans and talked_over(job):
         words = f"changes of the music under the words: {'some' if found else 'none found, but they'} can be missed"

@@ -264,6 +264,8 @@ def tell(e: dict, link: str = "", where=box, way=way) -> str:
         parts.append(person(d))
     elif kind == "stop":
         parts.append("the music is out")
+    elif kind == "bass_out":
+        parts.append("the bass is out")
     elif kind == "beat":
         parts.append(f"beat, first of bar {d['bar']}" if d.get("down") and "bar" in d else "beat, first of its bar" if d.get("down") else "beat")
     elif kind == "section":
@@ -1368,7 +1370,7 @@ class Brief:
         return [f"{'faster' if now > usual else 'slower'} than usual ({now} against {usual:.0f} words a minute)"]
 
     def sound(self, shot: dict) -> list[str]:
-        return self.squeeze([e for e in self.within(shot, "music", "stop", "effect", "ambience", "duck", "silence", "fade_in", "fade_out") if e not in self.gaps])
+        return self.squeeze([e for e in self.within(shot, "music", "effect", "ambience", "duck", "silence", "fade_in", "fade_out") if e not in self.gaps])
 
     @cached_property
     def gaps(self) -> list[dict]:
@@ -1452,6 +1454,8 @@ class Brief:
         downs = [clock(e["start"]) for e in self.of("beat") if e["data"].get("down")]
         if downs and self.detail >= FULL and not self.overview:
             lines.append(f"Bars {'may ' if self.bars_unsure else ''}start at {self.steady(self.of('beat')) or ', '.join(downs[:40]) + ', and so on' * (len(downs) > 40)}.")
+        away = [f"{what} is out {', '.join(map(span, out[:20]))}{' and more' * (len(out) > 20)}" for what, out in (("the bass", self.of("bass_out")), ("all of it", self.of("stop"))) if out]
+        lines += [f"In the music {', '.join(away)}. Each ends with the stroke that brings it back."] if away else []
         if self.quick and (style := self.styles.get("caption")):
             lines.append(f"Captions repeat what is said, usually {', '.join(style[key] for key in ('colour', 'spot') if key in style)}. They are not listed under text.")
         if (style := self.styles.get("caption")) and not self.overview and not self.quick:

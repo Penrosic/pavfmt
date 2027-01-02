@@ -29,7 +29,7 @@ LANES = {
     "text": ("text",),
     "said": ("speech", "overlap", "singing"),
     "sound": ("effect", "ambience", "duck", "silence", "fade_in", "fade_out"),
-    "music": ("music", "section", "stop"),
+    "music": ("music", "section", "stop", "bass_out"),
 }
 ELSEWHERE = {"shot", "cut", "name", "word", "pause", "beat", "loudness", "ending", "pointer"}  # kinds the page tells in other ways, and where the mouse rested
 TOLD = ("Who is who", "Across shots", "Unlike the rest", "Patterns", "None found", "Not known", "Limits")  # the parts of the brief that are not told moment by moment

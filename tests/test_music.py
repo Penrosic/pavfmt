@@ -545,6 +545,28 @@ def test_a_border_that_is_hardly_heard_is_told_with_doubt():
     assert sections(job, power, centres) == [("steady", 0.0), ("drop", 12.0)] and [e.conf < 0.6 for e in job.of("section")] == [False, True]
 
 
+def test_where_the_bass_is_out_is_told_to_the_moment():
+    job, power, centres = plays([(2, "pad"), (5, "bass pad drums"), (1, "pad"), (4, "bass pad drums")])
+    sections(job, power, centres)
+    assert [(e.start, e.end) for e in job.of("bass_out")] == [(0, 4000), (14000, 16000)]
+    for plan in ([(6, "pad drums")], [(6, "bass pad drums")]):  # never any, never away
+        job, power, centres = plays(plan)
+        sections(job, power, centres)
+        assert job.of("bass_out") == []
+
+
+def test_music_that_sinks_away_and_strikes_again_is_out_for_that_moment():
+    _, power, _ = plays([(4, "bass pad drums")])
+    power[700:860] *= np.geomspace(1, 1e-4, 160)[:, None]
+    ((start, end),) = music.sunk(power, 0, 8)
+    assert 3.8 < start < 4 and abs(end - 4.3) < 0.02
+    power[860:1100] *= np.geomspace(1e-4, 1, 240)[:, None]  # it swells again: nothing strikes
+    assert music.sunk(power, 0, 8) == []
+    for i in range(50, 1600, 100):
+        power[i : i + 50] = 1e-9  # its rhythm is made of gaps
+    assert music.sunk(power, 0, 8) == []
+
+
 def test_a_stop_whose_last_hit_rings_on_is_told_and_the_next_part_begins_after_it():
     job, power, centres = plays([(6, "pad drums"), (6, "bass pad lead drums")])
     power[2400:2640] = power[2300:2540] * np.geomspace(0.05, 0.0007, 240)[:, None] + 1e-9  # 1.2 s

@@ -52,7 +52,7 @@ KINDS = {  # the events that answer them
     "said": ("speech", "singing", "overlap"),
     "sound": ("effect", "ambience", "silence"),
     "silence": ("silence", "pause", "stop"),
-    "music": ("music", "section", "stop", "duck", "fade_in", "fade_out", "silence"),
+    "music": ("music", "section", "stop", "bass_out", "duck", "fade_in", "fade_out", "silence"),
     "camera": ("camera",),
     "move": ("camera", "move", "appear", "vanish", "change", "freeze", "speed", "flash"),
     "people": ("name",),

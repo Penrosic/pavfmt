@@ -73,6 +73,7 @@ ALSO = {  # what things are called besides the words they are told in
     "transition": "transition join",
     "name": "person",
     "stop": "music stops",
+    "bass_out": "music without bass drum",
     "duck": "music ducks",
     "camera": "camera move",
     "flash": "flash of light",
