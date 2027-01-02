@@ -18,13 +18,15 @@ from difflib import SequenceMatcher
 from pathlib import Path
 
 import numpy as np
-import onnx_asr
-import onnxruntime as ort
 from huggingface_hub import constants
 
-from . import models, voices
+from . import models, unheard, voices
 from .graphs import float_convolutions
 from .hearing import runs
+
+with unheard():
+    import onnx_asr
+    import onnxruntime as ort
 
 RATE = 16000
 TONGUE = ("onnx-community/whisper-base", "27a07b4b52b3a4c5886134bb4320e93e1a4bbc7c")

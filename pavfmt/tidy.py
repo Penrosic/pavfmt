@@ -545,11 +545,12 @@ def listing(tidy: Tidy) -> str:
             line = ""
         lines += [row("-", c) for c in cuts]
         lines += [row("?", ask)] if ask else []
-    for why in (PICTURE, SOUND, MUSIC):
-        spared = [f"{clock(c.start)}-{clock(c.end)}" for c in tidy.cuts if not c.sure and c.kinds == ("silence",) and c.why == why and c.end - c.start > 500]
-        if spared:
-            lines.append(f"  Silence that stays, because {why}: {', '.join(spared)}")
-    return "\n".join(lines)
+    return "\n".join(lines + staying(tidy))
+
+
+def staying(tidy: Tidy) -> list[str]:
+    spared = {why: [f"{clock(c.start)}-{clock(c.end)}" for c in tidy.cuts if not c.sure and c.kinds == ("silence",) and c.why == why and c.end - c.start > 500] for why in (PICTURE, SOUND, MUSIC)}
+    return [f"  Silence that stays, because {why}: {', '.join(times)}" for why, times in spared.items() if times]
 
 
 def summary(tidy: Tidy) -> str:
@@ -661,7 +662,7 @@ def tidy(pack: Pack, rest: float, only: list[str], skip: list[str], also: list[s
     write(pack.folder / "tidy" / "cuts.txt", f"{summary(plan)}\n{text}\n")
     if save:
         if not any(c.sure for c in plan.cuts):
-            raise SystemExit("There is nothing to cut.")
+            raise SystemExit("\n".join(["There is nothing to cut that is sure.", *staying(plan), *["Name with --also what shall go all the same."] * any(not c.sure for c in plan.cuts)]))
         seen = save.suffix.lower() in FILMS
         again = ", in place of the one before" if save.exists() else ""
         with new(save, (*FILMS, *SOUNDS) if plan.seen else tuple(SOUNDS), pack.folder) as part:

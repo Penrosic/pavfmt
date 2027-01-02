@@ -102,6 +102,9 @@ def test_silence_stays_while_something_happens_and_goes_when_asked(talk):
     click = event("appear", 6500, 6600)
     assert (5.76, 7.24, ("silence",)) in times(Tidy(made(talk, click)), sure=False)
     assert "Silence that stays, because something happens in the picture: 5.76-7.24" in listing(Tidy(made(talk, click)))
+    pack = made(talk, click)
+    with pytest.raises(SystemExit, match="nothing to cut that is sure.\n.*something happens in the picture: 5.76-7.24\n.*--also"):
+        main(["tidy", str(pack.folder), "--only", "silence", "--skip", "1", "3.5", "11", "--save", str(pack.folder / "new.mp4")])
     assert (5.76, 7.24, ("silence",)) in times(Tidy(made(talk, click), also=["6"]))
     assert all(why == ("silence",) for *_, why in times(Tidy(made(talk, event("music", -1, 12001, "music")), only=["silence"]), sure=False))
     hands = made(talk)

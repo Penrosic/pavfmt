@@ -1,11 +1,14 @@
+import ast
+import os
 import re
 import subprocess
 import sys
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 
-from pavfmt import models, speech
+from pavfmt import models, speech, unheard
 
 
 def test_a_model_on_disk_is_found_without_loading_the_download_library(tmp_path):
@@ -122,3 +125,22 @@ def test_the_model_for_speech_is_told_when_it_is_opened(monkeypatch):
     monkeypatch.setattr(speech.languages, "recogniser", lambda *_, **__: order.append("opened"))
     speech.main_recogniser()
     assert order == [("voice",), "opened"]
+
+
+def test_what_a_library_writes_while_it_is_loaded_is_not_heard(capfd):
+    with unheard():
+        os.write(2, b"two long lines")
+    os.write(2, b"this is")
+    assert capfd.readouterr().err == "this is"
+
+
+def test_what_brings_onnxruntime_is_loaded_unheard_everywhere():
+    """It warns while it is loaded, and whoever is first loads it."""
+    loads = lambda node: isinstance(node, (ast.Import, ast.ImportFrom)) and {n.split(".")[0] for n in (getattr(node, "module", None) or "", *(a.name for a in node.names))} & {"onnxruntime", "onnx_asr", "swift_f0"}
+    found, guarded = [], []
+    for file in Path(models.__file__).parent.glob("*.py"):
+        tree = ast.parse(file.read_text("utf-8"))
+        found += [(file.name, node.lineno) for node in ast.walk(tree) if loads(node)]
+        guards = [node for node in ast.walk(tree) if isinstance(node, ast.With) and ast.unparse(node.items[0]) == "unheard()"]
+        guarded += [(file.name, node.lineno) for guard in guards for node in ast.walk(guard) if loads(node)]
+    assert len(found) >= 4 and sorted(found) == sorted(guarded)

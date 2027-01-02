@@ -5,9 +5,12 @@ from __future__ import annotations
 import re
 
 import numpy as np
-from swift_f0 import SwiftF0
 
+from . import unheard
 from .hearing import butterworth, db, filtered
+
+with unheard():
+    from swift_f0 import SwiftF0
 
 RATE = 16000
 PITCH_STEP, LEVEL_STEP = 0.016, 0.01  # s

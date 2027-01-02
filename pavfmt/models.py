@@ -14,8 +14,12 @@ os.environ.setdefault("HF_HUB_DISABLE_SYMLINKS_WARNING", "1")
 if not sys.stderr.isatty():  # an agent would read every step of the bar
     os.environ.setdefault("HF_HUB_DISABLE_PROGRESS_BARS", "1")
 
-import onnxruntime as ort  # noqa: E402
 from huggingface_hub import constants  # noqa: E402
+
+from . import unheard  # noqa: E402
+
+with unheard():  # on a virtual computer with Linux it warns of a graphics card it cannot make out
+    import onnxruntime as ort
 
 SHARE = Path("/sys/fs/cgroup/cpu.max")  # where Linux says how much of the processor a container may use
 refused: dict[str, str] = {}  # models that could not be fetched, and why: to ask again takes most of a minute each time. "" is for all of them: there is no line
