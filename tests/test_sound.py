@@ -348,6 +348,27 @@ def test_in_a_restless_place_only_what_rises_over_its_bustle_is_an_effect():
     assert told(x) == [10000]
 
 
+def test_a_knock_in_a_restless_place_is_told_with_doubt_from_its_stroke_on():
+    rng, length = np.random.default_rng(27), 20
+    x = 0.01 * rng.standard_normal(length * RATE)
+    for at in np.sort(rng.uniform(0.3, length - 1, 200)):
+        n, low = int(rng.uniform(0.1, 0.5) * RATE), rng.uniform(300, 2500)
+        x[int(at * RATE) : int(at * RATE) + n] += rng.uniform(0.05, 0.4) * hearing.filtered(rng.standard_normal(n), hearing.butterworth(low, 2 * low, 2)) * np.hanning(n)
+    told = lambda y: [f for f in effects(y) if f["sure"] >= sound.SURE]
+    before = [f["start"] for f in told(x)]
+    knock = rng.standard_normal(RATE // 10) * np.exp(-np.arange(RATE // 10) / 900)
+    x[10 * RATE : 10 * RATE + len(knock)] += 0.5 * knock
+    (new,) = [f for f in told(x) if min((abs(f["start"] - b) for b in before), default=999) > 50]
+    assert new["doubt"] and abs(new["start"] - 10000) <= 10 and new["end"] > new["start"]
+
+
+@pytest.mark.parametrize(("row", "bands", "told"), [(200, 64, 1000), (200, 12, None), (4, 64, None)], ids=["a knock", "a call", "the sound sets in"])
+def test_what_strikes_rises_in_many_bands_at_once(row, bands, told):
+    power = np.full((400, 64), 1e-6, np.float32)
+    power[row : row + 20, :bands] = 1e-3
+    assert sound.struck(power, {"start": max(row * 5 - 100, 0), "end": row * 5 + 200}) == told
+
+
 def test_a_motor_between_two_sentences_has_not_ended_when_it_gets_quieter(monkeypatch):
     rng = np.random.default_rng(30)
     x = 0.001 * rng.standard_normal(16 * RATE)

@@ -20,6 +20,7 @@ STEP = 5  # ms between rows of the spectrum effects are found in
 LEFT = 0.03  # share of the voice's power that may stay behind when it is taken out
 CLEAR = 1.4  # dB a fade may be off its ramp and still leave no doubt
 SURE = 0.7  # effects are reported from here on: on mixes with known effects this kept 94 % of the real ones and 92 % of what it kept was real
+STROKE = 24  # bands of 64 that rise fourfold at once: of 21 sounds a place had hidden 14 were real then, with 16 to 24 bands 3 of 10, the rest shouts
 ROW = 6  # like strokes make a row: in 18 clips every group of so many was one, smaller ones were not always
 SYLLABLE = 400  # ms, hardly any lasts longer
 # dB: inside a word, what stands so far over its bed (and a quarter of what it is louder than the track) is a sound of its own, from the first on maybe, from the
@@ -524,7 +525,11 @@ def find_effects(job: Job, whole: np.ndarray, heard: Heard, down: np.ndarray | f
             usual, busy = bustle(power, f)
             if usual < 16 and busy < 10:
                 f["doubt"] = True
-                f["sure"] = f["sure"] if busy >= 6 else 0.5
+                at = struck(power, f) if busy < 6 else f["start"]
+                if at is not None and at > f["start"] + 30:  # what came before it was the place
+                    f |= measure(mono, left, right, voice, power, bed, over, centres, at // STEP, max(int(f["end"]), at + 30) // STEP, talk) | {"doubt": True}
+                if at is None or any(g is not f and g["sure"] >= SURE and abs(g["start"] - f["start"]) < 30 for g in found):
+                    f["sure"] = 0.5
         if f["shape"] in ("whoosh", "tone"):
             share = pitched(mono, f["start"], f["end"])
             if share > 0.35 if f["shape"] == "whoosh" else share < 0.8:
@@ -698,6 +703,15 @@ def bustle(power: np.ndarray, f: dict) -> tuple[float, float]:
     usual, busy = np.percentile(around, [50, 90])
     top = float(line[a - low : b - low].max())
     return top - usual, top - busy
+
+
+def struck(power: np.ndarray, f: dict) -> int | None:
+    """When a sound strikes, in ms: there it rises in many bands at once, which calls and the noise of a place do not."""
+    first, last = max(int(f["start"] / STEP) - 6, 0), int(f["end"] / STEP) + 1
+    low = max(first - 8, 0)
+    wide, level, _ = fresh(power[low : last + 12])
+    at = first - low + int(level[first - low : last - low].argmax())
+    return (low + at) * STEP if wide[at] >= STROKE and low + at > 10 else None  # where the sound sets in nothing strikes
 
 
 def settle(found: list[dict], length: int) -> None:

@@ -223,6 +223,14 @@ def test_nothing_is_the_only_one_while_another_of_its_kind_is_there_in_doubt(cas
     assert "the only" not in told(*pops, pop(7500, "impact"), pop(8500, "impact"), *words(8000, 9000))  # only counted, as it lies under words
 
 
+def test_a_doubtful_sound_outside_words_and_music_is_a_sort_of_its_own():
+    sort = lambda e, *others: earned.Sorts(timeline([*SHOTS, e, *others])).of(e)
+    knock = event("effect", 1000, 1100, "sound", id="e1", shape="click", level=6) | {"conf": 0.5}
+    assert sort(knock) == ("effect", "in a restless place")
+    assert sort(knock, event("music", 0, 3000, "music", id="m1")) == sort({**knock, "conf": 0.9}) == ("effect", "")
+    assert sort(knock, *words(900, 1200)) == ("effect", "under a voice")
+
+
 def test_a_jump_cut_that_also_changes_the_size_is_a_sort_of_its_own():
     jump, larger = event("cut", 1000, id="c1", jump_cut=True), event("cut", 1000, id="c1", jump_cut=True, punch_in=1.2)
     sorts = earned.Sorts(timeline(SHOTS))

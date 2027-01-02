@@ -35,7 +35,7 @@ CASES: dict[str, dict[str, tuple[tuple[int, int], ...]]] = {
     "change": {"": ((6.0, 6), (0.0, 2))},
     "cut": {"": ((33.0, 34), (33.0, 34)), "another picture": ((246.9, 255), (55.8, 57)), "beside a very short shot": ((5.0, 6), (1.0, 5)), "jump": ((1.0, 3), (0.0, 1)), "jump to another size": ((0, 0), (1.0, 1)), "like what is beside it": ((25.3, 67), (8.5, 19))},
     "dissolve": {"": ((1.0, 4), (0.0, 1)), "clear": ((4.0, 4), (5.0, 5))},
-    "effect": {"": ((5.9, 22), (6.0, 21)), "stands out": ((4.9, 6), (15.8, 23)), "under a voice": ((0, 0), (8.6, 15))},
+    "effect": {"": ((5.9, 22), (6.0, 21)), "stands out": ((4.9, 6), (15.8, 23)), "under a voice": ((0, 0), (8.6, 15)), "in a restless place": ((11.0, 17), (4.0, 6))},
     "faces": {"": ((0.0, 3), (3.0, 4))},
     "fade": {"": ((2.0, 3), (0, 0)), "clear": ((4.0, 4), (2.0, 2))},
     "fade of the sound": {"": ((0, 0), (1.0, 1))},
@@ -114,6 +114,10 @@ class Sorts:
         return sorted((e for e in self.events if e["kind"] == "word"), key=lambda e: e["start"])
 
     @cached_property
+    def music(self) -> list[dict]:
+        return sorted((e for e in self.events if e["kind"] == "music"), key=lambda e: e["start"])
+
+    @cached_property
     def shots(self) -> list[float]:
         """Where the shots begin, and where the last one ends. One with a letter behind its number was split off by a reader."""
         shots = [e for e in self.measured if e["kind"] == "shot"]
@@ -168,6 +172,8 @@ class Sorts:
         if kind == "effect":
             if self._under(self.words, e["start"], e["end"]) > 0.3:
                 return kind, "under a voice"
+            if conf < 0.6 and not self._under(self.music, e["start"], e["end"]):
+                return kind, "in a restless place"
             return kind, "stands out" if d.get("level", 0) >= 10 else ""
         if kind == "section":
             return kind, "under a voice" if self._under(self.words, e["start"] - 1500, e["start"] + 1500) >= 0.05 else "at the start" if e["start"] < 300 else ""
