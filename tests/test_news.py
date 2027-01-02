@@ -68,10 +68,12 @@ def test_a_cut_is_sure_only_where_the_picture_is_new_from_both_sides(monkeypatch
 
     scan = SimpleNamespace(small=np.stack([draw(i) for i in range(130)]))
     told = {30: (0.9, {}), 60: (0.9, {"jump_cut": True}), 100: (0.9, {})}
-    assert witnessed(scan, told) == {30: (0.55, {}), 60: (0.9, {"jump_cut": True}), 100: (0.55, {})}
+    seen = witnessed(scan, told)
+    assert {t: conf for t, (conf, _) in seen.items()} == {30: 0.55, 60: 0.9, 100: 0.55} and seen[60][1]["jump_cut"]
+    assert seen[60][1]["new"] > 0.6 > 0.15 > seen[100][1]["new"]  # what was measured is told as well
     assert witnessed(SimpleNamespace(small=None), told) == told
     for beside_a_turn, sure in (((), 0.9), ((115,), 0.55)):
-        assert witnessed(scan, {60: (0.9, {}), 115: (0.9, {})}, beside_a_turn) == {60: (0.9, {}), 115: (sure, {})}
+        assert [conf for conf, _ in witnessed(scan, {60: (0.9, {}), 115: (0.9, {})}, beside_a_turn).values()] == [0.9, sure]
 
     def none(*_):
         raise UnknownCodecError("mpeg4")

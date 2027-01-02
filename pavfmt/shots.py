@@ -40,6 +40,9 @@ def run(job: Job) -> None:
     joins = sorted((j for j in joins if "fade" in j[3]["type"] or not film.only_moved(max(0, j[0] - 1), min(j[1], film.n - 1))), key=lambda j: j[0])
     joins = [(a, b, min(conf, 0.55) if data["type"] in GUESSED else conf, data) for a, b, conf, data in joins]
     film.dress(cuts, joins + flashes)
+    for t, (_, data) in cuts.items():
+        alone = film.lone(t, cuts.keys() - {t})
+        data |= {"alone": alone} if alone is not None else {}
     found = [film.event("flash", a, b, conf, **data) for a, b, conf, data in flashes]
     found += [film.event("transition", a, b, conf, **data) for a, b, conf, data in joins]
     found += [film.event("cut", t, t, conf, frame=int(t), **data) for t, (conf, data) in sorted(cuts.items())]
@@ -67,7 +70,7 @@ def witnessed(scan: Scan, cuts: dict[int, tuple[float, dict]], hurried: Collecti
         share = news.at(scan, list(cuts))
     except UnknownCodecError:  # this copy of FFmpeg cannot code: nobody else can say it
         return cuts
-    return {t: (conf if new >= (NEW_HURRIED if t in hurried else NEW) else min(conf, 0.55), data) for (t, (conf, data)), new in zip(cuts.items(), share)}
+    return {t: (conf if new >= (NEW_HURRIED if t in hurried else NEW) else min(conf, 0.55), data | {"new": round(float(new), 2)}) for (t, (conf, data)), new in zip(cuts.items(), share)}
 
 
 class Film:
@@ -206,6 +209,23 @@ class Film:
         """Share of the picture that is one plain page in both frames."""
         one, two = tiles(self.scan.luma[[a, b]])
         return float(((one.std(1) < 2) & (two.std(1) < 2) & (np.abs(one.mean(1) - two.mean(1)) < 1.5)).mean())
+
+    def lone(self, t: int, cuts: Collection[int]) -> bool | None:
+        """The step to frame t stands alone: larger by far than any beside it that is no cut itself, over much of the picture, and the old picture does not come back, nor was the new one there before. Hardly anything but a cut does that. None at the ends of the video, where too little is beside it."""
+        diff, near = self.scan.diff, 12
+        beside = [diff[k] for k in range(max(1, t - near), min(self.n, t + near + 1)) if k != t and k not in cuts]
+        if min(t, self.n - t) <= near // 2 or not beside:
+            return None
+        if diff[t] < max(10, 1.7 * max(beside)):
+            return False
+        first = max(0, t - near - 1)
+        luma = self.scan.luma[first : t + near + 1].astype(np.int16)
+        before, after = luma[t - 1 - first], luma[t - first]
+        step = np.abs(after - before)
+        if (tiles(step[None])[0].mean(1) > 8).mean() < 0.4:
+            return False
+        others = [np.abs(luma[: t - 1 - first] - after), np.abs(luma[t + 1 - first :] - before)]
+        return bool(min(far.mean((1, 2)).min(initial=255) for far in others) > 0.5 * step.mean())
 
     def goes_on(self, a: int, b: int) -> bool:
         """Drawn things leap about on one plain page, or the page turns from light to dark: no other shot begins."""

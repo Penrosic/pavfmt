@@ -358,6 +358,15 @@ def test_a_fast_zoom_in_one_picture_is_no_join(tmp_path):
     assert [e[0] for e in found(tmp_path / "a.mp4", frames)[0]] == ["shot"]
 
 
+def test_a_cut_says_whether_its_step_stands_alone(tmp_path):
+    a, b, c = (view(textured(k)) for k in (170, 171, 172))
+    hand = [cv2.warpAffine(c, np.float32([[1, 0, 14 * (-1) ** k], [0, 1, 11 * (-1) ** (k // 2)]]), c.shape[::-1], borderMode=cv2.BORDER_REFLECT) for k in range(24)]
+    cuts = {round(e.start / 1000 * 30): e.data.get("alone") for e in told(tmp_path / "a.mp4", [a] * 3 + [b] * 17 + [a] * 20 + hand).events if e.kind == "cut"}
+    assert cuts[20] is True  # the next cut is far
+    assert cuts[40] is False  # much goes on beside it
+    assert cuts[3] is None  # too close to the beginning to say
+
+
 def test_every_cut_of_a_quick_montage_is_found(tmp_path):
     frames = [_picture(k + 40, 640, 480) for k in range(14) for _ in range(3)]
     assert [e[1] for e in found(tmp_path / "a.mp4", [frames[0]] * 20 + frames + [frames[-1]] * 20, 60)[0] if e[0] == "cut"] == list(range(23, 62, 3))
