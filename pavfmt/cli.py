@@ -934,7 +934,7 @@ def main(args: list[str] | None = None) -> None:
         print(job.read_text("utf-8"))
         args = args[1:] + ["--quick"] * (args[0] == "quick")
     try:
-        print(answer := does.get(args[0], analyse)(args))
+        print(brief.on_times(answer := does.get(args[0], analyse)(args)))
         if isinstance(answer, Planned):
             raise SystemExit(Planned.code)
     except KeyboardInterrupt:

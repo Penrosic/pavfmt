@@ -16,6 +16,7 @@ import pytest
 from test_pack import SHOTS, pack, timeline, video  # noqa: F401  (fixtures)
 
 from pavfmt import cli, mcp
+from pavfmt.brief import SPOKEN
 from pavfmt.pack import Pack, folder_for
 
 NEW = {"_meta": {"io.modelcontextprotocol/protocolVersion": "2026-07-28", "io.modelcontextprotocol/clientCapabilities": {}}}
@@ -112,6 +113,17 @@ def test_a_plan_instead_of_a_file_is_an_answer_and_no_fault(tmp_path, monkeypatc
     monkeypatch.setattr(mcp, "COMMAND", [sys.executable, "run.py"])
     job = mcp.Job([], nullcontext(), False)
     assert job.over.wait(40) and job.good and job.text == "the plan"
+
+
+def test_an_answer_says_once_and_at_its_end_what_its_times_are(tmp_path):
+    for name in "ab":
+        (tmp_path / f"{name}.md").write_text(f"1.20-2.46 cut {name}\n{SPOKEN}\n", "utf-8")
+    texts = [c["text"] for c in mcp.shown(f"S01 3.10-3.90 a lamp\n{SPOKEN}\n\nPACK is here", tmp_path, [tmp_path / "a.md", tmp_path / "b.md"])]
+    assert "".join(texts).count(SPOKEN) == 1 and texts[-1].rstrip().endswith(SPOKEN)
+    (alone,) = mcp.shown("x 3.10-3.90 a lamp\n" * 20_000 + SPOKEN, tmp_path, [])
+    assert "More than fits" in alone["text"] and alone["text"].endswith(SPOKEN)
+    (alone,) = mcp.shown(f"a lamp at 3.10-3.90\n{SPOKEN}\n\nPACK is here", tmp_path, [])
+    assert alone["text"] == f"a lamp at 3.10-3.90\n\nPACK is here\n{SPOKEN}"
 
 
 # The protocol

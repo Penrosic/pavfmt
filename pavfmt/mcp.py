@@ -19,6 +19,7 @@ from pathlib import Path
 from threading import Event, Lock, Semaphore, Thread
 from typing import TYPE_CHECKING, NamedTuple
 
+from .brief import SPOKEN, on_times
 from .cli import SAME
 from .pack import Pack, Planned, folder_for, tool
 from .times import when
@@ -561,9 +562,10 @@ def homely(text: str) -> str:
 
 def shown(told: str, folder: Path, files: list[Path]) -> list[dict]:
     """A text and files of a pack as one answer. What does not fit is named."""
-    told = homely(told)
+    told, timed = homely(told), SPOKEN in told
     if len(told) > LETTERS:
         told = told[:LETTERS].rsplit("\n", 1)[0] + "\nMore than fits. Ask for less at once."
+    told = on_times(told) if timed else told
     content, left = [{"type": "text", "text": told}] if told else [], []
     letters, room = LETTERS - len(told), BYTES - len(told.encode())
     for file in files:
@@ -580,6 +582,8 @@ def shown(told: str, folder: Path, files: list[Path]) -> list[dict]:
         content += [{"type": "text", "text": name}, shows]
     if left:
         content.append({"type": "text", "text": f"This did not fit. Before you answer, call open with files {json.dumps(left)}"})
+    for shows in [c for c in content if SPOKEN in c.get("text", "")][:-1]:  # several files: once is enough
+        shows["text"] = shows["text"].replace(SPOKEN, "").rstrip()
     return content
 
 

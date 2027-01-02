@@ -382,7 +382,7 @@ def test_the_command_says_what_it_keeps_and_remembers_what_was_asked(clip, tmp_p
     main(["reframe", "clip.mp4", "--set", "S02=whole"])
     said = capsys.readouterr().out
     assert "S01 0.00-0.20 s ? crop, still at 15" in said and "S02 0.20-0.40 s whole picture, 32% of the height (as asked)" in said
-    assert said.splitlines()[-1].startswith("Nothing is made yet.")  # what is read last is done: one who wants to decide first must not get a film
+    assert said.splitlines()[-2].startswith("Nothing is made yet.")  # what is read last is done: one who wants to decide first must not get a film
     assert (pack.folder / "reframe/9x16.webp").is_file() and "overlay=0:656" in (pack.folder / "reframe/9x16.ffmpeg.txt").read_text("utf-8")
     main(["reframe", "clip.mp4", "--set", "S01-S02=talks"])
     said = capsys.readouterr().out
@@ -399,7 +399,7 @@ def test_the_command_says_what_it_keeps_and_remembers_what_was_asked(clip, tmp_p
     new = tmp_path / "new.mp4"
     with pytest.raises(SystemExit, match="^3$"):
         main(["reframe", "clip.mp4", "--set", "S02=fit", "--out", str(new)])
-    last = capsys.readouterr().out.splitlines()[-1]
+    last = capsys.readouterr().out.splitlines()[-2]
     assert not new.exists() and last.startswith("Nothing is made yet.") and "--out " in last and "new.mp4" in last  # nobody has seen this plan yet
     for _ in range(2):  # the next try takes the place of the last
         main(["reframe", "clip.mp4", "--out", str(new)])

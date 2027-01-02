@@ -213,6 +213,6 @@ def test_a_search_says_that_a_quick_look_holds_little_and_an_overview_names_its_
     Pack(tmp_path / "a.mp4.pavfmt", quick([event("shot", 0, 4000, n=1), *words])).save()
     cli.main(["find", str(tmp_path), "umbrella"])
     found = capsys.readouterr().out
-    assert "umbrella" in found and found.rstrip().endswith("`pavfmt VIDEO` measures them.")
+    assert "umbrella" in found and "`pavfmt VIDEO` measures them.\n" in found
     cli.main([str(tmp_path)])
     assert "shows “MORNING BAR”" in capsys.readouterr().out

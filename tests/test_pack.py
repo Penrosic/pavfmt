@@ -146,7 +146,7 @@ def test_a_dense_screen_keeps_what_a_viewer_reads_and_stays_one_brief():
     text = brief.render(made, [])
     assert "4.00-9.00 off the right: “Pavel kept bees on a hill when he met Irina. In 1903 the map called him a farmer.”" in text
     assert "“19% → 79%”" in text and "more, small or brief" in text
-    assert len(text) < 16_000 and "Times are seconds" in text
+    assert len(text) < 16_000 and text.rstrip().endswith(brief.SPOKEN)
 
 
 def test_the_overview_finds_any_sentence_title_or_sudden_thing():
@@ -628,7 +628,7 @@ def test_saving_needs_a_folder_and_goes_with_look_alone(pack, tmp_path):
 def test_many_short_stretches_share_sheets(pack, capsys):
     main(["look", str(pack.folder), "0.9-1.1", "1.4-1.6", "2.0-2.2", "2.5-2.7", "--every"])
     found = capsys.readouterr().out.strip().splitlines()
-    assert len(found) == 2 and "frames, 0.88 to 2.48" in found[0] and "nothing new: 13 frames" in found[1]
+    assert len(found) == 3 and "frames, 0.88 to 2.48" in found[0] and "nothing new: 13 frames" in found[1]
 
 
 def test_a_sheet_costs_by_what_it_shows(pack):

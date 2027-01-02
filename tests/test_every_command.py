@@ -12,6 +12,7 @@ import numpy as np
 import pytest
 
 from pavfmt import cli, mcp, reframe
+from pavfmt.brief import SPOKEN
 from pavfmt.core import Job
 from pavfmt.look import look
 from pavfmt.pack import SCHEMA, Pack, fingerprint, folder_for, stamp
@@ -140,3 +141,4 @@ def test_a_command_answers_or_refuses_in_a_sentence(measured, tmp_path, monkeypa
             assert re.search(REFUSED.get(name, "^never$"), said.code), f"{given}: {said.code}"
         else:
             assert len(told.strip()) > 20, f"{given}: {told!r}"
+            assert told.count(SPOKEN) < 2 and (told.rstrip().endswith(SPOKEN) or name in ("open", "help") or not re.search(r"\d\.\d\d-\d+\.\d\d", told)), f"{given}: a small model reads its times as minutes"
