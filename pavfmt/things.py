@@ -19,6 +19,7 @@ SLOW_MS = 1300
 LIVING = 0.2  # share of a shot that is hardly ever at rest
 LARGE = 0.005  # share of the picture that something laid over film must cover
 REST_MS, SOON_MS = 150, 400  # so long it must stand without a stir, and so soon
+LINES = 12  # so much writing stands on a screen, and on no film
 STIRS, CLEAR = 0.7, 30  # grey levels: no filmed thing stands so still, and a viewer sees at once that this is there
 SAME = 40  # how far from its main colour a pixel of the thing may be, summed over red, green and blue
 
@@ -34,9 +35,10 @@ def sift(job: Job) -> None:
     leaving = [(j.start - 100, j.end) for j in job.of("transition") if j.data["type"] == "fade_out"]
     typed = [(e.start, e.start + e.data.get("enter_ms", 0), e.data["box"]) for e in job.of("text") if e.data.get("enter") == "type"]
     loose, kept, scratches, untold = {id(e) for e in job.events if e.data.pop("loose", False)}, [], _scratches(job), False
+    screens = {id(s) for s in shots if screen(job, s)}
     for e in job.events:
         shot = next((s for s in shots if s.start <= e.start < s.end), None)
-        if e.kind in KINDS and e.by == "motion" and shot and shot.data.get("made") not in ("graphics", "page") and e.data.get("what") not in laid and not laid_over(job.scan, e, shot):
+        if e.kind in KINDS and e.by == "motion" and shot and shot.data.get("made") not in ("graphics", "page") and id(shot) not in screens and e.data.get("what") not in laid and not laid_over(job.scan, e, shot):
             shot.data.setdefault("stirs", []).append(round(e.start))  # no word of it, but a pause in which something happens is none to cut
             if shot.data.get("movement") == "still":
                 shot.data["movement"] = "some"  # too little to change the measure, and yet somebody moved
@@ -66,6 +68,14 @@ def sift(job: Job) -> None:
         what = "small movements in what was filmed (somebody comes, turns, puts something down): not told"
         kept.append(Event("picture", "gap", 0, job.media.duration_ms, by="motion", data={"what": what}))
     job.events[:] = kept
+
+
+def screen(job: Job, shot: Event) -> bool:
+    """Whether a screen was recorded, even where a photo or a film on it hides that it is drawn: a mouse pointer goes over it, or it is full of writing."""
+    if any(shot.start <= e.start < shot.end for e in job.of("pointer", "click")):
+        return True
+    stands = lambda e: min(e.end, shot.end) - max(e.start, shot.start) > (shot.end - shot.start) / 3
+    return sum(e.data.get("role") in ("ui", "label", "title") and stands(e) for e in job.of("text")) >= LINES
 
 
 def laid_over(scan: Scan, e: Event, shot: Event) -> bool:

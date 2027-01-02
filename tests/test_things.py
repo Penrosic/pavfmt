@@ -103,6 +103,18 @@ def test_in_film_only_what_was_laid_over_it_is_told_and_the_gap_is_named():
     assert len(drawn.events) == 4 and not drawn.of("gap")
 
 
+def test_on_a_recorded_screen_things_are_told_though_photos_hide_that_it_is_drawn():
+    def told(*signs):
+        opens = event("appear", 2000, 2100, box=[900, 300, 400, 300], style="cut")
+        job = film(opens, *signs)
+        sift(job)
+        return opens in job.events
+
+    line = lambda k: Event("text", "text", 0, 3000, 1, 16, "text", {"text": f"Row {k}", "box": [40, 60 * k, 200, 30], "role": "ui"})
+    assert not told() and not told(*map(line, range(8)))  # some signs on a film
+    assert told(*map(line, range(14))) and told(Event("picture", "pointer", 500, 900, 0.9, 16, "pointer", {"box": [600, 500, 20, 30]}))
+
+
 def test_the_scratches_of_an_old_film_are_no_things():
     job = SimpleNamespace(media=SimpleNamespace(width=960, height=720), events=[event("shot", 0, 9000, made="graphics")])
     job.of = lambda *kinds: [e for e in job.events if e.kind in kinds]
