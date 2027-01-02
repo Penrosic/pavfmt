@@ -139,7 +139,16 @@ def moments(given: list[str]) -> list[str]:
 
 
 def folder(given: list[str]) -> list[str]:
-    return [str(at_home() / Path(one).expanduser()) for one in given]  # the app stands in a folder that no user knows
+    return [str(moved(at_home() / Path(one).expanduser())) for one in given]  # the app stands in a folder that no user knows
+
+
+def moved(path: Path) -> Path:
+    """The Desktop, and what else Windows likes to keep in OneDrive, where it is now."""
+    home, cloud = at_home(), os.environ.get("OneDrive")
+    inside = path.relative_to(home) if path.is_relative_to(home) else Path()
+    if cloud and inside.parts and not (home / inside.parts[0]).exists() and Path(cloud, inside.parts[0]).is_dir():
+        return Path(cloud, inside)
+    return path
 
 
 @cache

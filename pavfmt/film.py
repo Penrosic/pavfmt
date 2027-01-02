@@ -83,8 +83,10 @@ def stays(path: Path, got: Path) -> list[str]:
 def new(path: Path, known: Iterable[str], pack: Path | None, ours: bool = False) -> Iterator[Path]:
     """A place to write to that gets its right name when all is done: whoever stops it finds no half file. Only where that is `free`."""
     free(path, pack, ours)
-    if path.suffix.lower() not in known or not path.parent.is_dir():
-        raise SystemExit(f"Cannot save as {path}. Give a name that ends in {' or '.join(known)}, in a folder that is there.")
+    if path.suffix.lower() not in known:
+        raise SystemExit(f"Cannot save as {path}. Give a name that ends in {' or '.join(known)}.")
+    if not path.parent.is_dir():
+        raise SystemExit(f"Cannot save as {path}: there is no folder {path.parent}. Name one that is there, such as that of the video.")
     part = next(p for n in count(1) if not (p := path.with_name(f"{path.stem}.part{n}{path.suffix}")).exists())
     try:
         yield part

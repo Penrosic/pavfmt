@@ -15,7 +15,7 @@ from types import SimpleNamespace
 import pytest
 from test_pack import SHOTS, pack, timeline, video  # noqa: F401  (fixtures)
 
-from pavfmt import cli, mcp
+from pavfmt import cli, film, mcp
 from pavfmt.brief import SPOKEN
 from pavfmt.pack import Pack, folder_for
 
@@ -124,6 +124,21 @@ def test_an_answer_says_once_and_at_its_end_what_its_times_are(tmp_path):
     assert "More than fits" in alone["text"] and alone["text"].endswith(SPOKEN)
     (alone,) = mcp.shown(f"a lamp at 3.10-3.90\n{SPOKEN}\n\nPACK is here", tmp_path, [])
     assert alone["text"] == f"a lamp at 3.10-3.90\n\nPACK is here\n{SPOKEN}"
+
+
+def test_the_desktop_is_where_windows_keeps_it(tmp_path, monkeypatch):
+    home, cloud = tmp_path / "home", tmp_path / "home" / "OneDrive"
+    (cloud / "Desktop").mkdir(parents=True)
+    (home / "Downloads").mkdir()
+    monkeypatch.setattr(mcp, "at_home", lambda: home)
+    monkeypatch.setenv("OneDrive", str(cloud))
+    saved = lambda given: Path(mcp.folder([given])[0])
+    assert saved("Desktop/slides.pdf") == saved(str(home / "Desktop" / "slides.pdf")) == cloud / "Desktop" / "slides.pdf"
+    assert saved("Downloads/a.mp4") == home / "Downloads" / "a.mp4" and saved("Guides/a.pdf") == home / "Guides" / "a.pdf"
+    monkeypatch.delenv("OneDrive")
+    assert saved("Desktop/slides.pdf") == home / "Desktop" / "slides.pdf"
+    with pytest.raises(SystemExit, match="there is no folder .*Desktop"), film.new(saved("Desktop/slides.pdf"), (".pdf",), None):
+        pass
 
 
 # The protocol
@@ -431,7 +446,8 @@ def test_notes_need_no_file(app, here, tmp_path):
     assert "2 saved" in said(result) and "Ein Mann grüßt" in (made.folder / "brief.md").read_text("utf-8")
 
 
-def test_arguments_become_a_command(tmp_path):
+def test_arguments_become_a_command(tmp_path, monkeypatch):
+    monkeypatch.delenv("OneDrive", raising=False)
     (one := tmp_path / "a.mp4").touch()
     a = str(one)
     for name, given, options, rest in (
