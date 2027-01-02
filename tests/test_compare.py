@@ -72,6 +72,7 @@ def test_an_unchanged_copy_is_the_same_and_noise_within_the_error_is_no_fault(pa
     noisy = [e | {"start": e["start"] + (-1) ** n * e["err"], "end": e["end"] + (-1) ** n * e["err"]} for n, e in enumerate(THINGS)]
     told = compare(pack("a"), pack("b", things=noisy))
     assert "same. All" in told and not faults(told)
+    assert "Not compared: " in told and "single frames that are lost or shown twice" in told  # a pan with one of them twice is called the same
 
 
 def test_one_long_shot_is_one_fault_whatever_the_sound_does(pack):

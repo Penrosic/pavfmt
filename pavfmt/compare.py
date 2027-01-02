@@ -1205,7 +1205,7 @@ class Check:
         if unsure:
             doubts = [f"{n}. {f.text}" for n, f in enumerate(self.numbered, 1) if not f.sure]
             lines.append(f"Too poorly measured to be sure, look yourself: {' '.join(doubts)}" + (f" And {len(unsure) - 4} more." if len(unsure) > 4 else ""))
-        lines.append(f"Fit: {', '.join(f'{n} of {of} {kind}' for kind, (n, of) in fit.items())}. Not compared: {', '.join([*self.blind, *(['how loud it is from moment to moment'] if self.a.source['sound'] and self.b.source['sound'] and not self.loud else []), 'fonts', 'fine detail', 'how loud each effect is and what it is like'])}.")
+        lines.append(f"Fit: {', '.join(f'{n} of {of} {kind}' for kind, (n, of) in fit.items())}. Not compared: {', '.join([*self.blind, *(['how loud it is from moment to moment'] if self.a.source['sound'] and self.b.source['sound'] and not self.loud else []), 'fonts', 'fine detail', *(['single frames that are lost or shown twice'] if self.pictures else []), 'how loud each effect is and what it is like'])}.")
         if self.numbered:
             more = "" if len(rows) > MOST or len(unsure) > 4 else "Nothing else differs in what was compared, so the two briefs add nothing. "
             lines.append(f"{more}To see a fault, the original above the copy: this command with --show 1{', or --show 1,2' if len(self.numbered) > 1 else ''}.")

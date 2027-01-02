@@ -14,7 +14,7 @@
 - `10 dB too quiet from 26.13 to the end`: about half as loud to the ear. 3 dB is just heard, 6 dB clearly.
 - `but not evenly`: turning it up or down does not repair it. Something in the sound is missing there, or too much. Look with `--show`.
 - `Too poorly measured to be sure`: look with `--show` before you tell it.
-- `Not compared`: fonts, fine detail, how loud each single effect is. Say it if the user cares for it.
+- `Not compared`: fonts, fine detail, single frames that are lost or shown twice, how loud each single effect is. Say it if the user cares for it. "Does the copy stutter?": `pavfmt check COPY` tells where the picture hangs.
 - `Not a copy`: two different edits. Then a table sets them side by side.
 
 **Telling the user.** Two versions of one video have no faults: say what the second one changed: "It leaves out the mountain shot at 0:20, and the last three seconds are 10 dB quieter." Times and things, no shot numbers, no count of what fits.
