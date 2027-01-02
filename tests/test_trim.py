@@ -23,6 +23,7 @@ def unmeasured(monkeypatch):
         (["2-3.2", "0:09-0:10"], [(50, 80), (225, 250)]),
         (["11-end"], [(275, 300)]),
         (["--without", "start-0:10", "10.4-11.6"], [(250, 260), (290, 300)]),
+        (["--without=0-10", "--without=10.4-11.6"], [(250, 260), (290, 300)]),
     ],
 )
 def test_only_these_stretches_stay_and_every_frame_of_them(talk, tmp_path, capsys, asked, stays):  # noqa: F811

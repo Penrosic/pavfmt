@@ -774,7 +774,7 @@ def spoken(args: list[str]) -> str:
         from .trim import trim
 
         p.add_argument("stays", nargs="*")
-        p.add_argument("--without", nargs="+", default=[])
+        p.add_argument("--without", nargs="+", action="extend", default=[])
         p.add_argument("--save", type=Path, required=True)
         a = p.parse_intermixed_args(args)
         pack = Pack.open(a.video, measure=False)

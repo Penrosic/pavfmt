@@ -503,6 +503,13 @@ def test_captions_take_a_stretch_names_and_a_file_of_the_user(tmp_path, monkeypa
         mcp.command("captions", {"video": "talk.mp4", "from": "nowhere.srt"})
 
 
+def test_a_trimmed_video_needs_a_name(tmp_path):
+    (tmp_path / "talk.mp4").touch()
+    assert next(t for t in mcp.listed() if t["name"] == "trim")["inputSchema"]["required"] == ["video", "save"]
+    with pytest.raises(SystemExit, match="trim needs save: The new file"):
+        mcp.command("trim", {"video": str(tmp_path / "talk.mp4"), "stays": ["0-5"]})
+
+
 def test_a_rare_option_is_taken_though_the_list_does_not_name_it(tmp_path):
     (tmp_path / "talk.mp4").touch()
     video = str(tmp_path / "talk.mp4")

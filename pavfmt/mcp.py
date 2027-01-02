@@ -165,6 +165,7 @@ class Tool(NamedTuple):
     takes: dict[str, Takes]  # in the order of the command. What begins with -- is an option of it
     optional: tuple[str, ...] = ()
     reads: bool = False  # it writes nothing
+    needs: tuple[str, ...] = ()  # options without which it does nothing
 
 
 VIDEO = Takes({"type": "string"}, located)
@@ -280,6 +281,7 @@ TOOLS = {
             "--save": text("The new file.", folder),
         },
         optional=("stays",),
+        needs=("--save",),
     ),
     "captions": Tool(
         "Write captions",
@@ -390,7 +392,7 @@ def listed() -> list[dict]:
             "inputSchema": {
                 "type": "object",
                 "properties": {key.removeprefix("--"): takes.schema for key, takes in t.takes.items() if not takes.rare},
-                "required": [key for key in t.takes if needed(t, key)],
+                "required": [key.removeprefix("--") for key in t.takes if needed(t, key)],
             },
             "annotations": {"readOnlyHint": t.reads, "destructiveHint": False, "idempotentHint": name != "note", "openWorldHint": False},
         }
@@ -399,7 +401,7 @@ def listed() -> list[dict]:
 
 
 def needed(t: Tool, key: str) -> bool:
-    return not key.startswith("--") and key not in t.optional
+    return key in t.needs or not key.startswith("--") and key not in t.optional
 
 
 def values(key: str, given) -> list[str]:
