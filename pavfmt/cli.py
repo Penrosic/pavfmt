@@ -59,7 +59,7 @@ pavfmt note PACK "what the video is" "S01 what is seen" "S02-S04 ..." "6.1-7.4 .
             FOLDER "a.mp4 S01 ..." ...    several videos at once
             nothing instead               what is still to be looked at; P3 for part 3 of a long video
 pavfmt answer PACK                        all that is measured but not sure, as one picture that asks for yes or no
-            "3 7 yes, rest no" --by MODEL what you saw there: the brief is sure of it from then on, or leaves it out
+            "3 7 yes, rest no" --by YOUR_MODEL  what you saw there: the brief is sure of it from then on, or leaves it out
             "5=KETTLE"                    what a text reads that was misread
 pavfmt words PACK FILE ...                the user's own words: a script, subtitles or a list of names give the spelling, and it
                                           says what was not said; or typed: "Kettleby" "lumen fox -> Lumenvox"

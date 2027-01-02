@@ -6,7 +6,7 @@ from PIL import Image
 from test_pack import event, pack, timeline, video  # noqa: F401  (fixtures)
 
 from pavfmt import brief, doubts
-from pavfmt.cli import main
+from pavfmt.cli import GUIDE, main
 from pavfmt.pack import Pack
 
 
@@ -147,3 +147,17 @@ def test_a_text_that_was_misread_is_put_right(open_):
     text = next(e for e in Pack(open_.folder).timeline["events"] if e["kind"] == "text")
     assert (text["data"]["text"], text["data"]["misread"], text["conf"]) == ("The blue KETTLE", "KETTLE", 1.0)
     assert "“The blue KETTLE”" in (open_.folder / "brief.md").read_text("utf-8")
+
+
+@pytest.mark.parametrize("name", ["YOUR_MODEL", "your model", "MODEL"])
+def test_the_word_from_the_guide_is_no_name(open_, name):
+    with pytest.raises(SystemExit, match="the name of your model"):
+        doubts.answer(open_, ["1 yes, rest no"], name)
+    assert len(doubts.left(Pack(open_.folder).timeline)) == 5
+    assert "opus" not in (GUIDE / "note.md").read_text("utf-8") and "--by YOUR_MODEL" in doubts.ask(open_)
+
+
+@pytest.mark.parametrize(("name", "large"), [("GPT 5.5", True), ("gpt-5.5", True), ("gpt_6", True), ("GPT 5.5 mini", False), ("gpt-5.5-nano", False), ("haiku", False), ("", False)])
+def test_a_large_model_is_known_however_its_name_is_written(open_, name, large):
+    told = doubts.answer(open_, ["3 no"], name)
+    assert told.startswith("1 settled: 3 no." if large else "Nothing was settled.")

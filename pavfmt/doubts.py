@@ -23,7 +23,7 @@ MOST = 16  # strips on one picture
 LINE = (150, 150, 150)
 AROUND = 500  # ms shown before and after a sound
 NEAR = 50  # ms within which a doubt is the same one when a video is measured again
-LARGE = r"opus|fable|astra|gemini.*(pro|neon)|gpt-?[5-9](?!.*(mini|nano|luna))"  # models that miss little, by name
+LARGE = r"opus|fable|astra|gemini.*(pro|neon)|gpt[-_ ]?[5-9](?!.*(mini|nano|luna))"  # models that miss little, by name
 SEEN = {"camera": 0.7, "effect": 0.7}  # how sure a yes makes it, if not quite: that it moved this way can be seen on three small pictures, how far cannot, and that it is a sound, not which
 CELLS, ROOM = (40, 28), 1200  # tiles of one picture: the larger one while all stay under so many tokens. At 18 a large model said yes to 4 wrong moves of 10, at 28 to 1 of 27
 KINDS = {  # what is asked of each kind, and how many of them are counted in the brief
@@ -115,7 +115,7 @@ def ask(pack: Pack) -> str:
     lines = [f"{file} · {cost:,} tokens. Open it. The number of each strip stands on its left, time runs to the right.", *questions(rows)]
     rest = f"{min(rows)}-{max(rows)}" if more > 0 else "rest"
     text = next((f' "{n}=what it reads"' for n, e in rows.items() if e["kind"] == "text"), "")
-    lines.append(f'Then, with your name: pavfmt answer PACK "{min(rows)} yes, {rest} no"{text} --by MODEL')
+    lines.append(f'Then, with your name: pavfmt answer PACK "{min(rows)} yes, {rest} no"{text} --by YOUR_MODEL')
     return "\n".join(lines + ([f"{more} more come after these: answer them, and ask again."] if more > 0 else []))
 
 
@@ -261,6 +261,8 @@ def heard(track: Track, e: dict, w: int, h: int) -> Image.Image:
 
 def answer(pack: Pack, said: list[str], by: str = "") -> str:
     """Writes answers into the pack. A yes makes a line sure. A no takes it out, if it comes from a model that misses little. `4=KETTLE` puts a text right."""
+    if re.fullmatch(r"(your[ _-]?)?model", by.strip(), re.I):  # copied from the guide as it stands
+        raise SystemExit(f"Put the name of your model in the place of {by}.")
     with pack.lock():
         timeline = pack.timeline = pack._read()
         rows, all_ = left(timeline), doubts(timeline)
