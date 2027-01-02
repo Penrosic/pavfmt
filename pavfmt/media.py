@@ -327,7 +327,7 @@ class Media:
                 return
             packets = takewhile(lambda _: index >= door.index or next(fed) < WAIT, packets)
         tick, index, fed = float(stream.time_base) * 1000, door.index - 1, count()
-        if pick is not None and not self.counted:
+        if pick is not None and not self.counted and stream.codec_context.name != "libdav1d":  # that one asks only once what to leave out
             packets = self._lean(stream, packets or self._packets(box, self.picture), pick)
         for frame in self._decoded(box, self.picture, packets):
             if self.counted:
