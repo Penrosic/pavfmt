@@ -56,6 +56,8 @@ def test_what_fits_together_is_left_alone():
     assert found(CLEAN, absent=["frozen footage"]) == []
     unsure = camera("zoom_out", 4500, 7500, 1.3) | {"conf": 0.5}
     assert found([*CLEAN, unsure]) == []  # a ? contradicts nothing
+    missed = event("sound", "gap", 0, 12000, what="sound effects under the music: short and soft ones are missed")
+    assert found([*CLEAN, missed], absent=["frozen footage"]) == []  # what is not known may be there
 
 
 @pytest.mark.parametrize(

@@ -38,9 +38,9 @@ ABSENT = {  # what the brief says was looked for and not found: how the line beg
 }
 
 
-def rule(kind: str, owner: str):
+def rule(kind: str, part: str):
     def keep(find):
-        RULES.append((kind, owner, find))
+        RULES.append((kind, part, find))
         return find
 
     return keep
@@ -55,7 +55,7 @@ class Told:
         self.by_id = {e["id"]: e for e in timeline["events"]}
         self.shots, self.tick, self.length = shots_of(timeline), 1000 / self.source["fps"], self.source["duration"]
         self.brief = brief
-        self.not_found = brief.partition("## None found")[2]
+        self.not_found = brief.partition("## None found")[2].partition("\n## ")[0]
         judge = Brief(timeline, [], 3, 0, self.length)
         self.seen = {e["id"]: e["track"] != "picture" or e["kind"] in ("shot", "cut") or judge.notice(e) >= SEEN and not judge.faint(e) for e in self.events}
 
@@ -117,7 +117,7 @@ def name(e: dict) -> str:
 # Camera and things
 
 
-@rule("camera goes two opposite ways at once", "PICTURE2")
+@rule("camera goes two opposite ways at once", "picture")
 def _(t):
     for x, y in pairs(t.of("camera")):
         a, b = x["data"], y["data"]
@@ -126,7 +126,7 @@ def _(t):
             yield max(x["start"], y["start"]), f"{name(x)} | {name(y)}"
 
 
-@rule("one camera move told twice, with two amounts", "PICTURE2")
+@rule("one camera move told twice, with two amounts", "picture")
 def _(t):
     for x, y in pairs(t.of("camera")):
         a, b = x["data"], y["data"]
@@ -136,7 +136,7 @@ def _(t):
                 yield y["start"], f"{name(x)} | {name(y)}"
 
 
-@rule("a hand-held camera in a picture drawn on a computer", "PICTURE2")
+@rule("a hand-held camera in a picture drawn on a computer", "picture")
 def _(t):
     for s in t.shots:
         if s["data"].get("made") == "graphics":
@@ -145,7 +145,7 @@ def _(t):
                 yield s["start"], f"{s['id']} drawn or rendered | " + (f"{name(held[0])}, made by the camera" if held else f"camera {s['data']['camera']}")
 
 
-@rule("camera still, and a camera move in the same shot", "PICTURE2")
+@rule("camera still, and a camera move in the same shot", "picture")
 def _(t):
     for shot, at, items in t.shot_lines():
         moves = [i for i in items if re.search(r"zoom (in|out)|camera (pans|tilts)|picture (turns|shakes)", i) and "?" not in i]
@@ -153,14 +153,14 @@ def _(t):
             yield at, f"{shot}: camera still | {moves[0]}"
 
 
-@rule("looked for and not found, but told", "PICTURE2")
+@rule("looked for and not found, but told", "picture")
 def _(t):
     for line, kinds in ABSENT.items():
         if line in t.not_found and (found := t.of(*kinds)):
             yield found[0]["start"], f"not found: {line} | {name(found[0])}"
 
 
-@rule("nothing travels inside a shot, but most of a shot is living movement", "PICTURE2")
+@rule("nothing travels inside a shot, but most of a shot is living movement", "picture")
 def _(t):
     if "things that travel" in t.not_found:
         living = [s for s in t.shots if s["data"].get("living", 0) >= 0.5 and s["data"].get("movement") == "much"]
@@ -168,7 +168,7 @@ def _(t):
             yield living[0]["start"], f"not found: things that travel, scale or turn | {len(living)} shots with much movement over {max(s['data']['living'] for s in living):.0%} of the picture, first {living[0]['id']}"
 
 
-@rule("frozen, and moving", "PICTURE2")
+@rule("frozen, and moving", "picture")
 def _(t):
     for still in t.of("freeze"):
         for e in t.of("camera", "move"):
@@ -176,7 +176,7 @@ def _(t):
                 yield still["start"], f"{span(still)} picture frozen | {name(e)}"
 
 
-@rule("one thing goes two ways at once", "PICTURE2")
+@rule("one thing goes two ways at once", "picture")
 def _(t):
     for x, y in pairs(t.of("move")):
         a, b = x["data"], y["data"]
@@ -190,7 +190,7 @@ def _(t):
             yield x["start"], f"{name(x)} | {name(y)}"
 
 
-@rule("grows by its scale, shrinks by its boxes", "PICTURE2")
+@rule("grows by its scale, shrinks by its boxes", "picture")
 def _(t):
     for e in t.of("move"):
         d = e["data"]
@@ -202,7 +202,7 @@ def _(t):
                 yield e["start"], f"{name(e)} | scale x{d['scale']:.2f}, but its boxes say x{drawn:.2f}"
 
 
-@rule("comes twice without leaving, or leaves twice", "PICTURE2")
+@rule("comes twice without leaving, or leaves twice", "picture")
 def _(t):
     steps = [e for e in t.of("appear", "vanish") if not e["data"].get("times") and e["data"].get("box")]
     for i, x in enumerate(steps):
@@ -211,7 +211,7 @@ def _(t):
             yield later["start"], f"{name(x)} | {name(later)}"
 
 
-@rule("moves on after its shot is over", "PICTURE2")
+@rule("moves on after its shot is over", "picture")
 def _(t):
     for e in t.of("move", "camera"):
         for cut in t.crossed(e):
@@ -220,7 +220,7 @@ def _(t):
                 break
 
 
-@rule("hard cut and another join at the same place", "PICTURE2")
+@rule("hard cut and another join at the same place", "picture")
 def _(t):
     for join in t.of("transition"):
         for cut in t.crossed({"start": join["start"] - 4 * t.tick, "end": join["end"]}):
@@ -230,7 +230,7 @@ def _(t):
 # Texts
 
 
-@rule("leaves by a movement or a fade, and is there again", "TEXT")
+@rule("leaves by a movement or a fade, and is there again", "text")
 def _(t):
     texts = t.of("text")
     for i, x in enumerate(texts):
@@ -242,7 +242,7 @@ def _(t):
                 break
 
 
-@rule("one text told twice at the same time and place", "TEXT")
+@rule("one text told twice at the same time and place", "text")
 def _(t):
     for x, y in pairs(t.of("text")):
         a, b = plain(x["data"]["text"]), plain(y["data"]["text"])
@@ -251,7 +251,7 @@ def _(t):
             yield max(x["start"], y["start"]), f"{span(x)} “{x['data']['text'][:40]}” | {span(y)} “{y['data']['text'][:40]}”"
 
 
-@rule("one text told as two with hardly a gap", "TEXT")
+@rule("one text told as two with hardly a gap", "text")
 def _(t):
     for x, y in pairs(t.of("text")):
         gap = y["start"] - x["end"]
@@ -259,7 +259,7 @@ def _(t):
             yield y["start"], f"{span(x)} “{x['data']['text'][:40]}” | {span(y)} “{y['data']['text'][:40]}”"
 
 
-@rule("one text that stands over a cut told as two", "TEXT")
+@rule("one text that stands over a cut told as two", "text")
 def _(t):
     cuts = [c["start"] for c in t.of("cut")]
     for x, y in pairs(t.of("text")):
@@ -275,7 +275,7 @@ def _(t):
             yield e["start"], f"{span(e)} “{e['data']['text'][:40]}” is print in the scene | hard cut at {clock(cuts[0]['start'])}"
 
 
-@rule("one text with two roles", "TEXT")
+@rule("one text with two roles", "text")
 def _(t):
     told = set()
     for x, y in pairs(t.of("text")):
@@ -286,7 +286,7 @@ def _(t):
             yield y["start"], f"{span(x)} “{x['data']['text'][:40]}”, {x['data'].get('role')} | {span(y)} “{y['data']['text'][:40]}”, {y['data'].get('role')}"
 
 
-@rule("a number that runs, but is no number or does not change", "TEXT")
+@rule("a number that runs, but is no number or does not change", "text")
 def _(t):
     for e in t.of("text"):
         if counts := e["data"].get("counts"):
@@ -296,14 +296,14 @@ def _(t):
                 yield e["start"], f"{span(e)} “{e['data']['text'][:40]}” | runs from {ends[0]} to {ends[1]}"
 
 
-@rule("letters higher than the line they are in", "TEXT")
+@rule("letters higher than the line they are in", "text")
 def _(t):
     for e in t.of("text"):
         if e["data"].get("height", 0) > 1.3 * e["data"]["box"][3] and e["data"]["box"][3] < e["data"]["box"][2]:
             yield e["start"], f"{span(e)} “{e['data']['text'][:40]}” letters {e['data']['height']} px high | its box is {e['data']['box'][3]:.0f} px high"
 
 
-@rule("text outside the picture", "TEXT")
+@rule("text outside the picture", "text")
 def _(t):
     for e in t.of("text"):
         x, y, w, h = e["data"]["box"]
@@ -314,7 +314,7 @@ def _(t):
 # Sound
 
 
-@rule("silence, and a sound in it", "SOUND")
+@rule("silence, and a sound in it", "sound")
 def _(t):
     for quiet in t.of("silence"):
         for e in t.of("word", "effect", "beat"):
@@ -324,7 +324,7 @@ def _(t):
                 break
 
 
-@rule("nothing on screen to match, but the picture changes right there", "SOUND")
+@rule("nothing on screen to match, but the picture changes right there", "sound")
 def _(t):
     for key in t.sync.get("unpaired_sounds", []):
         sound = t.by_id.get(key)
@@ -340,14 +340,14 @@ def _(t):
                 break
 
 
-@rule("two sounds at the same moment", "SOUND")
+@rule("two sounds at the same moment", "sound")
 def _(t):
     for x, y in pairs(t.of("effect")):
         if abs(x["start"] - y["start"]) <= 30 and abs(x["data"].get("peak", x["start"]) - y["data"].get("peak", y["start"])) <= 30:
             yield x["start"], f"{name(x)} | {name(y)}"
 
 
-@rule("music pulled down where there is no music", "SOUND")
+@rule("music pulled down where there is no music", "sound")
 def _(t):
     music = t.of("music")
     for duck in t.of("duck"):
@@ -355,7 +355,7 @@ def _(t):
             yield duck["start"], f"{name(duck)} | music {', '.join(span(m) for m in music) or 'none'}"
 
 
-@rule("the gap to the picture does not fit the two times", "SOUND")
+@rule("the gap to the picture does not fit the two times", "sound")
 def _(t):
     for link in t.timeline.get("links", []):
         sound, seen = t.by_id.get(link["sound"]), t.by_id.get(link["picture"])
@@ -370,7 +370,7 @@ def _(t):
 # Music
 
 
-@rule("drop that is quieter than what came before", "MUSIC")
+@rule("drop that is quieter than what came before", "music")
 def _(t):
     parts = t.of("section")
     for before, now in zip(parts, parts[1:]):
@@ -378,7 +378,7 @@ def _(t):
             yield now["start"], f"{clock(now['start'])} drop, {now['data']['level']:+.0f} dB | {clock(before['start'])} {before['data'].get('label') or 'part'}, {before['data']['level']:+.0f} dB"
 
 
-@rule("build that leads to something quieter", "MUSIC")
+@rule("build that leads to something quieter", "music")
 def _(t):
     parts = t.of("section")
     for now, after in zip(parts, parts[1:]):
@@ -386,7 +386,7 @@ def _(t):
             yield now["start"], f"{clock(now['start'])} build, {now['data']['level']:+.0f} dB | {clock(after['start'])} {after['data'].get('label') or 'part'}, {after['data']['level']:+.0f} dB"
 
 
-@rule("intro that is not first, outro that is not last", "MUSIC")
+@rule("intro that is not first, outro that is not last", "music")
 def _(t):
     for music in t.of("music"):
         parts = [s for s in t.of("section") if shared(s, music) > 0]
@@ -395,7 +395,7 @@ def _(t):
                 yield part["start"], f"{span(part)} {part['data']['label']} | part {k + 1} of {len(parts)} of the music {span(music)}"
 
 
-@rule("even level, but its parts are far apart", "MUSIC")
+@rule("even level, but its parts are far apart", "music")
 def _(t):
     for music in t.of("music"):
         levels = [s["data"].get("level", 0) for s in t.of("section") if shared(s, music) > 2000]
@@ -403,7 +403,7 @@ def _(t):
             yield music["start"], f"{span(music)} music, even level | parts from {min(levels):+.0f} to {max(levels):+.0f} dB"
 
 
-@rule("no clear hits, but beats that are sure", "MUSIC")
+@rule("no clear hits, but beats that are sure", "music")
 def _(t):
     for music in t.of("music"):
         beats = [b for b in t.of("beat") if music["start"] <= b["start"] <= music["end"]]
@@ -411,7 +411,7 @@ def _(t):
             yield music["start"], f"{span(music)} music, no clear hits | {len(beats)} beats, {music['data'].get('tempo')} BPM"
 
 
-@rule("beats or parts where there is no music", "MUSIC")
+@rule("beats or parts where there is no music", "music")
 def _(t):
     music = [e for e in t.timeline["events"] if e["kind"] == "music"]  # music that is unsure is music
     lost = [e for e in t.of("beat", "section") if not any(m["start"] - 600 <= e["start"] <= m["end"] + 600 for m in music)]
@@ -419,7 +419,7 @@ def _(t):
         yield lost[0]["start"], f"{len(lost)} beats or parts, first {clock(lost[0]['start'])} | music {', '.join(span(m) for m in music) or 'none'}"
 
 
-@rule("tempo and beats do not fit", "MUSIC")
+@rule("tempo and beats do not fit", "music")
 def _(t):
     for music in t.of("music"):
         beats = [b["start"] for b in t.of("beat") if music["start"] - 50 <= b["start"] <= music["end"] + 50]
@@ -433,7 +433,7 @@ def _(t):
 # Voices, people, how it is made
 
 
-@rule("one voice says two words at once", "VOICE")
+@rule("one voice says two words at once", "voice")
 def _(t):
     last: dict[str, dict] = {}
     for word in t.of("word"):
@@ -443,7 +443,7 @@ def _(t):
         last[who] = word
 
 
-@rule("one sentence said by two voices", "VOICE")
+@rule("one sentence said by two voices", "voice")
 def _(t):
     said = t.of("speech")
     for x, y in zip(said, said[1:]):
@@ -454,7 +454,7 @@ def _(t):
             yield y["start"], f"{span(x)} {a['speaker']} “…{a['text'][-30:]}” | {span(y)} {b['speaker']} “{b['text'][:30]}…”"
 
 
-@rule("nobody speaks or sings, but a sound is named a voice", "VOICE")
+@rule("nobody speaks or sings, but a sound is named a voice", "voice")
 def _(t):
     if "Voice: no" in t.not_found:
         for e in t.of("effect", "ambience", "music"):
@@ -464,7 +464,7 @@ def _(t):
                 break
 
 
-@rule("a pause with a word in it", "VOICE")
+@rule("a pause with a word in it", "voice")
 def _(t):
     for pause in t.of("pause"):
         said = [w for w in t.of("word") if pause["start"] + 60 < (w["start"] + w["end"]) / 2 < pause["end"] - 60]
@@ -472,14 +472,14 @@ def _(t):
             yield pause["start"], f"{span(pause)} pause | {name(said[0])}"
 
 
-@rule("no faces, but people", "FACTS")
+@rule("no faces, but people", "facts")
 def _(t):
     shown = [s for s in t.shots if s["data"].get("faces") or s["data"].get("people")]
     if shown and "No faces" in t.not_found:
         yield shown[0]["start"], f"No faces | {shown[0]['id']}: {shown[0]['data'].get('faces')} faces"
 
 
-@rule("one person twice in one picture", "FACTS")
+@rule("one person twice in one picture", "facts")
 def _(t):
     for s in t.shots:
         who = Counter(p["person"] for p in s["data"].get("people", []) if p.get("person"))
@@ -487,7 +487,7 @@ def _(t):
             yield s["start"], f"{s['id']}: person {who.most_common(1)[0][0]} | {who.most_common(1)[0][1]} times in the same shot"
 
 
-@rule("one person or voice with two names", "FACTS")
+@rule("one person or voice with two names", "facts")
 def _(t):
     for key in ("person", "speaker"):
         known: dict = {}
@@ -499,7 +499,7 @@ def _(t):
                     yield e["start"], f"{key} {d[key]} is “{first['data']['name']}” | and “{d['name']}”"
 
 
-@rule("size of the shot does not fit the face", "FACTS")
+@rule("size of the shot does not fit the face", "facts")
 def _(t):
     for s in t.shots:
         faces = [p["box"][3] / t.source["height"] for p in s["data"].get("people", [])]
@@ -511,7 +511,7 @@ def _(t):
 # The words of the brief
 
 
-@rule("shots, cuts and joins do not add up", "READER")
+@rule("shots, cuts and joins do not add up", "reader")
 def _(t):
     if found := re.search(r"(\d+) shots? \((\d+) hard cuts?, (\d+) other joins?\)", t.brief):
         shots, cuts, joins = map(int, found.groups())
@@ -519,14 +519,14 @@ def _(t):
             yield 0, f"{shots} shots | {cuts} hard cuts and {joins} other joins make {cuts + joins + 1}"
 
 
-@rule("the beat line counts fewer cuts than there are, without saying so", "READER")
+@rule("the beat line counts fewer cuts than there are, without saying so", "reader")
 def _(t):
     cuts, beat = re.search(r"\((\d+) hard cuts?", t.brief), re.search(r"^- Beat: (.*?of (\d+) hard cuts?[^.]*)", t.brief, re.M)
     if cuts and beat and int(beat[2]) < int(cuts[1]) and not re.search(r"while|during|where|in the music", beat[1]):
         yield 0, f"{cuts[1]} hard cuts | Beat: {beat[1][:70]}"
 
 
-@rule("mean by thirds of the video is by thirds of the list", "READER")
+@rule("mean by thirds of the video is by thirds of the list", "reader")
 def _(t):
     if found := re.search(r"Mean by thirds of the video: ([\d.]+), ([\d.]+), ([\d.]+) s", t.brief):
         told, true = [float(v) for v in found.groups()], []
@@ -538,9 +538,9 @@ def _(t):
 
 
 def check(timeline: dict, brief: str) -> list[tuple[str, str, float, str]]:
-    """(kind, owner, ms, the two statements) for everything that cannot be true together."""
+    """(kind, part, ms, the two statements) for everything that cannot be true together."""
     told = Told(timeline, brief)
-    return [(kind, owner, at, text) for kind, owner, find in RULES for at, text in find(told)]
+    return [(kind, part, at, text) for kind, part, find in RULES for at, text in find(told)]
 
 
 def main() -> None:
@@ -560,18 +560,18 @@ def main() -> None:
         found[f"{folder.parent.name}/{folder.name.split('.')[0]}"] = check(timeline, text)
     if not found:
         raise SystemExit("No packs there.")
-    total, owners = Counter(f[0] for row in found.values() for f in row), {kind: owner for kind, owner, _ in RULES}
+    total, parts = Counter(f[0] for row in found.values() for f in row), {kind: part for kind, part, _ in RULES}
     packs = Counter(kind for row in found.values() for kind in {f[0] for f in row})
     print(f"{sum(packs.values()) / len(found):.2f} kinds of contradiction a pack: the number to bring down.")  # one cause may give a hundred finds
     print(f"{sum(total.values())} finds in {len(found)} packs. {sum(not row for row in found.values())} packs have none.")
-    print(f"{'kind':68} {'helper':16} finds packs")
+    print(f"{'kind':68} {'part':16} finds packs")
     for kind, n in packs.most_common():
-        print(f"{kind:68} {owners[kind]:16} {total[kind]:5} {n:5}")
+        print(f"{kind:68} {parts[kind]:16} {total[kind]:5} {n:5}")
     print("by pack: " + ", ".join(f"{name} {len(row)}" for name, row in sorted(found.items(), key=lambda p: -len(p[1])) if row))
     for kind in [k for k, _, _ in RULES if args.show and (args.show == "all" or args.show in k)]:
         rows = [(name, at, text) for name, row in found.items() for k, _, at, text in row if k == kind]
         if rows:
-            print(f"\n{kind} ({owners[kind]})")
+            print(f"\n{kind} ({parts[kind]})")
             print("\n".join(f"  {name} {clock(at)}: {text}" for name, at, text in rows[: args.most]) + (f"\n  and {len(rows) - args.most} more" if len(rows) > args.most else ""))
     if args.json:
         args.json.write_text(json.dumps({name: [list(f) for f in row] for name, row in found.items()}, ensure_ascii=False, indent=1), "utf-8")

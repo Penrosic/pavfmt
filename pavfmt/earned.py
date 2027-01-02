@@ -1,4 +1,4 @@
-"""How sure a line may be told. That is earned: people with eyes and instruments judged lines of briefs of real videos, and a line goes
+"""How sure a line may be told. That is earned: lines of briefs of real videos were judged one by one against the video, and a line goes
 without a `?` only if lines like it were right often enough.
 
 `CASES` is written by `evals/earned.py`, which learns it from the verdicts: (right, judged) for each set of videos. One video counts for

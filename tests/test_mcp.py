@@ -73,7 +73,7 @@ def slow(tmp_path, monkeypatch):
     for path in (at.reel, at.other):
         Path(path).write_bytes(path.encode())
     monkeypatch.setattr(mcp.Job, "work", work)
-    monkeypatch.setattr(mcp, "WAIT", 0.3)
+    monkeypatch.setattr(mcp, "WAIT", 0.6)
     monkeypatch.setattr(mcp, "TICK", 0.05)
     return at
 
