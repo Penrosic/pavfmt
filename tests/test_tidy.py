@@ -121,6 +121,27 @@ def test_what_is_asked_for_beside_something_that_happens_takes_no_more_than_that
     assert start[0] <= cut.start <= start[1] and end[0] <= cut.end <= end[1] and cut.sure
 
 
+@pytest.mark.parametrize(
+    ("options", "events", "stretches"),
+    [
+        ({"only": ["filler"], "also": ["6-6.6"]}, (), [(6.0, 6.6)]),  # silence, and no other silence goes
+        ({"also": ["6-6.6"]}, (("music", 0, 12000),), [(6.0, 6.6)]),  # the music before and after it plays on
+        ({"only": ["filler"], "also": ["5.8-6.2", "6.8-7.2"]}, (), [(5.8, 6.2), (6.8, 7.2)]),  # two in one pause
+        ({"skip": ["silence"], "also": ["5.08-7.4"]}, (), [(5.08, 7.4)]),  # a word with the pause behind it
+    ],
+)
+def test_a_stretch_that_is_named_goes_as_it_was_named(talk, options, events, stretches):
+    plan = Tidy(made(talk, *(event(kind, a, b) for kind, a, b in events)), **options)
+    found = [(c.start / 1000, c.end / 1000) for c in plan.cuts if c.sure and c.end > 5600 and c.start < 7500]
+    assert len(found) == len(stretches) and np.allclose(found, stretches, atol=0.06), found
+    assert all(f"- {a:.2f}-{b:.2f}" in listing(plan) for a, b in found)
+
+
+def test_a_stretch_that_takes_nothing_is_not_passed_over(talk):
+    with pytest.raises(SystemExit, match="--also 5.2-5.3: nothing goes there.*“bake.”, 5.10-5.50"):
+        Tidy(made(talk), also=["5.2-5.3"])
+
+
 def test_the_answer_to_a_question_takes_what_was_asked_about(talk):
     busy = [event("text", 8200 + 50 * k, 8230 + 50 * k, "text", text="x") for k in range(6)]
     asked = [c for c in Tidy(made(talk, *busy, event("text", 8700, 8750, "text", text="x"))).cuts if not c.sure and c.kinds == ("filler",)]

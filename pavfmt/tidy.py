@@ -110,10 +110,16 @@ class Tidy:
             if start > until:
                 self.take(until, start, "")
             until = max(until, end)
+        before = len(self.wanted)
         for given in also:
             self.take(*(read(given, self.length) or self.said(given)), given)
         if self.wanted or len(skip) > sum(s in KINDS for s in skip):
             self.cuts = sorted(self.propose())
+        for given, (start, end) in zip(also, self.wanted[before:]):
+            if not any(c.sure and c.touches(start, end) for c in self.cuts):
+                near = next((w for w in self.words if w["start"] < end and w["end"] > start), None)
+                within = f" It is within “{near['data']['text']}”, {clock(near['start'])}-{clock(near['end'])}, and a word goes whole or stays." if near else ""
+                raise SystemExit(f"--also {given}: nothing goes there.{within}")
 
     def leave(self, start: float, end: float, given: str) -> None:
         """Lets everything stay that a cut would take out at this time."""
@@ -216,6 +222,11 @@ class Tidy:
         tick = float(1000 / self.edit.own)
         return min(self.frames(a, b) or self.frames(a - tick, b + tick), key=lambda t: abs(t - near))
 
+    def edge(self, at: float, low: float, high: float) -> float:
+        """The frame nearest to a time that was named, or where the voice is heard the quietest near it."""
+        tick = float(1000 / self.edit.own)
+        return self.calm(low, high, at) if self.loud(at) else min(self.frames(at - tick, at + tick), key=lambda t: abs(t - at))
+
     # ---- what goes
 
     def place(self, before: int, after: int, bare: bool = False) -> tuple[float, float, bool] | None:
@@ -266,30 +277,37 @@ class Tidy:
     def propose(self) -> Iterator[Cut]:
         stay = [-1, *(i for i in range(len(self.words)) if i not in self.gone), len(self.words)]
         for before, after in pairwise(stay):
-            inner = after - before > 1
-            if not inner and "silence" not in self.kinds and not self.wanted:
+            inner = self.words[before + 1 : after]
+            left, right = self.words[before]["end"] if before >= 0 else 0.0, self.words[after]["start"] if after < len(self.words) else self.length
+            named = [(max(a, left - 10), min(b, right + 10)) for a, b in self.wanted if min(b, right) - max(a, left) > 20]
+            if not inner and not named and ("silence" not in self.kinds or 0 <= before and after < len(self.words) and right - left < SAVES - 100):  # nothing to win here
                 continue
-            if not inner and 0 <= before and after < len(self.words):
-                left, right = self.words[before]["end"], self.words[after]["start"]
-                if right - left < SAVES - 100 and not any(a < right + 100 and b > left - 100 for a, b in self.wanted):  # no place here can save enough
-                    continue
-            if not (found := self.place(before, after)):
-                continue
-            start, end, clean = found
             own = [s for s in self.slips if before < s.first < after and s.first in self.gone]
-            parts, asked = self.tell(before, after, own), [(a, b) for a, b in self.wanted if a < end and b > start]
-            cut = Cut(start, end, tuple(dict.fromkeys(kind for kind, _ in parts)) or ("silence",), "", True, before, after)
-            if not inner and not asked and (end - start < SAVES or "silence" not in self.kinds or any(cut.touches(a, b) for a, b in self.left)):
-                continue
-            doubt = self.doubt(cut, clean) if inner or not asked else ""
+            parts = self.tell(before, after, own)
+            cut, doubt = None, ""
+            if found := self.place(before, after):
+                start, end, clean = found
+                cut = Cut(start, end, tuple(dict.fromkeys(kind for kind, _ in parts)) or ("silence",), "", True, before, after)
+                if not inner and (end - start < SAVES or "silence" not in self.kinds or any(cut.touches(a, b) for a, b in self.left)):
+                    cut = None
+                else:
+                    doubt = self.doubt(cut, clean)
+            exact = named if not inner or doubt == PICTURE or "silence" not in self.kinds else []
             if doubt == PICTURE and inner:  # the silence beside a slip may be the useful part
                 a, b, clean = min(found, self.place(before, after, bare=True) or found, key=lambda f: f[1] - f[0])
                 cut, doubt = cut._replace(start=a, end=b), self.doubt(cut._replace(start=a, end=b), clean, SHOWN)
-                for a, b in asked:  # all of a stretch that was asked for, and no more
-                    low, high = self.words[before]["end"] if before >= 0 else 0.0, self.words[after]["start"] if after < len(self.words) else self.length
-                    cut = cut._replace(start=min(cut.start, self.calm(max(a, low), max(a, low) + BREATH, a)), end=max(cut.end, self.calm(min(b, high) - BREATH, min(b, high), b)))
-            doubt = "" if asked else doubt
-            yield cut._replace(why=" · ".join(filter(None, [*(text for _, text in parts), doubt])), sure=not doubt)
+            if any(inner and a < inner[-1]["end"] and b > inner[0]["start"] or cut and a < cut.start + 11 and b > cut.end - 11 for a, b in named):  # named by its words, or the answer to a question
+                doubt = ""
+            cuts = [cut._replace(why=" · ".join(filter(None, [*(text for _, text in parts), doubt])), sure=not doubt)] if cut else []
+            for a, b in exact:  # a stretch that was named goes as it was named, and no more
+                a, b = self.edge(a, a, min(a + BREATH, b)), self.edge(b, max(b - BREATH, a), b)
+                one = Cut(a, b, (ASKED,), ASKED, True, before, after)
+                near = [c for c in cuts if c.touches(a, b)]
+                sure = [c for c in near if c.sure]
+                if sure or b > a:
+                    cuts = [c for c in cuts if c not in near]
+                    cuts.append((sure or [one])[0]._replace(start=min([a, *(c.start for c in sure)]), end=max([b, *(c.end for c in sure)])))
+            yield from cuts
         for s in self.slips:
             if not s.sure and s.first not in self.gone:
                 before, after = max(i for i in stay if i < s.first), min(i for i in stay if i >= s.stop)
@@ -439,20 +457,23 @@ def listing(tidy: Tidy) -> str:
     names = {e["data"]["speaker"]: e["data"]["name"] for e in tidy.events if e["kind"] == "name" and e["data"].get("speaker")}
     who = lambda w: f"{names.get(w['data'].get('speaker'), w['data'].get('speaker'))}: " if len(voices) > 1 else ""
     row = lambda sign, c: f"{sign} {clock(c.start)}-{clock(c.end)}  {(c.end - c.start) / 1000:.2f} s  {c.why or first.get(c.before) or 'silence'}"
-    told = {c.before: c for c in tidy.cuts if c.sure}
+    told: dict[int, list[Cut]] = {}
+    for c in tidy.cuts:
+        if c.sure:
+            told.setdefault(c.before, []).append(c)
     asks = {c.before + 1: c for c in tidy.cuts if not c.sure and c.kinds != ("silence",)}
     stops = {e["end"] for e in tidy.events if e["kind"] == "speech"} | {said[c.after - 1]["end"] for c in asks.values()}
     for i in range(-1, len(said)):  # -1: before the first word
         if i >= 0 and i not in tidy.gone:
             line = f"{line} {said[i]['data']['text']}" if line else f"  {clock(said[i]['start'])}{on_clock(said[i]['start'])}  {who(said[i])}{said[i]['data']['text']}"
-        cut, ask = told.get(i), asks.get(i + 1)
-        if cut and not cut.why and line:
-            line += f" [{clock(cut.start)}-{clock(cut.end)}]"
-            cut = None
-        if line and (cut or ask or i == len(said) - 1 or said[i]["end"] in stops):
+        cuts, ask = told.get(i, []), asks.get(i + 1)
+        if cuts and not cuts[0].why and line:
+            line += f" [{clock(cuts[0].start)}-{clock(cuts[0].end)}]"
+            cuts = cuts[1:]
+        if line and (cuts or ask or i == len(said) - 1 or said[i]["end"] in stops):
             lines.append(line)
             line = ""
-        lines += [row("-", cut)] if cut else []
+        lines += [row("-", c) for c in cuts]
         lines += [row("?", ask)] if ask else []
     for why in (PICTURE, SOUND, MUSIC):
         spared = [f"{clock(c.start)}-{clock(c.end)}" for c in tidy.cuts if not c.sure and c.kinds == ("silence",) and c.why == why and c.end - c.start > 500]
