@@ -61,10 +61,10 @@ class Check:
 
     def strays(self) -> bool:
         """A frame or two of something else, or a few black ones: left over from a cut, or slipped in."""
-        found = []
+        found, doubted = [], {round(e["start"]) for e in self.of("cut") if e.get("conf", 1) < UNSURE}
         for k, s in enumerate(self.shots):
             frames, dark = max(1, round((s["end"] - s["start"]) / self.tick)), s["data"].get("brightness", 100) < 2
-            if frames > (5 if dark else 2) or len(self.shots) == 1 or s["data"].keys() & {"from_before", "goes_on"}:
+            if frames > (5 if dark else 2) or len(self.shots) == 1 or s["data"].keys() & {"from_before", "goes_on"} or {round(s["start"]), round(s["end"])} & doubted:  # a fast camera looks like a cut: that is a question for `answer`
                 continue
             try:
                 film = self.pack.media
@@ -81,7 +81,10 @@ class Check:
         if len(found) > 4:
             self.tell(found[0][0]["start"], f"{len(found)} shots are only a frame or two long: {', '.join(clock(s['start']) for s, _ in found[:8])}. Right if they are meant to flash by.")
         else:
-            for s, text in found:
+            brief = [(s["start"], s["end"]) for s in self.shots if s["end"] - s["start"] < 5.5 * self.tick]
+            ends = self.shots[0], self.shots[-1]
+            alone = [(s, text) for s, text in found if s in ends or not any(a != s["start"] and (abs(a - s["end"]) < 1 or abs(b - s["start"]) < 1) for a, b in brief)]  # several side by side are an effect. At the very end or start one is what a cut left
+            for s, text in alone:
                 self.tell(s["start"], f"{text}: a leftover? Look at it, and take it out if it is.")
         return True
 

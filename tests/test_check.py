@@ -58,10 +58,10 @@ def test_captions_that_are_late_all_the_same(tmp_path):
     assert late(words=4, spread=450) == [] and late(words=30, spread=900) == []  # too few, or each by another time
 
 
-def told(tmp_path, media, events=(), shots=((0, 2000), (2000, 6000)), hangs=(), sync=None, **source) -> list[str]:
+def told(tmp_path, media, events=(), shots=((0, 2000), (2000, 6000)), hangs=(), sync=None, doubted=(), **source) -> list[str]:
     shown = lambda ms: next(media.frames(ms, ms + 40, 320, {ms // 40})).image
     rows = [event("picture", "shot", a, b, n=n, setup=n, brightness=shown(a).mean() / 2.55) | {"id": f"S{n:02d}"} for n, (a, b) in enumerate(shots, 1)]
-    rows += [event("picture", "cut", a) for a, _ in shots[1:]]
+    rows += [event("picture", "cut", a) | {"conf": 0.5 if a in doubted else 0.9} for a, _ in shots[1:]]
     about = {"file": "a.mp4", "path": "a.mp4", "width": 160, "height": 90, "fps": 25, "duration": 6000, "sound": True, "measured": list(STAGES)} | source
     pack = Pack(tmp_path, {"source": about, "events": [*rows, *events], "links": [], "sync": sync or {}, "pictures": [], "hangs": hangs})
     pack.media = media
@@ -263,6 +263,17 @@ def test_a_short_shot_that_shows_what_stands_beside_it_is_no_leftover(tmp_path):
     keep(other)
     (row,) = told(tmp_path, Film(pictures=other), shots=((0, 2000), (2000, 2040), (2040, 6000)))
     assert "S02 is only 1 frame long" in row
+
+
+def test_short_shots_side_by_side_are_an_effect_and_one_alone_is_a_leftover(tmp_path):
+    torn = Film(pictures=((0, picture(1)), (2000, picture(3)), (2080, picture(4)), (2120, picture(2))))
+    assert told(tmp_path, torn, shots=((0, 2000), (2000, 2080), (2080, 2120), (2120, 6000))) == []
+    alone = Film(pictures=((0, picture(1)), (2000, picture(3)), (2080, picture(2))))
+    assert len(told(tmp_path, alone, shots=((0, 2000), (2000, 2080), (2080, 6000)))) == 1
+    ends = Film(pictures=((0, picture(1)), (5800, picture(3)), (5960, picture(4))))  # a quick last shot, and one frame of the next: cut too late
+    (row,) = told(tmp_path, ends, shots=((0, 5800), (5800, 5960), (5960, 6000)))
+    assert "S03 is only 1 frame long, at the end" in row
+    assert told(tmp_path, ends, shots=((0, 5800), (5800, 5960), (5960, 6000)), doubted=(5960,)) == []  # perhaps the camera only moves fast
 
 
 def filmed(tmp_path, right: float = 1, twice: int = 0) -> Check:
