@@ -186,7 +186,7 @@ def lines(b: Brief) -> list[Line]:
         for e in events:
             shot = b.shots[max(0, bisect_right(b.starts, e["start"] + 1) - 1)]["id"] if b.shots else ""
             if kind == "cut":
-                line = f"{shot}{doubt(e)}{', a jump in the same framing' * bool(e['data'].get('jump_cut'))}{b.beat_at(e['start'])}"
+                line = f"{shot}{doubt(e)}{', a jump in the same framing' * bool(e['data'].get('jump_cut') and not doubt(e))}{b.beat_at(e['start'])}"
             else:
                 line = b.told(b.apt(e)) if kind == "effect" else b.plain(e) + (b.look(e) if kind == "text" else f" to {shot}" if kind == "transition" else "")
             add(lane, e, f"{span(e)}{on_clock(e['start'])} {line}", *about, *["colour"] * (kind in ("text", "flash")))

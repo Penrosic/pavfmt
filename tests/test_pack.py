@@ -97,7 +97,7 @@ def test_brief_never_claims_what_was_not_measured():
 
 def test_where_music_can_be_cut_is_told_once():
     music = [event("music", 0, 3000, "music", swaps=[[500, 1500, 2500], [1000, 2000]])]
-    assert "- the music can be cut or looped unheard: from any of 0.50 · 1.50 · 2.50 it can go on at any other, the same for 1.00 · 2.00" in brief.render(timeline([*SHOTS, *music]), [])
+    assert "- the music repeats itself, good places for a cut or a loop: from any of 0.50 · 1.50 · 2.50 it can go on at any other, the same for 1.00 · 2.00" in brief.render(timeline([*SHOTS, *music]), [])
     assert "looped" not in brief.render(timeline([*SHOTS, event("music", 0, 3000, "music")]), [])
 
 

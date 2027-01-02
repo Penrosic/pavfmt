@@ -279,6 +279,36 @@ def test_a_shot_that_an_answer_makes_longer_is_no_insert_any_more(dense):
     assert "S02 1.00-1.40 · S03 on the sheets is part of it · cut" in text and "insert" not in text
 
 
+def test_a_doubtful_text_keeps_its_mark_where_it_is_only_named_again(cases):
+    cases["text"] = {"clear": ((9, 10),), "scraps": ((1, 10),)}
+    shots = [*SHOTS[:1], event("shot", 1000, 2000, id="S02", n=2), event("shot", 2000, 3000, id="S03", n=3), event("cut", 1000, id="c1"), event("cut", 2000, id="c2")]
+    texts = [event("text", 1100, end, "text", id=f"t{text}", text=text, box=[60, top, 60, 30]) | {"conf": conf} for end, text, conf, top in ((2120, "Kettlc", 0.7, 20), (2080, "Harbour", 1.0, 80), (2900, "Bell towcr", 0.7, 140), (2900, "Mill road", 1.0, 200))]
+    text = brief.render(timeline([*shots, *texts]), [])
+    assert "“Kettlc”? stays 3 frames past the cut" in text and "“Harbour” stays 2 frames past the cut" in text and "still up: “Bell towcr”?, “Mill road”" in text
+
+
+def test_a_beat_is_no_surer_than_the_tempo_of_its_music():
+    for conf, told in ((0.9, "cut, on a beat\n"), (0.5, "cut, on a beat?\n")):
+        made = timeline([*SHOTS, event("music", 0, 3000, "music", id="m1", tempo=120) | {"conf": conf}, *(event("beat", t, t, "music", id=f"b{t}") for t in range(0, 3000, 500))])
+        made["sync"] = {"beats": {"cuts": 1, "on_beat": 1, "within_ms": 50, "luck": 0.5, "on_purpose": False}}
+        assert told in brief.render(made, [])
+
+
+def test_a_jump_in_the_same_framing_is_told_only_of_a_cut_that_is_sure(under_words):
+    for conf, told in ((0.9, "S02 1.00-3.00 · cut, a jump in the same framing\n"), (0.5, "S02 1.00-3.00 · cut?\n")):
+        made = timeline([*SHOTS[:2], event("cut", 1000, id="c1", jump_cut=True) | {"conf": conf}])
+        assert told in brief.render(made, [])
+        under_words.timeline["events"] = made["events"]
+        assert ("same framing" in ask.ask(under_words, "Where are the cuts?")) == (conf > 0.6)
+
+
+def test_how_long_somebody_talks_is_at_least_that_where_a_voice_was_not_made_out():
+    talk = [event("speech", 300, 900, "voice", id="p1", text="Ring the bell.", speaker="V1"), event("word", 300, 500, "voice", id="w1", text="Ring", speaker="V1")]
+    lost = event("gap", 1500, 2500, "voice", id="g1", what="a voice, its words not made out")
+    assert "- Voices: V1 talks 20% of the time in 1 sentence" in brief.render(timeline([*SHOTS, *talk]), [])
+    assert "- Voices, as far as the words were made out: V1 talks 20% of the time in 1 sentence" in brief.render(timeline([*SHOTS, *talk, lost]), [])
+
+
 def test_one_video_cannot_decide_alone():
     from earned import learn  # the one of `evals`
 
