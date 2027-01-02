@@ -1122,7 +1122,8 @@ class Brief:
             if group in pages:  # what it says, once with its time. `at` has every box
                 last = group[-1]["start"]
                 build = f", arriving one after another until {clock(last)}" if last - start > 100 else ""
-                found.append(f"{time}a page of text{'?' * (2 * sum(bool(doubt(e)) for e in group) > len(group))}{build}, {self.laid_out([(e['data'].get('box'), e['data']['text']) for e in group])}")
+                doubted = all(map(doubt, group))  # then one mark says it for all of them
+                found.append(f"{time}a page of text{'?' * doubted}{build}, {self.laid_out([(e['data'].get('box'), e['data']['text'], '' if doubted else doubt(e)) for e in group])}")
                 continue
             for n, e in enumerate(group):
                 if n:
@@ -1164,11 +1165,11 @@ class Brief:
         words = [(w["start"], w["text"]) for w in e["data"].get("words") or []]
         return [] if self.detail < FULL or self.spoken(e) or len(words) < 3 or words[-1][0] - words[0][0] <= 100 else words
 
-    def laid_out(self, texts: list[tuple[list[float] | None, str]]) -> str:
-        """Texts by the part of the picture they are in, each part from top to bottom."""
+    def laid_out(self, texts: list[tuple[list[float] | None, str, str]]) -> str:
+        """Texts, each with its mark of doubt, by the part of the picture they are in, each part from top to bottom."""
         parts = defaultdict(list)
-        for b, text in sorted(texts, key=lambda t: (round(t[0][1] / 12), t[0][0]) if t[0] else (0, 0)):
-            parts[self.where(b) if b else ""].append(f"“{self.once(text)}”")
+        for b, text, mark in sorted(texts, key=lambda t: (round(t[0][1] / 12), t[0][0]) if t[0] else (0, 0)):
+            parts[self.where(b) if b else ""].append(f"“{self.once(text)}”{mark}")
         return "; ".join(f"{part}: {' / '.join(lines)}".removeprefix(": ") for part, lines in parts.items())
 
     def screen(self, shot: dict) -> list[str]:
@@ -1187,7 +1188,7 @@ class Brief:
             else:
                 pages.append([b])
         rows = [f"the screen changes most at {', '.join(turns)}"] if (turns := self.turns(shot)) else []
-        rows += [self.when(page[0], shot) + self.laid_out([(b["box"], b["text"]) for b in page]) for page in pages]
+        rows += [self.when(page[0], shot) + self.laid_out([(b["box"], b["text"], "?" * b["unsure"]) for b in page]) for page in pages]
         return rows + ([f"and {len(blocks) - len(kept)} more, small or brief"] if len(kept) < len(blocks) else [])
 
     text_room = 12_000  # characters for all dense screens together

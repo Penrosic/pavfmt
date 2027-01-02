@@ -70,6 +70,20 @@ def test_a_sound_under_a_voice_that_is_mostly_the_voice_is_only_counted(cases):
     assert "1 sound effect, not counting short ones under the words" in text and "click" in text and "pop" not in text
 
 
+@pytest.mark.parametrize("many, leave_together", [(6, True), (30, False)])  # a page, and a screen with more than anybody reads one by one
+def test_in_a_page_and_on_a_full_screen_every_doubtful_text_is_marked(cases, many, leave_together):
+    cases["text"] = {"clear": ((9, 10),), "": ((4, 10),)}
+    names = ["Bell tower", "Harbour", "Kettle works", "Long meadow", "Mill", "Old orchard road", *(f"Platform {chr(65 + n)}{n}x" for n in range(24))]
+    texts = [
+        event("text", 1200, 2900 if leave_together else 2500 + 13 * n, "text", id=f"t{n}", text=text, role="ui", height=6, box=[10 + 60 * (n % 3), 8 + 30 * (n // 3), 40, 6]) | {"conf": 0.7 if n == 2 else 0.99}
+        for n, text in enumerate(names[:many])
+    ]  # fmt: skip
+    told = brief.render(timeline([*SHOTS, *texts]), [])
+    assert "“Bell tower”" in told and "“Bell tower”?" not in told and "“Kettle works”?" in told and "“Mill”?" in told
+    all_ = brief.render(timeline([*SHOTS, *(e | {"conf": 0.7} for e in texts)]), [])
+    assert ("a page of text?" in all_ and "“Mill”?" not in all_) if leave_together else "“Bell tower”?" in all_
+
+
 def test_of_music_only_its_times_are_in_doubt(cases):
     cases["music"] = {"under a voice": ((5, 12),), "": ((18, 20),)}
     song = event("music", 0, 2600, "music", id="m1", tempo=90)

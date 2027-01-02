@@ -37,7 +37,7 @@ def _seen_again(rows: list[dict]) -> list[dict]:
     for row in rows:
         old = last.get(_plain(row["text"]))
         if old and row["start"] - old["end"] < 700:
-            old["end"], old["conf"] = max(old["end"], row["end"]), max(old["conf"], row["conf"])
+            old["end"], old["conf"], old["unsure"] = max(old["end"], row["end"]), max(old["conf"], row["conf"]), old["unsure"] and row["unsure"]
             continue
         last[_plain(row["text"])] = row
         found.append(row)
@@ -76,7 +76,7 @@ def _paragraphs(rows: list[dict]) -> list[dict]:
             if under or beside:
                 block["text"] += " " + row["text"]
                 block["box"], block["tail"] = _union(block["box"], b), b
-                block["end"], block["conf"] = max(block["end"], row["end"]), min(block["conf"], row["conf"])
+                block["end"], block["conf"], block["unsure"] = max(block["end"], row["end"]), min(block["conf"], row["conf"]), block["unsure"] or row["unsure"]
                 break
         else:
             found.append(row)
@@ -88,7 +88,7 @@ def blocks(texts: list[dict], side: float) -> list[dict]:
     rows = []
     for e in sorted(texts, key=lambda e: (e["start"], e["data"]["box"][1])):
         d = e["data"]
-        row = {"text": d["text"], "last": d["text"], "start": e["start"], "end": e["end"], "conf": e.get("conf", 1)}
+        row = {"text": d["text"], "last": d["text"], "start": e["start"], "end": e["end"], "conf": e.get("conf", 1), "unsure": bool(e.get("unearned"))}
         rows.append(row | {"box": d["box"], "tail": d["box"], "height": max(d.get("height", 1), 1), "steps": int("counts" in d)})
     rows = _counters(_seen_again(rows))
     starts = [r["start"] for r in rows]
