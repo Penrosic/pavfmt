@@ -188,7 +188,7 @@ def test_a_join_that_takes_time_is_one_cut_and_a_marker(tmp_path):
     assert not {e.tag for tree in (old, new) for e in tree["root"].iter()} & {"transitionitem", "transition", "filter", "timeMap"}
 
 
-def test_things_on_one_frame_share_a_marker(tmp_path):
+def test_things_on_one_frame_share_a_marker_and_the_user_names_what_gets_one(tmp_path, capsys):
     media = film(tmp_path / "a.mp4", 25)
     events = [
         event("beat", 1003, track="music", down=True, bar=2),
@@ -199,6 +199,9 @@ def test_things_on_one_frame_share_a_marker(tmp_path):
     ]
     pack = pack_of(media, [*shots(media), *events])
     told = export.export(str(pack.folder))
+    main(["export", str(pack.folder), "--markers", "beats", "sounds"])
+    chosen = ET.parse(pack.folder / "export" / "a.fcpxml").getroot()
+    assert "2 markers for 1 sound effect, 1 beat.\n" in capsys.readouterr().out and [m.get("value")[:5] for m in chosen.iter("marker")] == ["beat,", "sound"]
     assert "what comes at the same moment shares one." in told  # 2 markers for 4 things looks like a fault
     assert "No subtitle file, because no spoken words were made out." in told
     old, new = read(pack)
@@ -362,4 +365,4 @@ def test_the_command_writes_the_files_and_says_what_is_in_them(tmp_path, capsys)
     assert "5 clips at 30 frames a second. 1 marker for 1 sentence." in out and len(out) < 1500
     assert {p.name for p in tmp_path.glob("reel.mp4.pavfmt/export/*")} == {"reel.xml", "reel.fcpxml", "reel.srt", "reel.words.srt"}
     main(["export", str(media.path), "--out", str(tmp_path / "edit")])
-    assert f"In {tmp_path / 'edit'}: reel.xml" in capsys.readouterr().out and (tmp_path / "edit/reel.xml").is_file()
+    assert f"{tmp_path / 'edit' / 'reel.xml'} (Premiere Pro and DaVinci Resolve)\n" in capsys.readouterr().out and (tmp_path / "edit/reel.xml").is_file()

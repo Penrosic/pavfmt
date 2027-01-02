@@ -74,6 +74,7 @@ pavfmt check VIDEO                        before you publish: private things and
             [--save NEW.mp4]              a copy in which what is private is blurred and silent, and nothing else travels along;
                                           --all: also an address in a title, which may be meant to be known
 pavfmt export PACK [--out FOLDER]         the cuts as files for Premiere Pro, DaVinci Resolve and Final Cut Pro, with subtitles
+    --markers beats texts                 markers only for these: beats, texts, sentences, sounds, joins, speed
 pavfmt build PACK [2-7]                   a web page that plays the edit as measured, to start a copy from
             [--fix "read=as it is"]       texts on screen that were misread: only what is right can be drawn
 pavfmt render PAGE [1.2 3.4]              that page as an mp4, or moments of it beside the original
@@ -737,6 +738,10 @@ def whole(args: list[str]) -> str:
     p.add_argument("command")
     p.add_argument("packs", nargs="+")
     p.add_argument("--out" if args[0] == "export" else "--check", type=Path if args[0] == "export" else str)
+    if args[0] == "export":
+        from .export import CHOICE, export
+
+        p.add_argument("--markers", nargs="+", action="extend", choices=tuple(CHOICE), default=[])
     a = p.parse_args(args)
     if a.command == "style":
         from .style import style, unfolded
@@ -744,9 +749,7 @@ def whole(args: list[str]) -> str:
         a.packs = unfolded(a.packs)
         refuse_parts(*(Pack.open(given) for given in [*a.packs, *([a.check] if a.check else [])]))
         return style(list(map(complete, a.packs)), a.check and complete(a.check))
-    from .export import export
-
-    return "\n\n".join(export(complete(pack), a.out) for pack in a.packs)
+    return "\n\n".join(export(complete(pack), a.out, a.markers) for pack in a.packs)
 
 
 def spoken(args: list[str]) -> str:

@@ -11,6 +11,7 @@
     --names                            "Nora: " where somebody else begins, for people who cannot hear. First `pavfmt words VIDEO "V1 is Nora"`
     --fix "Joan Doe=Joanne Dow"        what was heard = what it should be. Kept: every later file and the brief have it too
     pavfmt export VIDEO --out FOLDER   the cuts for an editing program, with subtitles and one word at a time
+        --markers beats texts          markers only for these: beats, texts, sentences, sounds, joins, speed
 
 Never type them from the brief. They have at most two lines of 42 characters, 24 in an upright video, and end with a thought. "Um" and "uh" are left out. Two who talk at once have a line each, with a dash.
 
@@ -24,4 +25,4 @@ Read the .srt once before you burn or hand over anything, and mend names and mis
 - **With the sounds, for people who cannot hear**: `pavfmt help describe`.
 - **For a talk you have tidied**: take the captions that `pavfmt tidy` wrote, with the times of the new video: `pavfmt captions NEW.mp4 --from PACK/tidy/NAME.srt --save NEWER.mp4` puts them in the picture, and nothing is measured again.
 
-`export` writes, in `PACK/export` without `--out`: `NAME.xml` for Premiere Pro and DaVinci Resolve, `NAME.fcpxml` for Final Cut Pro, the video cut at every measured cut, with markers for beats, texts, sentences and effects. Which of them get a marker cannot be chosen. Only where words were heard it writes `NAME.srt` and `NAME.words.srt` as well. What was noted about a shot (`pavfmt help note`) is the name of its clip: note first when the user will look for shots by what is in them. Tell the user to import the file there, that it points to the video where it is now, and that you did not open it in the program.
+`export` writes, in `PACK/export` without `--out`: `NAME.xml` for Premiere Pro and DaVinci Resolve, `NAME.fcpxml` for Final Cut Pro, the video cut at every measured cut, with markers for beats, texts, sentences, sounds, joins and changes of speed, or only for those you name. Only where words were heard it writes `NAME.srt` and `NAME.words.srt` as well. What was noted about a shot (`pavfmt help note`) is the name of its clip: note first when the user will look for shots by what is in them. Tell the user to import the file there, that it points to the video where it is now, and that you did not open it in the program.

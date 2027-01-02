@@ -26,6 +26,7 @@ from .subtitles import captions, line_of, one_by_one, spoken, srt
 NTSC = Fraction(1000, 1001)
 TIMELINES = [24 * NTSC, Fraction(24), Fraction(25), 30 * NTSC, Fraction(30), Fraction(50), 60 * NTSC, Fraction(60)]  # what all three programs take
 MARKED = {"speed": "speed", "transition": "join", "text": "text", "speech": "said", "effect": "sound", "beat": "beat"}  # the first names a shared marker
+CHOICE = {"beats": "beat", "texts": "text", "sentences": "speech", "sounds": "effect", "joins": "transition", "speed": "speed"}  # as the user names them
 CROWDED = 500  # markers. Beyond this, first the beats inside the bars go, then all beats, what is said, texts
 
 
@@ -75,9 +76,9 @@ def timecode(*tags: dict) -> str:
 class Edit:
     """The video on whole frames: `clips` as (name, first frame, first frame after, its first frame in the file), `markers` as (frame, end, name, comment).
 
-    `kept` are the stretches of the file that stay, as frames of its own, when some of it goes."""
+    `kept` are the stretches of the file that stay, as frames of its own, when some of it goes. `only` names the kinds that get a marker."""
 
-    def __init__(self, pack: Pack, kept: list[tuple[int, int]] | None = None):
+    def __init__(self, pack: Pack, kept: list[tuple[int, int]] | None = None, only: list[str] = ()):
         media, timeline = pack.media, pack.timeline
         self.path, self.name, self.size = media.path.resolve(), media.path.stem, (media.width, media.height)
         self.own, self.fill, self.steady = rates(media.fps, media.times)
@@ -99,7 +100,8 @@ class Edit:
         seen = {f["target"]: f["text"] for f in pack.findings}  # what somebody wrote down about a shot is its best name
         named = lambda shot: textwrap.shorten(f"{shot} {seen.get(shot, '')}", 80, placeholder=" …")
         self.clips = [(named(s["id"]), a, b, a) for s, a, b in zip(shots, edges, edges[1:]) if b > a]
-        self.markers, self.counts = self.mark(timeline["events"]) if kept is None else ([], Counter())
+        self.wanted = [e for e in timeline["events"] if e["kind"] in ([CHOICE[name] for name in only] or MARKED) and e["data"].get("role") != "scene"]
+        self.markers, self.counts = self.mark() if kept is None else ([], Counter())
         if kept is not None:
             parts = [(name, max(a, ceil(x * self.fill)), min(b, ceil(y * self.fill))) for name, a, b, _ in self.clips for x, y in kept]
             self.clips, self.length = [], 0
@@ -108,9 +110,9 @@ class Edit:
                     self.clips.append((name, self.length, self.length + b - a, a))
                     self.length += b - a
 
-    def mark(self, events: list[dict]) -> tuple[list[tuple[int, int, str, str]], Counter]:
+    def mark(self) -> tuple[list[tuple[int, int, str, str]], Counter]:
         """One marker a frame, because some programs keep only one."""
-        found = [e for kind in MARKED for e in events if e["kind"] == kind and e["data"].get("role") != "scene"]
+        found = [e for kind in MARKED for e in self.wanted if e["kind"] == kind]
         at = defaultdict(list)
         for leaves in (lambda e: False, lambda e: e["kind"] == "beat" and not e["data"].get("down"), *(lambda e, out=out: e["kind"] in out for out in (["beat"], ["beat", "speech"], ["beat", "speech", "text"]))):
             if len(rest := [e for e in found if not leaves(e)]) <= CROWDED:
@@ -272,13 +274,13 @@ def final_cut(edit: Edit) -> str:
     return tree(root, "fcpxml")
 
 
-def export(given: str, out: Path | None = None) -> str:
+def export(given: str, out: Path | None = None, only: list[str] = ()) -> str:
     pack = Pack.open(given)
     own = pack.folder / "export"
     out = out if out and out.resolve() != own.resolve() else None
     if not pack.timeline["source"].get("picture", True):
         raise SystemExit(f"{pack.timeline['source']['file']} has no picture, so it has no cuts to hand on. What is said as subtitles: pavfmt captions.")
-    edit, events = Edit(pack), pack.timeline["events"]
+    edit, events = Edit(pack, only=only), pack.timeline["events"]
     talk = spoken(events)
     made = {
         ".xml": ("Premiere Pro and DaVinci Resolve", premiere(edit)),
@@ -300,13 +302,13 @@ def export(given: str, out: Path | None = None) -> str:
     told = ", ".join(many(edit.counts[kind], name) for kind, name in names.items() if edit.counts[kind])
     told += "; what comes at the same moment shares one" * (edit.counts.total() > len(edit.markers))
     lines = [
-        f"In {out or own}: {', '.join(f'{got[name].name} ({what})' for name, (what, _) in made.items())}.",
+        *(f"{got[name]} ({what})" for name, (what, _) in made.items()),
         *(line for name in made for line in stays((out or own) / name, got[name])),
         f"{many(len(edit.clips), 'clip')} at {float(edit.rate):.5g} frames a second. {many(len(edit.markers), 'marker')} for {told or 'nothing'}.",
     ]
     if edit.name + ".srt" not in made:
         lines.append("No subtitle file, because no spoken words were made out.")
-    left = [name for kind, name in names.items() if edit.counts[kind] < sum(e["kind"] == kind and e["data"].get("role") != "scene" for e in events)]
+    left = [name for kind, name in names.items() if edit.counts[kind] < sum(e["kind"] == kind for e in edit.wanted)]
     if left:
         only = ": of the beats only the first of each bar" if left == ["beat"] and edit.counts["beat"] else f", so there is none for {listed([f'a {name}' for name in left])}"
         lines.append(f"More than {CROWDED} markers would hide the edit{only}.")
@@ -318,7 +320,7 @@ def export(given: str, out: Path | None = None) -> str:
     if edit.before + edit.behind:
         lines.append(f"The file has {edit.tracks} sound tracks. The edit has number {edit.track or 1}, which was measured. In Final Cut Pro the others are there, switched off.")
     if edit.counts["transition"] or edit.counts["speed"]:
-        lines.append("Joins and speed changes are in the picture already, so they are markers and not effects. A join that takes time is cut in its middle.")
+        lines.append("Joins and speed changes are in the picture already, so no effect is added. A join that takes time is a cut in its middle too.")
     if not edit.steady:
         lines.append("The video has no steady frame rate that the programs know. Each cut is on the closest frame, and a program may still show one frame of the shot before.")
     if any(e["kind"] == "word" for e in events):

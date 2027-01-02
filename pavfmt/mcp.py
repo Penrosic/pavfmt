@@ -327,17 +327,21 @@ TOOLS = {
     ),
     "export": Tool(
         "Export the edit",
-        "The edit as files for Premiere Pro, DaVinci Resolve and Final Cut Pro, with subtitles. Tell the user the paths.",
-        {"video": VIDEO, "--out": text("Folder for them, such as Desktop/edit.", folder)},
+        "Files for Premiere Pro, DaVinci Resolve and Final Cut Pro, subtitles, each spoken word with its time. Tell the user the paths.",
+        {
+            "video": VIDEO,
+            "--out": text("Folder, such as Desktop/edit.", folder),
+            "--markers": several("Only: beats, texts, sentences, sounds, joins, speed."),
+        },
     ),
     "report": Tool(
         "Page for a person",
-        "A page that a person opens in a browser: the video with everything that was measured, to click through. Tell the user the path.",
+        "The video with all that was measured, to click through in a browser. Tell the user the path.",
         {"video": VIDEO},
     ),
     "reframe": Tool(
         "Make it vertical or square",
-        "Vertical for a story, TikTok or Reels, square for a feed, wide for a screen. First the plan with pictures: how each shot is cropped and what of it is lost. Then with out the video.",
+        "For TikTok, Reels, a feed, a screen. First the plan with pictures: how each shot is cropped and what is lost. Then with out the video.",
         {
             "video": VIDEO,
             "--to": text('"9:16" if not given, or "4:5", "1:1", "16:9" and so on.'),
@@ -348,7 +352,7 @@ TOOLS = {
     ),
     "build": Tool(
         "Copy to start from",
-        "The edit as a web page that plays as measured, with texts, moves and sound to change: for a rebuild, or one like it with other words. Read help on build first.",
+        "The edit as a web page that plays as measured, for a rebuild. Only its answer tells which texts can be changed: often none. Read help on build first.",
         {
             "video": VIDEO,
             "stretch": text('Such as "2-7", at most three minutes.'),
