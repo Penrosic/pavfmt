@@ -1481,20 +1481,29 @@ def follow(job: Job, tracks: list[Track], page: np.ndarray | None = None) -> Non
     work.sort(key=lambda w: w[1])
 
     ratio = media.width / small.shape[2] if small is not None else 0
-    closer = []
-    for a, b, track, how, line in work:
-        if not ratio or line.height / ratio < READABLE:
-            closer.append((a, b, track, how, line))
-            continue
-        follower, more = Follower(track, line, {i: small[i] for i in range(a, b + 1)}, ratio, cuts, drift, media.frame_ms), longer
-        told = follower.settle(how)
-        while how == "leave" and b < min(track.last, total - 1) and (more == longer or follower.held > 0.5):  # no longer read, but still there
-            b, more = min(b + more, total - 1), 2 * more
-            follower = Follower(track, line, {i: small[i] for i in range(a, b + 1)}, ratio, cuts, drift, media.frame_ms)
+
+    def near(rows: list[tuple]) -> list[tuple]:
+        """All of one text in the small copies, in its order. Gives back what has to be looked at closer."""
+        closer = []
+        for a, b, track, how, line in rows:
+            if not ratio or line.height / ratio < READABLE:
+                closer.append((a, b, track, how, line))
+                continue
+            follower, more = Follower(track, line, {i: small[i] for i in range(a, b + 1)}, ratio, cuts, drift, media.frame_ms), longer
             told = follower.settle(how)
-        if not told and line.height > SMALL * min(media.width, media.height):
-            closer += [(a, b, *w[2:]) if w[3] == how == "leave" else w for w in work if w[2] is track and (w[3] == "leave") == (how == "leave")]
-    closer = deque(sorted(closer, key=lambda w: w[1]))
+            while how == "leave" and b < min(track.last, total - 1) and (more == longer or follower.held > 0.5):  # no longer read, but still there
+                b, more = min(b + more, total - 1), 2 * more
+                follower = Follower(track, line, {i: small[i] for i in range(a, b + 1)}, ratio, cuts, drift, media.frame_ms)
+                told = follower.settle(how)
+            if not told and line.height > SMALL * min(media.width, media.height):
+                closer += [(a, b, *w[2:]) if w[3] == how == "leave" else w for w in rows if (w[3] == "leave") == (how == "leave")]
+        return closer
+
+    own: dict[int, list[tuple]] = {}
+    for row in work:
+        own.setdefault(id(row[2]), []).append(row)
+    with ThreadPoolExecutor(1 if job.alone else PARTS) as pool:  # no text needs to know of another here
+        closer = deque(sorted((row for rows in pool.map(near, own.values()) for row in rows), key=lambda w: w[1]))
     width = _follow_width(media.width, media.height)
     needed = {i for a, b, *_ in closer for i in range(a, b + 1)}
     held: dict[int, np.ndarray] = {}
