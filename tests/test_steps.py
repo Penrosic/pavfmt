@@ -244,6 +244,13 @@ def test_a_guide_somebody_wrote_is_not_overwritten(tmp_path, monkeypatch):
     assert (guide / "steps.md").read_text("utf-8") == "my own words" and not looked  # said before the work, not after it
 
 
+def test_a_filmed_shot_without_strokes_is_not_the_slide_with_less_on_it():
+    sky = np.tile(np.linspace(40, 200, SIZE[1]), (SIZE[0], 1)).astype(np.uint8)
+    film = Film((PLAN, 5), (sky, 4), (slide("Thank you", "joan@example.com"), 4))
+    told = [[[round(a / 1000), round(b / 1000)] for a, b in s.shown] for s in steps.states(film, [], [], [0, 5000, 9000]) if np.abs(s.image.astype(int) - sky).mean() > 9]  # the filmed one is a state too, and no page
+    assert told == [[[0, 5]], [[9, 13]]]
+
+
 def test_a_video_without_slides_says_what_to_do_instead(tmp_path):
     film = Film((PLAN, 6), over=lambda image, k: np.random.default_rng(k).integers(0, 255, SIZE, np.uint8))
     with pytest.raises(SystemExit, match="pavfmt look"):

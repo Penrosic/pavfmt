@@ -125,6 +125,9 @@ def relation(one: State, two: State) -> str:
     a, b = (s.image[: where.shape[0], : where.shape[1]] for s in (one, two))
     gone = cv2.absdiff(a, b) > 25
     ink = [cv2.morphologyEx(x, cv2.MORPH_GRADIENT, np.ones((3, 3), np.uint8)) > 40 for x in (a, b)]
+    stroked = cv2.resize((ink[0] | ink[1]).astype(np.uint8) * 255, differs.shape[::-1], interpolation=cv2.INTER_AREA) > 0
+    if (differs & ~stroked).mean() > CROWD:
+        return "other"  # the ground is another one, as in a filmed shot after a slide, which has few strokes to compare
     lost, new = ((i & gone & where).sum() for i in ink)
     if lost < 0.05 * new:
         return "more"
@@ -140,7 +143,7 @@ def moved(one: State, two: State) -> tuple[str, float]:
     where = cv2.resize(cv2.dilate(where.astype(np.uint8), np.ones((3, 3), np.uint8)), b.shape[::-1], interpolation=cv2.INTER_NEAREST)
     finder = cv2.SIFT_create(1500)
     (at, old), (to, new) = (finder.detectAndCompute(x, where) for x in (a, b))
-    if old is None or new is None:
+    if min(len(at), len(to)) < 20:  # a plain sky has nothing to follow, and the matcher fails on an empty list
         return "other", 1
     pairs = cv2.BFMatcher(cv2.NORM_L2, crossCheck=True).match(old, new)
     if len(pairs) < 20:

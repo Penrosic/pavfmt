@@ -122,7 +122,22 @@ def test_the_page_stands_without_the_video(pack, tmp_path):  # noqa: F811
     _, data = read(tmp_path / "moved.pavfmt")
     assert "wave" not in data and len(data["frames"]) >= 2
     shutil.rmtree(tmp_path / "moved.pavfmt/sheets")
-    assert "0 frames instead" in report.report(Pack(tmp_path / "moved.pavfmt"))
+    assert "2 frames instead" in report.report(Pack(tmp_path / "moved.pavfmt"))  # one of each shot
+    shutil.rmtree(tmp_path / "moved.pavfmt/stills")
+    told = report.report(Pack(tmp_path / "moved.pavfmt"))
+    assert "0 frames instead" in told and "pavfmt VIDEO --again" in told
+
+
+def test_a_pack_of_an_earlier_version_shows_a_frame_of_each_shot(pack, tmp_path):  # noqa: F811
+    """Its sheets do not say where their frames lie."""
+    shutil.copytree(pack.folder, tmp_path / "old.pavfmt")
+    old = Pack(tmp_path / "old.pavfmt")
+    for p in old.timeline["pictures"]:
+        p.pop("places", None)
+    found = report.frames(old)
+    assert [ms for ms, _ in found] == [p["times"][0] for p in old.timeline["pictures"] if p["kind"] == "stills"] and len(found) == 2
+    first = Image.open(io.BytesIO(base64.b64decode(found[0][1])))
+    assert first.getpixel((20, 20)) == pytest.approx((90, 90, 90), abs=6) and max(first.size) < 500
 
 
 def test_a_video_on_another_drive_is_named_in_full():

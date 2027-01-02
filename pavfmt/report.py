@@ -121,6 +121,8 @@ def frames(pack: Pack) -> list[list]:
     cells = sorted((ms, n, i) for n, p in enumerate(pages) if "places" in p for i, ms in enumerate(p["times"]) if ms not in parts_only[n])
     first = [next(group) for _, group in groupby(cells, key=lambda c: bisect_right(starts, c[0] + 1))]
     evenly = lambda some, most: some if len(some) <= most else [some[i] for i in np.linspace(0, len(some) - 1, most).astype(int)] if most > 0 else []
+    if not cells:  # an earlier version did not write down where the frames of its sheets lie
+        return evenly(stills(pack), MOST)
     kept = evenly(first, MOST)
     kept += evenly([c for c in cells if c not in first], MOST - len(kept))
     size = timeline["source"]["width"], timeline["source"]["height"]
@@ -136,6 +138,18 @@ def frames(pack: Pack) -> list[list]:
 
     with ThreadPoolExecutor(4) as pool:
         return sorted(chain(*pool.map(cut, range(len(pages)))))
+
+
+def stills(pack: Pack) -> list[list]:
+    """One frame of each shot in the same form, from the pictures of the shots."""
+    source, found = pack.timeline["source"], []
+    for p in pack.timeline.get("pictures", []):
+        if p["kind"] == "stills" and (file := pack.folder / p["file"]).is_file():
+            with Image.open(file) as image:
+                image.thumbnail(sheets.slot(source["width"] / source["height"], sheets.CELL))
+                image.convert("RGB").save(out := io.BytesIO(), "webp", method=2, quality=78)
+            found.append([p["times"][0], base64.b64encode(out.getvalue()).decode()])
+    return sorted(found)
 
 
 def loudness(media) -> str:
@@ -207,6 +221,8 @@ def report(pack: Pack) -> str:
         plays if "origin" in found else f"{name} is not there, so it {still}. Put {name} beside report.html and it plays.",
         "To open it at a moment, put the seconds behind it: report.html#12.40",
     ]
+    if not found["frames"] and pack.timeline["source"]["width"]:
+        lines.append("No picture of it is left in the pack: pavfmt VIDEO --again makes them anew.")
     if not (found["saw"] or any(s["saw"] for s in found["shots"]) or any(r["k"] == "saw" for r in found["rows"])):
         lines.append("It does not say what is to be seen: nobody has written that down yet. `pavfmt note PACK` asks for it. Then run this again.")
     return "\n".join(lines)
