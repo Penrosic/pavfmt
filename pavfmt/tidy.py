@@ -23,7 +23,7 @@ from .brief import LIMIT, UNSURE, clock, listed, many, shots_of
 from .chapters import chapters
 from .export import Edit, final_cut, premiere
 from .hearing import butterworth, db, filtered, mel_bank, runs
-from .film import CLOSER, FILMS, HERTZ, SOUNDS, Track, film, hdr, new
+from .film import CLOSER, FILMS, HERTZ, SOUNDS, film, hdr, new, pieces, put, recording, stays
 from .pack import Pack, typed, wordless, write
 from .slips import KINDS, STOP, Slip, habits, plain, slips
 from .subtitles import captions, line_of, spoken, srt
@@ -31,7 +31,6 @@ from .times import on_clock, read, when
 from .words import tokens
 
 RATE, STEP = 16000, 5  # Hz, and ms between two measured levels
-FADE = 10  # ms in which two pieces of sound melt together
 REST = 0.5  # s of a long pause that stay after a sentence. Inside one it is less
 SAVES = 250  # ms. A pause that saves less stays as it is
 MUSIC, PICTURE, SOUND = "music plays on and would jump", "something happens in the picture", "something is heard"
@@ -268,7 +267,13 @@ class Tidy:
         stay = [-1, *(i for i in range(len(self.words)) if i not in self.gone), len(self.words)]
         for before, after in pairwise(stay):
             inner = after - before > 1
-            if not inner and "silence" not in self.kinds and not self.wanted or not (found := self.place(before, after)):
+            if not inner and "silence" not in self.kinds and not self.wanted:
+                continue
+            if not inner and 0 <= before and after < len(self.words):
+                left, right = self.words[before]["end"], self.words[after]["start"]
+                if right - left < SAVES - 100 and not any(a < right + 100 and b > left - 100 for a, b in self.wanted):  # no place here can save enough
+                    continue
+            if not (found := self.place(before, after)):
                 continue
             start, end, clean = found
             own = [s for s in self.slips if before < s.first < after and s.first in self.gone]
@@ -403,19 +408,8 @@ class Tidy:
         return self.pack.media.audio(HERTZ, 2)
 
     def sound(self) -> Iterator[np.ndarray]:
-        """The sound that stays, piece by piece. Two pieces melt into one another for 10 ms, so that no join clicks."""
-        whole = self.whole
-        half = HERTZ * FADE // 2000
-        places = [(round(a * HERTZ / self.edit.own), min(len(whole), round(b * HERTZ / self.edit.own))) for a, b in self.kept]
-        rise = ((np.arange(2 * half) + 0.5) / (2 * half)).astype(np.float32)[:, None]
-        joins = [whole[b - half : b + half] * (1 - rise) + whole[c - half : c + half] * rise for (_, b), (c, _) in pairwise(places)]
-        for n, (a, b) in enumerate(places):
-            piece = whole[a:b].copy()
-            if n and len(piece) > half:
-                piece[:half] = joins[n - 1][half:]
-            if n < len(joins) and len(piece) > half:
-                piece[-half:] = joins[n][:half]
-            yield piece
+        """The sound that stays, piece by piece."""
+        return pieces(self.whole, self.edit.own, self.kept)
 
     @cached_property
     def begin(self) -> float:
@@ -431,11 +425,7 @@ class Tidy:
         return f'ffmpeg -i {typed(media.path.resolve())} -i {typed(sound.resolve())} -filter_complex "{picture}" -map "[v]" -map 1:a -c:v libx264 -crf 18 -pix_fmt yuv420p -c:a copy {typed(out)}\n'
 
     def write_sound(self, path: Path) -> None:
-        with av.open(str(path), "w") as box:
-            track = Track(box, SOUNDS[path.suffix.lower()])
-            for piece in self.sound():
-                track.add(piece)
-            track.end()
+        recording(self.sound(), path)
 
 
 # ---- what the command prints
@@ -522,10 +512,10 @@ def files(plan: Tidy) -> str:
     if plan.seen:
         made |= programs(plan, folder, name)
     made = {file: (what, text) for file, (what, text) in made.items() if text}
-    for file, (_, text) in made.items():
-        write(folder / file, text)
+    got = {file: put(folder / file, text, plan.pack.folder) for file, (_, text) in made.items()}
     plan.write_sound(folder / f"{name}.m4a")
-    return f"In {folder}: {name}.m4a (how it will sound, for the user to hear first), {', '.join(f'{file} ({what})' for file, (what, _) in made.items())}, cuts.txt (this list)."
+    told = f"In {folder}: {name}.m4a (how it will sound, for the user to hear first), {', '.join(f'{got[file].name} ({what})' for file, (what, _) in made.items())}, cuts.txt (this list)."
+    return "\n".join([told, *(line for file in made for line in stays(folder / file, got[file]))])
 
 
 def programs(plan: Tidy, folder: Path, name: str) -> dict[str, tuple[str, str]]:

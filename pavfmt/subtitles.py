@@ -337,8 +337,8 @@ def entries(file: str, line: int) -> list[Cue]:
     return sorted(cues, key=lambda c: c.start)
 
 
-def save(pack: Pack, kind: str, fixes: list[str] = [], out: Path | None = None, look: str | None = None, place: str = "bottom", named: bool = False, part: tuple[float, float] | None = None, own: Path | None = None) -> str:
-    """Writes the captions as a file, and into a new video if `out` is the name of one. `part`: only those of this stretch, from 0 on. `own`: a file with captions, in place of what was heard."""
+def save(pack: Pack, kind: str, fixes: list[str] = [], out: Path | None = None, look: str | None = None, place: str = "bottom", named: bool = False, part: tuple[float, float] | None = None, own: Path | None = None, track: bool = False) -> str:
+    """Writes the captions as a file, and into a new video if `out` is the name of one: drawn, or as a `track`. `part`: only those of this stretch, from 0 on. `own`: a file with captions, in place of what was heard."""
     source, name = pack.timeline["source"], Path(pack.timeline["source"]["file"]).stem
     size, film = (source["width"], source["height"]), out
     if own:
@@ -354,6 +354,10 @@ def save(pack: Pack, kind: str, fixes: list[str] = [], out: Path | None = None, 
         if look in ("lit", "words"):
             raise SystemExit(f"--look {look} needs the time of every word, which a file of captions does not have. Take plain or box.")
         name = own.stem
+    if track and (not film or film.suffix.lower()[1:] in KINDS):
+        raise SystemExit("--track puts captions into a copy of the video: add --save NEW.mp4.")
+    if track and (look or place != "bottom"):
+        raise SystemExit("With --track nothing is drawn: how captions look is for the player to say. Leave --look and --place out.")
     look = look or ("plain" if own else "lit")
     if kind == "ass" and not size[0]:
         raise SystemExit(f"{source['file']} has no picture to burn captions into. Take --as srt.")
@@ -422,7 +426,14 @@ def save(pack: Pack, kind: str, fixes: list[str] = [], out: Path | None = None, 
     elif kind == "ass" and (under := covered(events, cues, size, look, place)):
         at = list(dict.fromkeys(on_clock(e["start"] // 1000 * 1000) for e in under))
         told.append(f"They lie over text of the picture at {', '.join(at[:8])}{' and later' if len(at) > 8 else ''}: look there, and take another --place, or tell the user.")
-    if film:
+    if film and track:
+        from .film import with_captions
+
+        spoken_as = Counter(e["data"].get("language") or "" for e in events if e["kind"] == "speech").most_common(1)
+        language = Path(own.stem).suffix[1:] if own else spoken_as[0][0] if spoken_as else ""
+        with_captions(pack, [(c.start, c.end, _lines(c)) for c in cues], language.lower(), film)
+        told.append(f"{film} has them as a track that players switch on and off. Picture and sound are those of {source['file']}.")
+    elif film:
         from .film import hdr
 
         burn(pack, path, film)

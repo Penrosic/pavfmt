@@ -245,6 +245,18 @@ def test_the_files_beside_a_saved_video_have_the_same_cuts(talk, tmp_path, capsy
     assert "talk.xml (Premiere Pro and DaVinci Resolve)" in capsys.readouterr().out.split("Saved as")[1]
 
 
+def test_captions_of_a_tidied_talk_that_somebody_corrected_stay(talk, capsys):
+    pack = made(talk)
+    main(["tidy", str(pack.folder)])
+    srt = pack.folder / "tidy/talk.srt"
+    srt.write_text(mine := srt.read_text("utf-8").replace("bake", "bake bread"), "utf-8")
+    capsys.readouterr()
+    main(["tidy", str(pack.folder)])
+    told = capsys.readouterr().out
+    assert srt.read_text("utf-8") == mine and "bread" not in (pack.folder / "tidy/talk-2.srt").read_text("utf-8")
+    assert "talk-2.srt (captions" in told and "talk.srt was there already" in told
+
+
 def test_nothing_is_written_over(talk, tmp_path):
     with pytest.raises(SystemExit, match="is there already"):
         main(["tidy", str(made(talk).folder), "--save", str(talk)])

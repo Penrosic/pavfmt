@@ -86,15 +86,19 @@ pavfmt tidy VIDEO                         a talk to a camera without its pauses,
             [--keep 4-19.5 "words" 61-80] a short version: nothing but these stretches, less the slips in them
             [--pause 0.5]                 seconds of a long pause that stay
             [--save NEW.mp4 [--closer]]   make the video; --closer hides the jumps: every second piece of a face a little larger
-pavfmt captions VIDEO [--as srt|vtt|ass]  what is said as captions; ass lights up the word that is being said
-            --as txt                      the transcript, to read: times, who speaks, whole paragraphs
+pavfmt trim VIDEO 0:10-0:45 1:20-end --save NEW.mp4
+                                          only these stretches, and nothing else changed
+            --without 1:00-1:30           all but these
+pavfmt captions VIDEO [--as srt|vtt|ass]  what is said as captions
+            --as txt                      the transcript, to read: times, who speaks
             [--fix "Joan Doe=Joanne Dow"] as heard=as it should be, everywhere
             [--save NEW.mp4]              the video with them in the picture, word by word lit up
             [--look words|plain|box]      few large words at a time; white alone; on a dark box
             [--place middle|top]          not at the bottom
-            [--part 0:45-1:20]            only these, with times from 0 on, for that part cut out
+            [--track]                     not drawn: a track to switch on and off
+            [--part 0:45-1:20]            only these, with times from 0 on
             [--from MINE.de.srt]          these captions, such as a translation
-            [--names]                     who speaks, in every caption where somebody else begins
+            [--names]                     who speaks, where somebody else begins
 pavfmt talk VIDEO                         how somebody talks, in numbers: pace, pauses, fillers, melody, questions
 pavfmt chapters VIDEO                     where something new may begin, to choose chapters from; the titles are yours
             "0:00 Why roots matter" ...   these chapters: checked, and written for video platforms and players
@@ -756,6 +760,7 @@ def spoken(args: list[str]) -> str:
         p.add_argument("--fix", nargs="+", action="extend", default=[])
         p.add_argument("--look", choices=LOOKS)
         p.add_argument("--from", type=Path, dest="own")
+        p.add_argument("--track", action="store_true")
         p.add_argument("--place", choices=tuple(PLACES), default="bottom")
         p.add_argument("--names", action="store_true")
         p.add_argument("--part")
@@ -764,7 +769,19 @@ def spoken(args: list[str]) -> str:
 
         at_work.add(f"writing {a.save or 'captions'}")
         with signs_of_life():
-            return save(Pack.open(a.video, measure=not a.own), "ass" if a.save or a.own and not a.kind else a.kind or "srt", a.fix, a.save, a.look, a.place, a.names, when(a.part) if a.part else None, a.own)
+            return save(Pack.open(a.video, measure=not a.own), "srt" if a.track else "ass" if a.save or a.own and not a.kind else a.kind or "srt", a.fix, a.save, a.look, a.place, a.names, when(a.part) if a.part else None, a.own, a.track)
+    if args[0] == "trim":
+        from .trim import trim
+
+        p.add_argument("stays", nargs="*")
+        p.add_argument("--without", nargs="+", default=[])
+        p.add_argument("--save", type=Path, required=True)
+        a = p.parse_intermixed_args(args)
+        pack = Pack.open(a.video, measure=False)
+        refuse_parts(pack)
+        at_work.add(f"writing {a.save}")
+        with signs_of_life():
+            return trim(pack, a.stays, a.without, a.save)
     if args[0] == "chapters":
         from .chapters import already, chapters, titled
 
@@ -905,7 +922,7 @@ def main(args: list[str] | None = None) -> None:
     from .find import find
 
     does = {"find": lambda args: find(args[1:]), "ask": asked, "words": given, "reframe": reshaped, "steps": once_each, "answer": settled} | dict.fromkeys(("at", "listen", "look", "note"), closer) | dict.fromkeys(("export", "style"), whole) | dict.fromkeys(("compare", "check", "report"), finished)
-    does |= dict.fromkeys(("tidy", "captions", "chapters", "talk"), spoken)
+    does |= dict.fromkeys(("tidy", "trim", "captions", "chapters", "talk"), spoken)
     does |= dict.fromkeys(("build", "render"), started)
     job = GUIDE / f"{args[0]}.md"
     if args[0] not in does and re.fullmatch("[a-z]+", args[0]) and not Path(args[0]).exists():

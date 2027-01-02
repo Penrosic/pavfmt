@@ -476,7 +476,7 @@ def test_the_pages_of_the_commands_are_served(app):
 def test_what_an_ai_reads_first_is_short_enough():
     """Apps cut the guide and each description at 2 KB, and send all of it in every conversation."""
     sent = [{k: t[k] for k in ("name", "description", "inputSchema")} for t in mcp.listed()]
-    assert len(mcp.GUIDE.encode()) < 2000 and all(len(t["description"].encode()) < 500 for t in sent) and len(json.dumps(sent)) < 13_000
+    assert len(mcp.GUIDE.encode()) < 2000 and all(len(t["description"].encode()) < 500 for t in sent) and len(json.dumps(sent)) < 13_300
 
 
 def test_captions_take_a_stretch_names_and_a_file_of_the_user(tmp_path, monkeypatch):

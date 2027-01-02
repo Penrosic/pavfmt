@@ -34,6 +34,7 @@ ASKED = {
     "compare": [{"original": "{v}", "copy": "{w}"}],
     "check": [{"video": "{v}", "save": "{out}/safe.mp4", "all": True}],
     "tidy": [{"video": "{v}"}, {"video": "{v}", "also": ["0.5-1"], "save": "{out}/tidy.mp4"}],
+    "trim": [{"video": "{v}", "stays": ["0:01-0:03", "0:08-end"], "save": "{out}/short.mp4"}, {"video": "{v}", "without": ["2-5"], "save": "{out}/rest.mp4"}],
     "captions": [{"video": "{v}", "as": kind} for kind in ("srt", "vtt", "ass", "txt")] + [{"video": "{v}", "look": "words", "fix": ["lamp=lantern"], "save": "{out}/said.mp4"}],
     "chapters": [{"video": "{v}"}, {"video": "{v}", "titles": ["0:00 One", "0:04 Two"]}],
     "talk": [{"video": "{v}"}],

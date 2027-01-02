@@ -195,6 +195,27 @@ def test_another_colour_and_size_by_changing_the_file_that_is_drawn(tmp_path, ca
             main(["captions", video, "--from", str(own), *more])
 
 
+@pytest.mark.parametrize("ending", ["mp4", "mkv"])
+def test_captions_as_a_track_leave_picture_and_sound_as_they_are(tmp_path, capsys, ending):
+    import av
+
+    source = film(tmp_path / f"a.{ending}", 25, sound="stereo", seconds=2)
+    pack_of(source, said("We wait here.", 0), f"a.{ending}.pavfmt")
+    own, made = tmp_path / "a.de.srt", tmp_path / f"b.{ending}"
+    own.write_text("1\n00:00:00,500 --> 00:00:01,500\nWir warten\nhier.\n\n2\n00:00:01,400 --> 00:00:02,000\nUnd dann?\n", "utf-8")
+    main(["captions", str(source.path), "--from", str(own), "--track", "--save", str(made)])
+    assert "switch on and off" in capsys.readouterr().out
+    with av.open(str(made)) as new, av.open(str(source.path)) as old:
+        assert new.streams.subtitles[0].metadata["language"] == "deu"
+        told = [(round(float(p.pts * p.time_base), 2), round(float(p.duration * p.time_base), 2), bytes(p).decode("utf-8", "ignore").lstrip("\0\x01\x02\x10\x11\t")) for p in new.demux(subtitles=0) if p.size > 2]
+        assert [(a, b) for a, b, _ in told] == [(0.5, 0.9), (1.4, 0.6)] and [t.split() for *_, t in told] == [["Wir", "warten", "hier."], ["Und", "dann?"]]
+    with av.open(str(made)) as new, av.open(str(source.path)) as old:
+        assert [bytes(p) for p in new.demux(video=0, audio=0) if p.size] == [bytes(p) for p in old.demux() if p.size]
+    for more, says in ((["--track"], "--save NEW"), (["--track", "--look", "box", "--save", str(made)], "nothing is drawn")):
+        with pytest.raises(SystemExit, match=says):
+            main(["captions", str(source.path), *more])
+
+
 def test_your_own_captions_need_no_measuring(tmp_path, capsys, monkeypatch):
     from pavfmt import cli
 

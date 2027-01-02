@@ -6,19 +6,24 @@ import json
 from collections.abc import Callable, Iterable, Iterator
 from contextlib import contextmanager
 from fractions import Fraction
-from itertools import count
+from itertools import count, pairwise
 from pathlib import Path
 
 import av
 import cv2
 import numpy as np
 from av.filter import Graph
+from av.subtitles.subtitle import SubtitleSet
 
 from .media import HDR, Media, early
 from .pack import Pack, stamp, write
 
 FILMS, SOUNDS = (".mp4", ".mov", ".mkv"), {".m4a": "aac", ".mp3": "libmp3lame", ".wav": "pcm_s16le"}  # what can be written, and how
+TRACKS = {".mp4": "mov_text", ".m4v": "mov_text", ".mov": "mov_text", ".mkv": "srt", ".webm": "webvtt"}  # captions that players switch on and off
+THREE = dict(zip("en de es fr it pt nl pl ru uk ja zh ko ar hi tr sv da no fi cs el he id vi th hu ro".split(), "eng deu spa fra ita por nld pol rus ukr jpn zho kor ara hin tur swe dan nor fin ces ell heb ind vie tha hun ron".split()))
+STYLES = b"[Script Info]\nScriptType: v4.00+\n\n[V4+ Styles]\nFormat: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding\nStyle: Default,Arial,16,&Hffffff,&Hffffff,&H0,&H0,0,0,0,0,100,100,0,0,1,1,0,2,10,10,10,0\n\n[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n"
 HERTZ = 48000
+FADE = 10  # ms in which two pieces of sound melt together
 CLOSER = 1.12  # times as large: enough to look like a second camera, too little to cost sharpness
 
 
@@ -161,6 +166,62 @@ def with_chapters(pack: Pack, rows: list[tuple[float, str]], path: Path) -> None
             if packet.dts is not None:
                 packet.stream = tracks[packet.stream.index]
                 box.mux(packet)
+
+
+def with_captions(pack: Pack, cues: list[tuple[float, float, str]], language: str, path: Path) -> None:
+    """A copy of a video with captions, each (start, end, text), as a track of their own that players switch on and off. Nothing is encoded again."""
+    media = pack.media
+    ending = media.path.suffix.lower()
+    if ending not in TRACKS:
+        raise SystemExit(f"A file that ends in {ending} holds no captions as a track. Without --track they are drawn into the picture.")
+    with new(path, {ending}, pack.folder) as part, av.open(str(media.path)) as old, av.open(str(part), "w") as box:
+        tracks = {s.index: box.add_stream_from_template(s) for s in old.streams if s.type in ("video", "audio", "subtitle")}
+        own = box.add_stream(TRACKS[ending])
+        own.codec_context.subtitle_header = STYLES
+        own.time_base = own.codec_context.time_base = Fraction(1, 1000)
+        own.metadata["language"] = THREE.get(language, language if len(language) == 3 else "und")
+        ends = [*(a for a, *_ in cues[1:]), float("inf")]  # one at a time
+        waiting = [(round(a + media.origin), round(min(b, c) - a), text) for (a, b, text), c in zip(cues, ends)]
+
+        def add(until: float) -> None:
+            while waiting and waiting[0][0] <= until:
+                at, lasts, text = waiting.pop(0)
+                text = text.replace("\\", "/").replace("{", "(").replace("}", ")").replace("\n", "\\N")  # these would be read as commands
+                packet = own.codec_context.encode_subtitle(SubtitleSet.create(text=f"0,0,Default,,0,0,0,,{text}".encode(), start=0, end=lasts, pts=at * 1000))
+                packet.pts = packet.dts = at
+                packet.duration, packet.time_base, packet.stream = lasts, Fraction(1, 1000), own
+                box.mux(packet)
+
+        for packet in old.demux([old.streams[i] for i in tracks]):
+            if packet.dts is not None:
+                add(float(packet.dts * packet.time_base) * 1000)
+                packet.stream = tracks[packet.stream.index]
+                box.mux(packet)
+        add(float("inf"))
+
+
+def pieces(whole: np.ndarray, rate: Fraction, kept: list[tuple[int, int]]) -> Iterator[np.ndarray]:
+    """The sound of the frames that stay, piece by piece. Two pieces melt into one another for 10 ms, so that no join clicks."""
+    half = HERTZ * FADE // 2000
+    places = [(round(a * HERTZ / rate), min(len(whole), round(b * HERTZ / rate))) for a, b in kept]
+    rise = ((np.arange(2 * half) + 0.5) / (2 * half)).astype(np.float32)[:, None]
+    joins = [whole[b - half : b + half] * (1 - rise) + whole[c - half : c + half] * rise for (_, b), (c, _) in pairwise(places)]
+    for n, (a, b) in enumerate(places):
+        piece = whole[a:b].copy()
+        if n and len(piece) > half:
+            piece[:half] = joins[n - 1][half:]
+        if n < len(joins) and len(piece) > half:
+            piece[-half:] = joins[n][:half]
+        yield piece
+
+
+def recording(sound: Iterable[np.ndarray], path: Path) -> None:
+    """The sound alone as a file."""
+    with av.open(str(path), "w") as box:
+        track = Track(box, SOUNDS[path.suffix.lower()])
+        for piece in sound:
+            track.add(piece)
+        track.end()
 
 
 class Track:

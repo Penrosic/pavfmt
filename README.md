@@ -66,6 +66,7 @@ pavfmt check reel.mp4                before you publish: private things and how 
 pavfmt export reel.mp4               the cuts as files for Premiere Pro, DaVinci Resolve and Final Cut Pro
 pavfmt report reel.mp4               one page for people: the video beside everything that was measured
 pavfmt reframe reel.mp4 --to 9:16    a vertical or square version that keeps people and words in the picture: the plan, and with --out the video
+pavfmt trim talk.mp4 0:10-0:45       nothing but this stretch, with --save part.mp4; with --without 1:00-1:30 all but that one
 pavfmt tidy talk.mp4                 a talk without its pauses, "um"s and false starts: first the list, then the video. Also a short version of it
 pavfmt captions talk.mp4             what is said as captions: srt, vtt, or in the picture in four looks. Also the transcript to read
 pavfmt talk pitch.mp4                how somebody talks, in numbers: pace, pauses, fillers, melody, questions

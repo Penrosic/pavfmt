@@ -39,6 +39,7 @@ Run the line as it stands. It first prints how to do that job well.
 | pictures for a guide, a ticket, slides | `pavfmt help pictures; pavfmt look VIDEO 8.2 "words" --save FOLDER` |
 | audio description, captions that name the sounds | `pavfmt describe VIDEO` |
 | it vertical, square or wide, "will it work on TikTok?" | `pavfmt help reframe; pavfmt reframe VIDEO --to 9:16` |
+| only a part of it, a piece or more cut out, the beginning or end off | `pavfmt help trim; pavfmt trim VIDEO 0:10-0:45 --save NEW.mp4` |
 | ums, pauses and mistakes out | `pavfmt help tidy; pavfmt tidy VIDEO` |
 | it cut down to 40 seconds, only the best bits | `pavfmt help tidy; pavfmt tidy VIDEO` |
 | it rebuilt, one like it with other words, as a web page or mp4 | `pavfmt help build; pavfmt build VIDEO 2-7` |
