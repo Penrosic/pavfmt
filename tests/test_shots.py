@@ -238,6 +238,25 @@ def test_a_drawing_that_is_moved_and_enlarged_in_its_window_is_one_shot(tmp_path
     assert gaps.count("may be a cut") == 2  # where it is enlarged and made smaller: a slide that shows the picture of the one before closer looks the same
 
 
+def test_the_next_slide_in_a_window_may_be_a_cut_and_one_more_line_on_it_is_not(tmp_path):
+    """Both slides are white with a title and lines of text, so hardly anything changes to a quick look."""
+    def app(*lines):
+        frame = np.full((480, 640), 215, np.uint8)
+        frame[50:450, 110:620] = 250
+        for row, word in enumerate(("file", "view", "insert", "slide", "help")):
+            cv2.putText(frame, word, (14, 90 + 60 * row), cv2.FONT_HERSHEY_SIMPLEX, 0.7, 40, 2, cv2.LINE_AA)
+        for row, line in enumerate(lines):
+            cv2.putText(frame, line, (130, 100 + 42 * row), cv2.FONT_HERSHEY_SIMPLEX, 0.9 if row else 1.3, 30, 2, cv2.LINE_AA)
+        return frame
+
+    first = ("Why lamps hum", "the coil is pulled and let", "go a hundred times each", "second by the current", "old iron cores are loud")
+    second = ("Cost of a pier", "stone from the next valley", "forty men for two summers", "wood only under the water", "rails for the small crane")
+    gaps = lambda name, *slides: [e for e in told(tmp_path / name, [app(*s) for s in slides for _ in range(25)]).events if e.kind == "gap" and e.data["what"] == "may be a cut"]
+    (gap,) = gaps("a.mp4", first, second)
+    assert gap.start < 25 / 30 * 1000 < gap.end
+    assert not gaps("b.mp4", first[:3], first[:4], first)
+
+
 def test_a_filmed_talk_shown_closer_before_a_still_wall_is_a_cut(tmp_path):
     """The wall is plain and stays as it is, but this is film: grain, and somebody who moves."""
     head, rng = view(textured(160)), np.random.default_rng(8)

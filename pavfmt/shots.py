@@ -48,7 +48,7 @@ def run(job: Job) -> None:
     found = [film.event("flash", a, b, conf, **data) for a, b, conf, data in flashes]
     found += [film.event("transition", a, b, conf, **data) for a, b, conf, data in joins]
     found += [film.event("cut", t, t, conf, frame=int(t), **data) for t, (conf, data) in sorted(cuts.items())]
-    doubts = np.unique(film.doubts).astype(int)
+    doubts = np.unique(film.doubts + film.replaced([*cuts, *(t for a, b, *_ in joins + flashes for t in (a, b))])).astype(int)
     found += [film.event("gap", int(near[0]) - 2, int(near[-1]) + 2, 1.0, what="may be a cut") for near in np.split(doubts, np.flatnonzero(np.diff(doubts) > 4) + 1) if len(near)]
     begins = {a for a, _, _, data in joins if data["type"] != "fade_out" and not (data["type"] == "fade_in" and a <= INSERT)}  # the first shot may rise out of black
     for a, b, _, data in joins:
@@ -247,6 +247,16 @@ class Film:
         pictures = self.scan.window(self.scan.ms[a], self.scan.ms[b] + 1)[2]
         share, size = carried_over(pictures[0], pictures[b - a])
         return size if share > 0.5 else 0
+
+    def replaced(self, told: list[int]) -> list[int]:
+        """Where one still page gives way to another that is built like it, as the next slide in a window: to the thumbs little changes, and no cut is told."""
+        diff, near, found = self.scan.diff, round(250 / self.frame_ms), []
+        for t in np.flatnonzero(diff > 4).tolist():
+            if t < 5 or (diff[t - 4 : t] > STILL).any() or (diff[t + 1 : t + 13] > STILL).any() or any(abs(t - k) < near for k in told):
+                continue
+            if other_detail(*self.scan.window(self.scan.ms[t - 1], self.scan.ms[t] + 1)[2][:2]) > 0.2 and not self.moved_inside(t - 1, t):
+                found.append(t)
+        return found
 
     def only_moved(self, a: int, b: int) -> bool:
         """Whether a cut or join from frame a to b is none because a window shows the same, moved. If it is larger or smaller too, an edit that goes closer looks just so: that stays as a doubt."""
@@ -894,6 +904,17 @@ def hue(y: float, u: float, v: float) -> str:
     turn = 2 * int(cv2.cvtColor(rgb, cv2.COLOR_RGB2HSV)[0, 0, 0])
     ends = ((20, "red"), (45, "orange"), (70, "yellow"), (165, "green"), (200, "cyan"), (255, "blue"), (290, "purple"), (335, "pink"), (361, "red"))
     return next(name for end, name in ends if turn < end)
+
+
+def other_detail(one: np.ndarray, two: np.ndarray, side: int = 16) -> float:
+    """Of all places with detail in either picture, the share that holds detail in both, but another one. What only comes, as one more line, or only goes does not count. 0 if most is empty."""
+    rows, cols = two.shape[0] // side, two.shape[1] // side
+    cells = (image[: rows * side, : cols * side].reshape(rows, side, cols, side).swapaxes(1, 2).reshape(rows * cols, -1).astype(np.float32) for image in (one, two))
+    a, b = (part - part.mean(1, keepdims=True) for part in cells)
+    rough, also = (a**2).mean(1), (b**2).mean(1)
+    alike = (2 * (a * b).mean(1) + 20) / (rough + also + 20)
+    either = (rough > 36) | (also > 36)
+    return float(((rough > 36) & (also > 36) & (alike < 0.5)).sum() / either.sum()) if either.mean() > 0.2 else 0.0
 
 
 def carried_over(one: np.ndarray, two: np.ndarray, side: int = 16) -> tuple[float, float]:
