@@ -126,9 +126,9 @@ def unlike(true, guess):
 
 
 def excused(true, guess):
-    """Whether an optional event accounts for a report: same kind, same name, inside its span."""
+    """Whether an optional event accounts for one more report: same kind, same name or for a text the same words, inside its span."""
     name = NAMES.get(true["kind"])
-    alike = name not in true["data"] or true["data"][name] == guess["data"].get(name)
+    alike = inside(guess["data"].get("text", ""), true["data"]["text"]) if true["kind"] == "text" else name not in true["data"] or true["data"][name] == guess["data"].get(name)
     reach = REACH[true["kind"]]
     return alike and true["start"] - reach <= guess["start"] <= max(true["end"], true["start"] + reach)
 
@@ -182,7 +182,7 @@ def judged(truth, guess):
         hits = [(real[i], said[j]) for i, j in pairs if i not in spare] + [(real[i], g) for i, g in more if i not in spare]
         met = {i for i, _ in (*pairs, *more)}
         missed = [t for i, t in enumerate(real) if i not in spare and i not in met]
-        taken = {j for i, j in pairs if i not in spare} | fine
+        taken = {j for _, j in pairs} | fine  # an optional event that was told by another name is no invention either
         filmed = kind == "text" and truth.get("labelled") == "by hand"  # nobody lists every sign and every brand that gets into a filmed picture
         cannot_tell = lambda g: filmed and g["data"].get("role") in ("scene", "mark") or any(k == kind and a - REACH[kind] <= g["start"] and g["end"] <= b + REACH[kind] for k, a, b in unknown)
         false = [g for j, g in enumerate(said) if j not in taken and not any(excused(real[i], g) for i in spare) and not cannot_tell(g)]
@@ -466,6 +466,11 @@ def self_check(truths=None):
     some = {"events": [shake(1000)], "links": [], "unscored": ["camera"], "unknown": [["camera", 3000, 5000]]}
     hits, _, false, _ = judged(some, {"events": [shake(1000), shake(3200), shake(7000)]})["camera"]
     assert len(hits) == 1 and [g["start"] for g in false] == [7000]
+    # An optional event may be told by another name, or come in another way. Other words in its time are an invention all the same.
+    maybe = {"events": [{**line("a sign", 1000), "data": {"text": "a sign", "enter": "cut", "optional": True}}, event("t1", "picture", "transition", 5000, 5400, type="whip", optional=True)], "links": []}
+    told = [{**line(text, 1000), "data": {"text": text, "enter": enter}} for text, enter in (("a sign", "fade"), ("nonsense", "cut"))]
+    found = judged(maybe, {"events": [*told, event("t1", "picture", "transition", 5000, 5400, type="dissolve")]})
+    assert [g["data"]["text"] for g in found["text"][2]] == ["nonsense"] and not found["transition"][2] and not found["text"][0] and not found["text"][1]
     print("self-check passed")
 
 
