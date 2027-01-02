@@ -1,4 +1,6 @@
 import sys
+from copy import deepcopy
+from itertools import permutations
 from pathlib import Path
 
 import pytest
@@ -106,6 +108,48 @@ def test_what_a_yes_or_no_can_settle_is_offered_when_it_is_told_with_a_doubt(cas
     cuts = [event("cut", 1000, id="c1", jump_cut=True), event("cut", 2000, id="c2")]
     made = timeline([event("shot", t, t + 1000, id=f"S0{t // 1000 + 1}", n=t // 1000 + 1) for t in (0, 1000, 2000)] + cuts)
     assert [e["id"] for e in doubts.left(made).values()] == ["c1"]
+
+
+@pytest.fixture
+def dense(cases):
+    """Three cuts within 0.2 s of each other, a place that may be a cut close to a fourth, and two readings of one text."""
+    cases |= {"cut": {"": ((9, 9),), "beside a very short shot": ((2, 9),)}, "text": {"clear": ((9, 9),), "": ((4, 9),)}}
+    edges = [0, 1000, 1200, 1400, 2400, 3000]
+    texts = [event("text", a, a + 1400, "text", id=f"t{a}", text=text, box=[60, 20, 60, 30]) | {"conf": conf} for a, text, conf in ((0, "Bell tower", 0.99), (1500, "Bell towed", 0.5))]
+    shots = [event("shot", a, b, id=f"S0{n}", n=n, **({"insert": True} if b - a < 300 else {})) for n, (a, b) in enumerate(zip(edges, edges[1:]), 1)]
+    return timeline([*shots, *(event("cut", t, id=f"c{t}") for t in edges[1:-1]), event("gap", 2200, 2260, id="g1", what=brief.MAYBE), *texts])
+
+
+def said(made, *answers):
+    """Each answer as a call of its own."""
+    for answer in answers:
+        number, word = answer.split()
+        doubts.settle(made, [(doubts.doubts(made)[int(number)], word, "opus")])
+    return made
+
+
+def test_a_number_means_the_same_doubt_whatever_was_answered_before(dense):
+    first = {n: e["id"] for n, e in doubts.doubts(dense).items()}
+    assert first == {1: "c1000", 2: "c1200", 3: "c1400", 4: "g1", 5: "t1500"}
+    for order in permutations(first, 3):
+        for words in (("no", "no", "no"), ("yes", "no", "yes"), ("no", "yes", "no")):
+            made = said(deepcopy(dense), *(f"{n} {word}" for n, word in zip(order, words)))
+            assert {n: e["id"] for n, e in doubts.doubts(made).items()} == first
+            assert [n for n in first if n not in order] == list(doubts.left(made))
+
+
+def test_an_answer_makes_no_neighbour_sure_or_unsure(dense):
+    marks = lambda made: {e["id"]: brief.doubt(e) for e in brief.Brief(made, [], 3, 0, 3000).of("cut", "text")}
+    before = marks(dense)
+    assert before == {"c1000": "?", "c1200": "?", "c1400": "?", "c2400": "", "t0": "?", "t1500": "?"}
+    after = marks(said(dense, "2 no", "4 yes", "5 no"))  # takes out a cut, makes a new one 0.17 s before the last, takes out a text
+    assert after == {id: mark for id, mark in before.items() if id not in ("c1200", "t1500")} | {"g1": ""}
+
+
+def test_a_shot_that_an_answer_makes_longer_is_no_insert_any_more(dense):
+    assert "S02 1.00-1.20 5-frame insert" in brief.render(dense, [])
+    text = brief.render(said(dense, "2 no"), [])
+    assert "S02 1.00-1.40 · S03 on the sheets is part of it · cut" in text and "insert" not in text
 
 
 def test_one_video_cannot_decide_alone():

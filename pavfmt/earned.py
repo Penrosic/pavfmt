@@ -96,11 +96,12 @@ def told(kind: str, sort: str = "") -> bool:
 
 
 class Sorts:
-    """Says of every event of a timeline what sort of line it makes."""
+    """Says of every event of a timeline what sort of line it makes, by what was measured around it: an answer to one doubt must not make another come or go."""
 
     def __init__(self, timeline: dict):
-        self.source, self.events = timeline["source"], timeline["events"]
-        self.settled = {a["id"] for a in timeline.get("answers", [])}  # a reader has looked
+        self.source, self.events, answers = timeline["source"], timeline["events"], timeline.get("answers", [])
+        self.settled = {a["id"] for a in answers}  # a reader has looked
+        self.measured = self.events + [e for a in answers for e in a.get("gone", [])]
 
     @cached_property
     def words(self) -> list[dict]:
@@ -108,9 +109,9 @@ class Sorts:
 
     @cached_property
     def shots(self) -> list[float]:
-        """Where the shots begin, and where the last one ends."""
-        shots = sorted((e for e in self.events if e["kind"] == "shot"), key=lambda e: e["start"])
-        return [e["start"] for e in shots] + [e["end"] for e in shots[-1:]]
+        """Where the shots begin, and where the last one ends. One with a letter behind its number was split off by a reader."""
+        shots = [e for e in self.measured if e["kind"] == "shot"]
+        return sorted(e["start"] for e in shots if e["id"][-1].isdigit()) + sorted(e["end"] for e in shots)[-1:]
 
     @staticmethod
     def _under(over: list[dict], start: float, end: float) -> float:
@@ -122,8 +123,8 @@ class Sorts:
     def twins(self) -> set[str]:
         """Texts that stand there again with a letter or two changed: one of the two is misread."""
         near, found = defaultdict(set), set()
-        for e in self.events:
-            if e["kind"] == "text" and len(text := _bare(e["data"]["text"])) > 3:
+        for e in self.measured:
+            if e["kind"] == "text" and len(text := _bare(e["data"].get("misread", e["data"]["text"]))) > 3:
                 near[text[:3]].add(text)
                 near[text[-3:] + "$"].add(text)
         for group in near.values():

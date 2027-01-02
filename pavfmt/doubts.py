@@ -337,8 +337,12 @@ def again(timeline: dict, answers: list[dict]) -> None:
 
 def settle(timeline: dict, said: list[tuple[dict, str, str]]) -> None:
     for e, word, by in said:
-        timeline.setdefault("answers", []).append({"id": e["id"], "kind": kind(e), "start": e["start"], "end": e["end"], "said": word, "by": by})
-        (confirm if word == "yes" else drop)(timeline, e, by)
+        row = {"id": e["id"], "kind": kind(e), "start": e["start"], "end": e["end"], "said": word, "by": by}
+        timeline.setdefault("answers", []).append(row)
+        if word == "yes":
+            confirm(timeline, e, by)
+        else:
+            row["gone"] = drop(timeline, e)
     if said:
         joined(timeline)
 
@@ -356,17 +360,21 @@ def confirm(timeline: dict, e: dict, by: str) -> None:
     shot["end"] = at
 
 
-def drop(timeline: dict, e: dict, by: str) -> None:
+def drop(timeline: dict, e: dict) -> list[dict]:
+    """Takes an event out, and the shot that began with it. Gives back what is gone: how sure the rest is hangs on all that was measured."""
     events = timeline["events"]
     events.remove(e)
     if e["kind"] not in ("cut", "transition"):
-        return
+        return [e]
     after = next((s for s in events if s["kind"] == "shot" and e["start"] - 1 <= s["start"] <= e["end"] + 1 and s["start"] > 0), None)
     before = after and next((s for s in events if s["kind"] == "shot" and abs(s["end"] - after["start"]) < 1), None)
     if before and not any(x["kind"] in ("cut", "transition") and x["start"] - 1 <= after["start"] <= x["end"] + 1 for x in events):
         before["end"] = after["end"]
         before["data"]["with"] = [*before["data"].get("with", []), after["id"], *after["data"].get("with", [])]
+        before["data"].pop("insert", None)
         events.remove(after)
+        return [e, after]
+    return [e]
 
 
 def joined(timeline: dict) -> None:

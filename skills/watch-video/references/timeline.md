@@ -16,7 +16,7 @@ One clock: milliseconds from the first shown frame, or from the first sound wher
 `hangs` lists moments in which the picture stands still although the same thing moves right before and after: `[ms, for how many ms, how it goes on]`, which is `ahead` (it jumps: pictures were lost), `same` (where it stopped) or empty (not clear).
 `flicker` lists stretches in which a large part of the picture flashes more than three times in a second: `[from, to, flashes in the worst second]`.
 `parts` is there for long videos: `[start, end]` of each file in `parts/`. What readers saw is in `findings.jsonl`, one line each: `target`, `start`, `end`, `from`, `text`.
-`answers` lists what readers said to doubts with `pavfmt answer`: `[{id, kind, start, end, said, by}]`. An event they said yes to has `conf` 1 (0.7 for a camera move and a sound) and `seen_by`, a text they put right also `misread`, one they said no to is gone. A cut that was added splits its shot into `S04` and `S04b`; a shot whose cut is gone stands in `with` of the one before it.
+`answers` lists what readers said to doubts with `pavfmt answer`: `[{id, kind, start, end, said, by}]`, after a no also `gone`: what was taken out, as it was measured. An event they said yes to has `conf` 1 (0.7 for a camera move and a sound) and `seen_by`, a text they put right also `misread`, one they said no to is gone. A cut that was added splits its shot into `S04` and `S04b`; a shot whose cut is gone stands in `with` of the one before it.
 
 Every event: `id`, `track`, `kind`, `start`, `end`, `conf` (0 to 1), `err` (plus or minus, ms), `by` (what measured it), `data`.
 How sure it is, in one of four ways:
