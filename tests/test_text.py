@@ -1364,6 +1364,75 @@ def test_the_cut_beginning_of_the_next_copy_belongs_to_the_ticker():
     assert len(rows) == 3 and clock in rows and beside in rows
 
 
+def test_a_latin_word_has_no_letters_of_other_scripts_that_look_like_its_own():
+    assert text._one_script("HΛRBOUR M∧RKET") == "HARBOUR MARKET"
+    assert text._one_script("Ηarbour Сafe ＨＡＲＢ２") == "Harbour Cafe HARB2"  # a Greek Eta, a Cyrillic Es, full-width letters
+    assert text._one_script("ΑΘΗΝΑ Λ Москва µ 5Ω 東京ＴＯＷＥＲ") == "ΑΘΗΝΑ Λ Москва µ 5Ω 東京TOWER"  # words of their own scripts stay
+    line_ = ["ab∧c", "x ∧ y"]
+    assert [len(text._one_script(t)) for t in line_] == [4, 5]  # letter for letter: each keeps its place
+
+
+def test_a_title_whose_lower_line_comes_first_is_one_text():
+    def told(*lines):
+        tracks = []
+        for words, box, first, last in lines:
+            one = line(words, box, first + 2, height=box[3] - box[1])
+            tracks.append(Track([one], before=first, after=last, words=[(w, first) for w in words.split()], first=first, last=last))
+        screen = Screen("", lambda ink, i: ink)
+        screen.duration_ms = 2000
+        return [e.data["text"] for e in text.group(screen, tracks)]
+
+    upper, lower = ("SAILORS WITH", (140, 100, 340, 124), 8, 50), ("OVER $4T ROPE", (160, 130, 320, 160), 5, 51)
+    assert told(upper, lower) == ["SAILORS WITH OVER $4T ROPE"]
+    right = ("THE HARBOUR TURNS", (150, 100, 400, 124), 5, 50), ("WHAT WE KNOW", (240, 134, 401, 158), 5, 50)
+    assert told(*right) == ["THE HARBOUR TURNS WHAT WE KNOW"]
+    assert len(told(("SAILORS WITH", (140, 100, 340, 124), 45, 58), ("OVER THE ROPE", (160, 130, 320, 154), 5, 58))) == 2  # over a second later
+    assert len(told(("ANNA BERG", (140, 100, 340, 130), 5, 50), ("Harbour master", (140, 136, 300, 156), 5, 50))) == 2  # a name and what she is
+
+
+def test_a_brand_on_things_in_the_scene_is_told_once_a_shot():
+    def brand(role, start, end, x, height=11, words="HARBOUR"):
+        return Event("text", "text", start, end, 0.99, 8, "text", {"text": words, "role": role, "height": height, "box": [x, 500, 40, height]})
+
+    pads = [brand("scene", 0, 4500, 397), brand("ui", 0, 6700, 426), brand("ui", 0, 8700, 460), brand("ui", 2200, 5900, 300)]
+    (one,) = text.one_sign(pads, [9000.0])
+    assert (one.start, one.end, one.data["role"]) == (0, 8700, "scene")
+    for role, height in (("title", 60), ("label", 20)):  # what is laid over the film, such as a name plate, stays a text of its own
+        assert len(text.one_sign([brand("scene", 0, 4500, 397), brand(role, 1000, 4000, 300, height)], [9000.0])) == 2
+    assert len(text.one_sign([brand("scene", 0, 4500, 397), brand("ui", 9100, 9900, 426)], [9000.0])) == 2  # in the next shot
+
+
+def test_readings_of_one_value_are_no_counter():
+    screen, tracks = drawn([("0", 0), ("00", 90), ("000", 180)])
+    screen.frames = lambda pick: iter(())
+    assert not any(t.counts for t in text.count(screen, BLIND, tracks))
+
+
+def typed(*states):
+    """Readings of one line, a letter 11 px wide, the text and the certainty of each."""
+    lines = [line(words, (40, 100, 40 + 11 * len(words), 120), 10 * k, conf, height=14) for k, (words, conf) in enumerate(states)]
+    for x in lines:
+        x.found, x.crop = x.box, np.full((20, 11 * len(x.text), 3), len(x.text), np.uint8)
+    return Track(lines)
+
+
+def test_of_a_line_that_is_typed_the_last_state_is_told():
+    grown = typed(("// two", 0.95), ("//twop", 0.95), ("// two places before", 0.99), ("// two places before it is s", 0.992), ("// two places before it is show", 0.97), ("// two places before it is shown", 0.974))
+    assert grown.full.text == "// two places before it is shown"
+    blinks = typed(("oak ta", 0.97), ("oak table", 0.95), ("oak tablel", 0.96), ("oak table", 0.97), ("oak tablel", 0.96))
+    assert blinks.full.text == "oak table"  # the cursor comes and goes
+    first = typed(("near the harb", 0.97), ("near the harbol", 0.97), ("near the harbourl", 0.98), ("near the harbour", 0.97), ("near the harbourl", 0.99), ("near the harbour", 0.97))
+    assert first.full.text == "near the harbour"  # it was seen with the cursor first
+    for states in (("",), ("", "a", "ab", "abc", "abcd"), ("a", "ab", "abc", "abcd", ""), ("l", "", "l")):  # nothing read in between breaks nothing
+        assert isinstance(typed(*((s, 0.9) for s in states)).full.text, str)
+    paused = typed(("// two", 0.99), ("// two pla", 0.99), ("// two pla", 0.99), ("// two places", 0.96))
+    assert paused.full.text == "// two places"
+    hall = typed(("The", 0.99), ("The Ha", 0.99), ("The Hal", 0.99), ("The Hall", 0.96))
+    assert hall.full.text == "The Hall"
+    misread = typed(("HARBOUR NEWS", 0.99), ("HARBOUR NEWS", 0.99), ("HARBOUR NEWSI", 0.7))
+    assert misread.full.text == "HARBOUR NEWS"
+
+
 def test_what_is_left_of_a_ticker_belongs_to_it():
     """What runs through the picture stands nowhere, so its letters have no places."""
     news = "Ferry strike enters day 12 +++ Council sells the old velodrome"

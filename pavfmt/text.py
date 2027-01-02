@@ -44,6 +44,7 @@ FOLLOW = 540  # short side small lines are followed at. Letters of READABLE px o
 READABLE = 2.5
 QUIET = 2.2  # largest change of a 15 px block between two frames that still leaves every letter as it was
 SURE = 0.8
+LATIN = str.maketrans("ΑΒΕΖΗΙΚΜΝΟΡΤΥΧΛ∧АВЕКМНОРСТУХаеорсух", "ABEZHIKMNOPTYXAAABEKMHOPCTYXaeopcyx")  # Greek and Cyrillic letters, a sign of logic, and what they look like
 VAIN = 4  # lines in a row the Hindi reader could not read either, before it is kept for large letters
 CROWD = 50  # lines read in one frame
 LABELS = 100  # small interface texts told for a minute of video
@@ -661,6 +662,12 @@ def inside_bars(job: Job, start: float, end: float) -> np.ndarray:
     return np.array([box[0][0], box[1][0], box[0][1], box[1][1]]).round().astype(int)
 
 
+def _one_script(text: str) -> str:
+    """Letters that only look like Latin ones, in words that have Latin letters, as what they stand for. Each letter keeps its place."""
+    text = "".join(chr(ord(c) - 0xFEE0) if "！" <= c <= "～" and (c.isalnum()) else c for c in text)
+    return re.sub(r"\S+", lambda word: word[0].translate(LATIN) if re.search("[A-Za-z]", word[0]) else word[0], text)
+
+
 def _joined(found: list[np.ndarray]) -> list[np.ndarray]:
     """Pieces of one line that the finder split, for instance where a word has another colour, put together again."""
     level = [c for c in found if abs(c[1][1] - c[0][1]) < 0.07 * abs(c[1][0] - c[0][0])]
@@ -782,6 +789,7 @@ def fair_copy(reader: Reader, tracks: list[Track], short: int) -> list[Track]:
             start = line.text.index(bare)
             line.text, line.at = bare, line.at[start : start + len(bare)]
         line.text = re.sub(r"(?<=\w)[·•](?=\w)", " ", line.text)  # the gap between outlined words
+        line.text = _one_script(line.text)
         letters = sum(c.isalnum() for c in line.text)
         big = line.height > 0.04 * short
         twice = len({x.conf for x in track.lines if _plain(x.text) == _plain(line.text)}) > 1  # two looks that read the same
@@ -981,11 +989,26 @@ class Track:
     adrift: bool = False  # it never rests in a picture that is drawn
     filmed: bool = False  # print in the scene: it comes and goes with the picture, not in a style of its own
 
+    def _typed(self) -> Line | None:
+        """The last state of a line that grew letter by letter. A cursor behind it is there in one look and gone in the next."""
+        said = [line.text for line in self.lines]
+        last = said[-1]
+        states = [re.sub(r"\s", "", text) for k, text in enumerate(said) if text not in said[:k]]  # a space is often missed
+        cursor = "lI|1"
+        grew = all((len(b) >= len(a) or a[-1:] in cursor and len(b) == len(a) - 1) and b.startswith(a[:-1]) for a, b in zip(states, states[1:]) if a)
+        if len(states) < 3 or not grew or len(states[-1]) < len(states[0]) + 3:
+            return None
+        if last and last[-1] in cursor and last[:-1] in said[said.index(last) :]:
+            last = last[:-1]
+        return max((line for line in self.lines if line.text == last), key=lambda line: line.conf)
+
     @property
     def full(self) -> Line:
         """The reading most frames agree on, among the longest ones."""
         if self.best:
             return self.best
+        if typed := self._typed():
+            return typed
         longest = max(len(line.text) for line in self.lines)
         votes: dict[str, float] = {}
         for line in self.lines:
@@ -1402,7 +1425,7 @@ def _counted(job: Job, chain: list[Track], more: list[tuple[int, str, np.ndarray
         kept = [k for k in range(len(said)) if k not in odd]
         steps = _first_seen(said, kept)
         stays = list(range(len(steps)))
-    if not kept or len({said[k] for k in steps}) < 3:
+    if not kept or len({_value(said[k]) for k in steps}) < 3:
         return None
     ends = [replace(line, frame=seen[k][0], text=seen[k][1]) for line, k in ((lines[0], kept[0]), (lines[-1], kept[-1]))]
     ends = [replace(x, box=where[x.frame], found=where[x.frame], mask=None) if x.frame in where else x for x in ends]
@@ -2567,8 +2590,12 @@ def group(job: Job, tracks: list[Track]) -> list[Event]:
     blocks: list[list[Track]] = []
     second, small = round(1000 / job.media.frame_ms), 0.03 * min(job.media.width, job.media.height)
     for track in _whole(tracks, second, small):
-        home = next((b for b in blocks if _continues(b[-1], track, second) or _in_row(b[-1], track, small)), None)
-        home.append(track) if home else blocks.append([track])
+        if home := next((b for b in blocks if _continues(b[-1], track, second) or _in_row(b[-1], track, small)), None):
+            home.append(track)
+        elif home := next((b for b in blocks if _continues(b[0], track, second, above=True)), None):
+            home.insert(0, track)
+        else:
+            blocks.append([track])
     events = []
     cuts = [int(np.searchsorted(job.media.times, e.start - 1)) for e in job.of("cut")]
     for block in blocks:
@@ -2579,7 +2606,7 @@ def group(job: Job, tracks: list[Track]) -> list[Event]:
             text += ("   " if two.full.box[0] - one.full.box[2] > 1.1 * one.full.height else " ") + _told(two)
         start, end = float(ends[min(t.first for t in block)]), float(ends[min(max(t.last for t in block), len(ends) - 1)])
         data = {"text": text, "box": [round(float(v), 1) for v in (*box[:2], *(box[2:] - box[:2]))], "height": round(np.median([x.height for x in lines]))}
-        data |= {"colour": _colour(max(lines, key=lambda x: len(x.text)).colour), "enter": block[0].enter, "exit": block[-1].exit}
+        data |= {"colour": _colour(max(lines, key=lambda x: len(x.text)).colour), "enter": min(block, key=lambda t: t.first).enter, "exit": block[-1].exit}
         came = max(t.ready for t in block)
         went = min((len(ends) - 1 - t.back.ready for t in block if t.back and t.back.ready), default=len(ends) - 1)
         for way, taken in (("enter", ends[min(came, len(ends) - 1)] - start), ("exit", end - ends[went])):
@@ -2771,18 +2798,26 @@ def _in_row(one: Track, two: Track, small: float) -> bool:
     return bool(together and level and a.height < small and 0 <= b.box[0] - a.box[2] < 3.5 * a.height)
 
 
-def _continues(one: Track, two: Track, pause: int = 30) -> bool:
-    """Whether a line is the next line, or the rest of the same line, of one text."""
+def _as_tall(a: Line, b: Line) -> bool:
+    """Whether the letters of two lines are of one size. A $ or a bracket is taller than they are."""
+    (one, odd), (two, other) = ((min(x.height, x.box[3] - x.box[1]), re.search(r"[$§/|()\[\]{}]", x.text)) for x in (a, b))
+    return any(0.87 < one * p / max(two * q, 1) < 1.15 for p in ((1, 0.8) if odd else (1,)) for q in ((1, 0.8) if other else (1,)))
+
+
+def _continues(one: Track, two: Track, pause: int = 30, above: bool = False) -> bool:
+    """Whether a line that came later is the next line, or the rest of the same line, of one text, or with `above` the one before it."""
     a, b = one.full, two.full
-    if not 0.87 < a.height / max(b.height, 1) < 1.15 or np.abs(np.subtract(a.colour, b.colour)).max() > 60:
+    if not _as_tall(a, b) or np.abs(np.subtract(a.colour, b.colour)).max() > 60:
         return False
     if abs(one.last - two.last) > 3 or not one.first - 2 <= two.first < one.last:
         return False
     if two.first - max([one.first, *(f for _, f in one.words)]) > pause:
         return False  # one text does not wait that long for its next line
+    if above:
+        a, b = b, a
     if abs(a.middle[1] - b.middle[1]) < 0.3 * a.height:
         return 0 <= b.box[0] - a.box[2] < 1.1 * a.height
-    lined = min(abs(a.box[0] - b.box[0]), abs(a.middle[0] - b.middle[0])) < 0.6 * a.height
+    lined = min(abs(a.box[0] - b.box[0]), abs(a.middle[0] - b.middle[0]), abs(a.box[2] - b.box[2])) < 0.6 * a.height
     return lined and -0.2 * a.height < b.box[1] - a.box[3] < 1.1 * a.height
 
 
@@ -2905,6 +2940,10 @@ def says(e: Event, words: list[Event]) -> bool:
 def one_sign(events: list[Event], cuts: list[float]) -> list[Event]:
     """Print in the scene, and what drifts about in a drawn picture, is one text from when to when it can be read in a shot,
     however often it was lost between. Bits of a word and doubtful readings are no texts."""
+    signs = [e for e in events if e.data["role"] == "scene"]
+    for e in events:  # a brand on many things: some of them stood so still that they passed for print laid over the film
+        if e.data["role"] == "ui" and any(_plain(s.data["text"]) == _plain(e.data["text"]) and _again(_plain(e.data["text"]), s, e, cuts) for s in signs):
+            e.data["role"] = "scene"
     drifts = {_plain(e.data["text"]) for e in events if e.data.get("adrift")}  # also where it stood for a moment, or only a part was read
     loose = [e for e in events if e.data["role"] == "scene" or (said := _plain(e.data["text"])) in drifts or len(said) > 2 and any(said in d for d in drifts)]
     known, before = {id(e) for e in loose}, 0
