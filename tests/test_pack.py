@@ -697,12 +697,14 @@ def test_every_command_measures_a_new_video_first(tmp_path, video, pack, monkeyp
         main(["at", str(tmp_path / "gone.mp4"), "1.5"])
 
 
-def test_a_video_that_was_replaced_is_measured_again_and_one_that_was_only_touched_is_not(tmp_path, video, pack, monkeypatch, capsys):
+@pytest.mark.parametrize("version", [4, SCHEMA])
+def test_a_video_that_was_replaced_is_measured_again_and_one_that_was_only_touched_is_not(version, tmp_path, video, pack, monkeypatch, capsys):
     from pavfmt import cli, library
 
     clip, folder = tmp_path / video.name, folder_for(tmp_path / video.name)
     shutil.copy(video, clip)
     shutil.copytree(pack.folder, folder)
+    (folder / "timeline.json").write_text(json.dumps(pack.timeline | {"version": version}), "utf-8")
     made = []
     monkeypatch.setattr(cli, "make", lambda path, out, *_, **__: made.append((path.resolve(), out.resolve())))
     os.utime(clip, (1, 1))

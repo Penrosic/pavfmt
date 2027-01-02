@@ -279,9 +279,9 @@ class Pack:
         return (self.timeline["version"], source["tool"]) == (SCHEMA, tool()) and self.of(video) and track in (None, source.get("track", 1))
 
     def of(self, video: Path) -> bool:
-        """Was it made from this very file? One that was only copied or touched is the same. Packs of older versions cannot tell."""
+        """Was it made from this very file? One that was only copied or touched is the same. Packs before version 4 cannot tell."""
         source = self.timeline["source"]
-        return self.timeline["version"] < SCHEMA or "id" not in source or source.get("stamp") == stamp(video) or source["id"] == fingerprint(video)
+        return self.timeline["version"] < 4 or "id" not in source or source.get("stamp") == stamp(video) or source["id"] == fingerprint(video)
 
     @property
     def places(self) -> list[Path]:
