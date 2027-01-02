@@ -84,6 +84,7 @@ ORDER = {
 }  # fmt: skip
 TIME = r"(\d{1,2}:\d\d(?::\d\d)?(?:\.\d+)?|\d+(?:\.\d+)?)"
 UNIT = r"\s*(?:s\b|secs?\b|seconds?\b|sekunden?\b|segundos?\b|secondes?\b|secondi\b|सेकंड|秒)"
+WHOLE = r"what(?:'s| is| was)? (?:it|this|that|(?:this|that|the) (?:video|clip|film|talk)) (?:all )?about|what happens|what goes on|summar\w+|sum (?:it|this) up|gist|overview|tl;?dr|worum geht(?: es|'s)?|zusammenfass\w+|fass\w* .* zusammen|de qué (?:trata|va)|resum\w+|de quoi (?:ça |il )?(?:parle|s'agit)|résum\w+"
 TINTS = set("red green blue yellow white black orange purple pink grey gray brown teal".split())
 ROLES = {"caption": "caption subtitle", "title": "title heading headline", "scene": "sign board", "ui": "button field menu", "mark": "logo"}  # what people call the texts of each role
 LANES = {"note": "a reader saw", "cut": "cuts and joins", "picture": "picture", "text": "text", "said": "said", "sound": "sound", "music": "music", "pointer": "pointer", "whole": "whole video"}
@@ -246,9 +247,22 @@ def chosen(found: list[Line], q: Question) -> tuple[list[Line], list[str]]:
     return sorted((line for line in found if line.score > 0.3), key=lambda line: (-line.score, line.start)), [w for w in q.words if w not in hit]
 
 
+def in_short(b: Brief, found: list[Line]) -> str:
+    """What a video is about, as far as it says so itself: what a reader noted, what is said first and last, and the largest titles. Nothing when it is silent and without titles."""
+    said, notes = [line for line in found if line.event["kind"] == "speech"], [line for line in found if line.lane == "note"][:8]
+    parts = said if sum(len(line.text) for line in said) <= USUAL else [said[0], said[-1]]
+    titles = sorted((line for line in found if line.event["kind"] == "text" and line.event["data"].get("role") == "title"), key=lambda line: -line.event["data"].get("height", 0))[:6]
+    rows = [(LANES["note"], notes), ("said" if parts is said else f"said first and last, of {len(said)} sentences", parts), ("largest titles", sorted(titles, key=lambda line: line.start))]
+    return "\n".join(f"{name}: {' · '.join(line.text for line in row)}" for name, row in rows if row)
+
+
 def ask(pack: Pack, question: str) -> str:
     b = Brief(pack.timeline, pack.findings, FULL, *measured(pack.timeline["source"]), every=True)
     q = Question(question, b.end, b.shots)
+    bare, whole = re.subn(WHOLE, " ", question.lower())
+    rest = Question(bare, b.end, b.shots)  # "what happens when the bell rings" asks for the bell
+    if whole and not q.spans and q.turn is None and not rest.words and 1.0 not in rest.topics.values() and (short := in_short(b, lines(b))):
+        return f"{b.source['file']}, {clock(b.source['duration'])} s, {many(len(b.shots), 'shot')}.\n{short}\nThis is only what it says itself. All that was measured, and the pictures to open: pavfmt {path(pack.folder)}"
     ranked, nowhere = chosen(found := lines(b), q)
     lost = bool(q.words) and len(nowhere) == len(q.words) and not q.spans and not any(sure == 1 and name not in SEEN for name, sure in q.topics.items())
     room, kept = LITTLE if lost else MOST if q.all or any(b - a > 4 * AROUND for a, b in q.spans) else USUAL, []

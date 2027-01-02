@@ -56,6 +56,22 @@ def test_what_may_be_missing_is_named_where_it_is_asked_about(shop):
     assert "too small" not in ask(shop, "What is written at 33 s?") and "too small" not in ask(shop, "Who says kettles?")
 
 
+@pytest.mark.parametrize("question", ["What is it about?", "what's this video about", "Summarise it", "give me a short summary of the video", "what happens in this video?", "Worum geht es?", "¿De qué trata?"])
+def test_a_question_about_the_whole_is_answered_with_what_is_said_and_written(shop, question):
+    told = ask(shop, question)
+    assert "The baker repaired 17 blue kettles" in told and "Nobody paid for the soldiers" in told and "“Blue kettles, 17 euros”" in told and "OPEN DAILY" not in told, told
+    assert told.splitlines()[-1].startswith("This is only what it says itself.") and told.endswith("bakery.mp4.pavfmt")
+    shop.add([{"target": "video", "start": 0, "end": 60_000, "from": "", "text": "A baker shows her shop"}])
+    assert "a reader saw: " in (told := ask(shop, question)) and told.index("A baker shows her shop") < told.index("repaired")
+
+
+def test_a_question_about_a_part_is_not_taken_for_one_about_the_whole(shop):
+    for question in ("What happens at 20 seconds?", "what happens at the end?", "what is said about the army?", "what happens when the bell rings?", "What is the sign about?"):
+        assert "This is only what it says itself" not in ask(shop, question), question
+    shop.timeline["events"] = [e for e in shop.timeline["events"] if e["kind"] in ("shot", "cut")]
+    assert "S01" in ask(shop, "What is it about?")  # it says nothing itself: what there is to see
+
+
 def test_a_line_keeps_the_doubt_it_has_in_the_brief(shop):
     for e in shop.timeline["events"]:
         if e["kind"] in ("cut", "speech") or e["id"] == "t31000":
