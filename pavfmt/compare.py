@@ -1029,20 +1029,6 @@ class Check:
         except SystemExit:
             return []
 
-    def exchanged(self) -> bool:
-        """Is it the sound of something else? Then it gets loud and soft at other times, whatever its level and however late it is, and says other words."""
-        if not self.loud or abs(self.b.time - 1) > 0.01 or len(self.words()[0]) > 0.3 * min(len(side.of("word")) for side in (self.a, self.b)) > 0:
-            return False
-        a, b = self.loud
-        like, far = [], 2000 // STEP
-        for by in range(-far, far + 1):
-            x, y = a[max(0, -by) :], b[max(0, by) :]
-            x, y = x[: len(y)], y[: len(x)]
-            both = (x > a.max() - 45) & (y > b.max() - 45)  # a hole is a fault of its own
-            if both.sum() * STEP > 5000 and min(x[both].std(), y[both].std()) > 1:  # of a steady hum nobody can tell
-                like.append(np.corrcoef(x[both], y[both])[0, 1])
-        return bool(like) and max(like) < 0.5
-
     def levels(self, off: set[float]) -> None:
         """Where the copy is louder or quieter for a while. `off` is how late its groups of sounds are."""
         if not self.loud or abs(self.b.time - 1) > 0.01:
@@ -1206,12 +1192,8 @@ class Check:
         if "motion" in both:
             self.movements()
         if self.a.source["sound"] and self.b.source["sound"]:
-            if self.exchanged():
-                self.judge(("basics", "sound"), 1, 0.5, 0, "sound", 0, "All of the sound is another one, from beginning to end: put the sound of the original under the picture.")
-                self.blind.append("what is said and heard, because the sound is another one")
-            else:
-                self.sound()
-                self.sides()
+            self.sound()
+            self.sides()
         self.prove()
         left = {id(f) for f in self.faults}
         self.faults = [f for f in self.faults if not any(id(c) in left for c in f.because)]

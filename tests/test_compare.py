@@ -532,18 +532,6 @@ def test_a_stop_in_a_camera_move_is_one_fault(pack):
     assert len(faults(told)) == 2 and "(7.00-8.50), which is too little" in told, told  # far from the stop it is a fault of its own
 
 
-def test_the_sound_of_another_film_is_one_fault(pack):
-    """It would be told as a wrong tempo, wrong words, too loud here and too quiet there."""
-    a, b = pack("a"), pack("b", things=[*THINGS[:2], *(effect(at) for at in (900, 4100, 7700, 10_200))])
-    a.media, b.media = Film(), Film()
-    for film, seed in ((a.media, 1), (b.media, 2)):
-        film.sound *= 10 ** (np.random.default_rng(seed).uniform(-1, 0, 48).repeat(12_000))
-    told = compare(a, b)
-    assert len(faults(told)) == 1 and "All of the sound is another one" in told and "Not compared: what is said and heard" in told, told
-    b.media.sound[:] = 0.3 * np.roll(a.media.sound, 9600)  # quieter and late it is still the same one
-    assert "another one" not in compare(a, b)
-
-
 def test_sides_that_are_swapped_or_gone(pack):
     a, b = pack("a"), pack("b")
     a.media, b.media = Wide(), Wide()

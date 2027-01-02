@@ -14,7 +14,6 @@
 - `10 dB too quiet from 26.13 to the end`: about half as loud to the ear. 3 dB is just heard, 6 dB clearly.
 - `but not evenly`: turning it up or down does not repair it. Something in the sound is missing there, or too much. Look with `--show`.
 - `Too poorly measured to be sure`: look with `--show` before you tell it.
-- `All of the sound is another one`: words, music and effects were not compared one by one. That is the whole list for the sound.
 - `Not compared`: fonts, fine detail, single frames that are lost or shown twice, how loud each single effect is. Say it if the user cares for it. "Does the copy stutter?": `pavfmt check COPY` tells where the picture hangs.
 - `Not a copy`: two different edits. Then a table sets them side by side.
 
