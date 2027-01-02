@@ -1,0 +1,59 @@
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write # the release itself
+      id-token: write # signs the attestation
+      attestations: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      - name: The tag names the version of the package
+        run: |
+          version=$(uv version --short)
+          if [ "$GITHUB_REF_NAME" != "v$version" ]; then
+            echo "::error::The tag is $GITHUB_REF_NAME, pyproject.toml says $version."
+            exit 1
+          fi
+          echo "VERSION=$version" >> "$GITHUB_ENV"
+      - name: Take the text of this version from CHANGELOG.md
+        run: |
+          awk -v head="## [$VERSION]" 'index($0, "## ") == 1 || /^\[.+\]: / { on = index($0, head) == 1; next } on' CHANGELOG.md > "$RUNNER_TEMP/notes.md"
+          grep -q '[a-z]' "$RUNNER_TEMP/notes.md" || { echo "::error::CHANGELOG.md says nothing about $VERSION."; exit 1; }
+          cat >> "$RUNNER_TEMP/notes.md" <<END
+          ### Install
+
+          With [uv](https://docs.astral.sh/uv/), without git:
+
+              uv tool install --python 3.14 $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/download/$GITHUB_REF_NAME/pavfmt-$VERSION-py3-none-any.whl
+
+          \`pavfmt-skill-$VERSION.zip\` is the skill for apps that take one as an upload. Both files carry an attestation: \`gh attestation verify FILE --repo $GITHUB_REPOSITORY\`.
+          END
+      - run: uv build
+      - name: Install the wheel and run it in an empty folder
+        run: |
+          uv tool install --python 3.14 dist/*.whl
+          mkdir "$RUNNER_TEMP/an empty folder" && cd "$RUNNER_TEMP/an empty folder"
+          test "$(pavfmt --version)" = "$VERSION"
+          pavfmt help check
+      - name: Zip the skill, for apps that take it as an upload
+        run: cd skills && cp ../LICENSE watch-video/LICENSE.txt && zip -r "../dist/pavfmt-skill-$VERSION.zip" watch-video
+      - run: cd dist && sha256sum pavfmt* > SHA256SUMS
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: dist/pavfmt*
+      - run: gh release create "$GITHUB_REF_NAME" dist/pavfmt* dist/SHA256SUMS --verify-tag --title "pavfmt $VERSION" --notes-file "$RUNNER_TEMP/notes.md"
+        env:
+          GH_TOKEN: ${{ github.token }}
