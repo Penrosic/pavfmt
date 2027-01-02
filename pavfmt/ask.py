@@ -11,7 +11,7 @@ from bisect import bisect_right
 from collections import Counter
 from dataclasses import dataclass, field
 
-from .brief import FULL, NO_SPACES, Brief, clock, listed, many, measured, span
+from .brief import FULL, NO_SPACES, TRAITS, Brief, clock, listed, many, measured, span
 from .find import FILLING, FOUND, Asked, cells, root, said_by, valued
 from .library import path
 from .pack import Pack
@@ -192,7 +192,7 @@ def lines(b: Brief) -> list[Line]:
             add(lane, e, f"{span(e)}{on_clock(e['start'])} {line}", *about, *["colour"] * (kind in ("text", "flash")))
             found[-1].words = [*found[-1].words, *ROLES.get(e["data"].get("role"), "").split()]
     for s in b.shots:
-        looks = [s["data"].get("size") or "", *b.people(s["data"]), *(b.trait(s, key) for key in ("colours", "movement", "camera"))]
+        looks = [s["data"].get("size") or "", *b.people(s["data"]), b.hues(s), *(b.trait(s, key) for key in TRAITS)]
         add("picture", s, f"{span(s)} {s['id']}{' ' * any(looks)}{', '.join(filter(None, looks))}", "people", "colour", "camera", "shot")
     whole, facts = {"kind": "whole", "start": b.start, "end": b.end}, b.facts()
     add("whole", whole, " · ".join(facts[:-1]), "file")

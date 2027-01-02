@@ -19,7 +19,7 @@ from functools import cache
 from itertools import accumulate
 from pathlib import Path
 
-from .brief import FULL, GUESS, NO_SPACES, UNSURE, Brief, called, clock, colour, listed, many, span, tell
+from .brief import FULL, GUESS, NO_SPACES, TRAITS, UNSURE, Brief, called, clock, colour, listed, many, span, tell
 from .library import VIDEO, overview, path, shelf, unseen
 from .pack import Pack
 from .times import on_clock, when
@@ -149,7 +149,7 @@ def things(b: Brief, findings: list[dict]) -> Iterator[Thing]:
     for s in b.shots:
         d = s["data"]
         faces = many(d["faces"], "face") if d.get("faces") else ""
-        look = [d.get("size") or "", faces, *(b.trait(s, key) for key in ("colours", "movement", "camera"))]
+        look = [d.get("size") or "", faces, b.hues(s), *(b.trait(s, key) for key in TRAITS)]
         line = ", ".join(filter(None, look))
         yield Thing("picture", s["start"], s["end"], f"shot {faces.replace(' ', '')} {unnumbered(line)} {faces[-5:]}", "picture", line, sorts={"shot"})
     for e in sorted((e for e in b.timeline["events"] if e["kind"] not in SKIPPED | {"shot", "effect", "ambience"}), key=lambda e: e["start"]):

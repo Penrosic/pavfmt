@@ -865,6 +865,10 @@ class Brief:
             return "nothing moves" if d == "still" else ""
         return {"still": "camera still", "sways": "camera sways a little", "drifts": "camera drifts, as when held by hand"}.get(d, "")
 
+    def hues(self, shot: dict) -> str:
+        """The main colours of a shot, for somebody who asks: the brief leaves them out."""
+        return f"mostly {listed(list(dict.fromkeys(map(colour, found))))}" if (found := shot["data"].get("colours")) else ""
+
     @cached_property
     def usual(self) -> dict[str, str]:
         """What most shots share, told once above them."""
@@ -1751,8 +1755,7 @@ def around(timeline: dict, start: float, end: float, heard: bool = False, findin
     for s in () if heard else shots[:12]:  # what holds for all of a shot
         d = s["data"]
         about = [d["size"]] if d.get("size") else []
-        about += b.people(d) + [b.trait(s, key) for key in TRAITS]
-        about += [f"mostly {listed(list(dict.fromkeys(map(colour, d['colours']))))}"] if d.get("colours") else []
+        about += [*b.people(d), *(b.trait(s, key) for key in TRAITS), b.hues(s)]
         lines += [f"  {s['id']}: {' · '.join(about)}"] if (about := [x for x in about if x]) else []
     lines += [f"  saw {f['target']}: {f['text']}" for f in findings if not heard and f["start"] <= end and f["end"] > start]
     now = [e for e in events if e["start"] <= end + slack and e["end"] >= start - slack]

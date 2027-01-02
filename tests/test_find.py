@@ -14,7 +14,8 @@ def talk(line: str, start: float = 0, speaker: str = "V1", step: float = 300) ->
 
 
 def packed(folder, name, events, length=60_000, findings=()):
-    made = timeline([event("shot", 0, length / 2, id="S01", n=1), event("shot", length / 2, length, id="S02", n=2), *events], length)
+    looks = {"size": "medium", "faces": 1, "colours": ["#204080", "#f0f0f0"], "movement": "some", "camera": "still"}  # as every measured shot has them
+    made = timeline([event("shot", 0, length / 2, id="S01", n=1, **looks), event("shot", length / 2, length, id="S02", n=2, **looks), *events], length)
     made["source"] |= {"file": name, "path": f"../{name}"}
     pack = Pack(folder / f"{name}.pavfmt", made)
     pack.save()
