@@ -13,10 +13,16 @@ from pavfmt.media import Media
 from pavfmt.scan import Scan
 
 
-def found(path, frames, fps=30):
+def told(path, frames, fps=30):
     media = save(path, frames, fps)
     job = SimpleNamespace(scan=Scan(media), media=media, events=[], absent=[])
     shots.run(job)
+    return job
+
+
+def found(path, frames, fps=30):
+    job = told(path, frames, fps)
+    media = job.media
     at = lambda ms: round(ms / media.frame_ms)
     return [(e.kind, at(e.start), at(e.end), e.data) for e in job.events if e.kind != "gap"], [*job.absent, *(e.data["what"] for e in job.events if e.kind == "gap")]
 
@@ -102,7 +108,7 @@ def test_only_what_hides_the_join_for_some_frames_is_a_whip(steps, lost, grow, t
     step, part = np.zeros((50, 4)), slice(20, 20 + len(steps))
     diff[part], gone[part], sharp[part], wild[part], step[part, 2] = steps, lost, 1.0, 0.7, grow
     scan = SimpleNamespace(diff=diff, sharp=sharp, step=step, lost=lambda k: (gone[k], 0.6, 0.6))
-    film = SimpleNamespace(n=50, frame_ms=33.3, jump=wild, swap=wild, scan=scan, page=lambda a, b: 0, same=lambda a, b: False, unlike=lambda a, b: np.ones(1))
+    film = SimpleNamespace(n=50, frame_ms=33.3, jump=wild, swap=wild, alien=gone, scan=scan, page=lambda a, b: 0, same=lambda a, b: False, unlike=lambda a, b: np.ones(1))
     assert [join[:2] for join in joins.hurried(film, [])] == told
 
 
@@ -213,6 +219,38 @@ def test_quick_pictures_in_a_frame_are_no_stop_motion_and_a_crowd_is(tmp_path):
     assert not _film(tmp_path / "b.mp4", [p for _, p in crowd for _ in range(4)]).framed(steps)
 
 
+@pytest.mark.parametrize(("things", "most"), ((4, 0), (9, 0.59)))
+def test_things_that_wander_over_a_table_before_a_still_wall_are_no_sure_cuts(tmp_path, things, most):
+    """Stop motion from a stand: the wall never changes, and sooner or later something has been everywhere on the table. Where nine things hide most of it at any time, it may as well be pictures in a frame."""
+    table, rng = view(textured(60)), np.random.default_rng(2)
+    table[:200] = 210
+    frames = []
+    for _ in range(16):
+        now = table.copy()
+        for n in range(things):
+            cv2.ellipse(now, (int(rng.integers(0, now.shape[1])), int(rng.integers(230, now.shape[0] - 20))), (62, 70), 0, 0, 360, 20 + 25 * n, -1)
+        frames += [np.clip(now + rng.normal(0, 3, now.shape), 0, 255).astype(np.uint8) for _ in range(5)]
+    assert max((e.conf for e in told(tmp_path / "a.mp4", frames).events if e.kind in ("cut", "transition")), default=0) <= most
+
+
+def test_a_fast_turn_in_one_take_is_no_join_and_a_cut_after_it_is_one(tmp_path):
+    there, rng = np.hstack([view(textured(k)) for k in (90, 91, 92)]), np.random.default_rng(5)
+    other = view(textured(93))
+    wide = other.shape[1]
+
+    def turns(share, speed):
+        left, blur = round(share * 1.8 * wide), max(1, round(speed))
+        frame = cv2.blur(there, (blur, 1))[:, left : left + wide]
+        return np.clip(frame + rng.normal(0, 2, frame.shape), 0, 255).astype(np.uint8)
+
+    path = [t * t * (3 - 2 * t) for t in np.arange(1, 9) / 8]
+    turn = [turns(p, (p - q) * 1.8 * wide) for p, q in zip(path, [0, *path])]
+    still, after = [turns(0, 1) for _ in range(20)], [turns(1, 1) for _ in range(20)]
+    assert [e[0] for e in found(tmp_path / "a.mp4", still + turn + after)[0]] == ["shot"]
+    joins = [e[:2] for e in found(tmp_path / "b.mp4", still + turn[:5] + [other] * 20)[0] if e[0] != "shot"]
+    assert joins == [("cut", 25)]
+
+
 def test_every_cut_of_a_quick_montage_is_found(tmp_path):
     frames = [_picture(k + 40, 640, 480) for k in range(14) for _ in range(3)]
     assert [e[1] for e in found(tmp_path / "a.mp4", [frames[0]] * 20 + frames + [frames[-1]] * 20, 60)[0] if e[0] == "cut"] == list(range(23, 62, 3))
@@ -246,7 +284,8 @@ def test_frames_taken_out_before_a_still_camera_are_a_jump_cut_and_quick_hands_a
 
     (cut,) = [e for e in found(tmp_path / "a.mp4", [talks(k) for k in range(25)] + [talks(k, 1) for k in range(25, 50)])[0] if e[0] == "cut"]
     assert cut[1] == 25 and cut[3]["jump_cut"]
-    assert not [e for e in found(tmp_path / "b.mp4", [talks(k + 3 * (20 < k < 26) * (k - 20) / 2) for k in range(50)])[0] if e[0] == "cut" or e[3].get("what") == "may be a cut"]
+    events, gaps = found(tmp_path / "b.mp4", [talks(k + 3 * (20 < k < 26) * (k - 20) / 2) for k in range(50)])
+    assert not [e for e in events if e[0] == "cut"] and "may be a cut" not in gaps
 
 
 def test_a_cut_amid_quick_action_is_found(tmp_path):

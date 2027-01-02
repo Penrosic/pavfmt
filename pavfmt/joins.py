@@ -9,6 +9,7 @@ import numpy as np
 if TYPE_CHECKING:
     from .shots import Film
 
+EXPLAINED = 0.42  # where a picture is never stranger than this, the path of the camera explains all that is seen
 PAGE = 0.25  # share of the picture that is one plain page before and after: what moves on it are things, not pictures
 
 
@@ -21,13 +22,18 @@ def hurried(film: Film, taken: list[tuple]) -> list[tuple]:
     wild = free & (np.maximum(film.jump, film.swap) > 0.3)
     edge = np.flatnonzero(np.diff(np.concatenate([[0], wild | np.append(wild[1:], False) & np.insert(wild[:-1], 0, False), [0]])))
     for a, b in zip(edge[::2].tolist(), edge[1::2].tolist()):
-        if b - a < 2 or (b - a) * film.frame_ms > 900 or a < near or b > film.n - near or found and a < found[-1][1]:
+        if b - a < 2 or (b - a) * film.frame_ms > 900 or a < near or b > film.n - 2 or found and a < found[-1][1]:
             continue
         calm = np.median(scan.diff[a - near : a]), np.median(scan.diff[b : b + near])
         while a > 1 and free[a - 1] and scan.diff[a - 1] > 2.5 * calm[0] + 1:
             a -= 1
         while b < film.n - 1 and free[b] and scan.diff[b] > 2.5 * calm[1] + 1:
             b += 1
+        if b - a > 3 and film.alien[a + 1 : b - 1].max() < EXPLAINED:  # the camera turns fast, and its path explains what is seen: one take, unless another picture stands at either end
+            film.turns.append((a + (not film.same_blurred(a)), b - (not film.same_blurred(b - 1))))
+            continue
+        if b > film.n - near:
+            continue
         gone = sum(scan.lost(k)[0] > 0.55 for k in range(a, b))
         most, second = np.sort(scan.diff[a:b])[::-1][:2]
         if second < 0.5 * most or 3 * gone < b - a:
