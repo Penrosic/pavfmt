@@ -677,10 +677,12 @@ class Brief:
         return "\n".join(f"- {line}" for line in lines)
 
     def reading(self) -> str:
+        said = Counter(a["said"] for a in self.timeline.get("answers", []))
+        settled = f" {many(said.total(), 'doubt')} settled by a reader who looked: {said['yes']} yes, {said['no']} no." if said else ""
         if not self.findings:
-            return "Nobody has written down yet what is seen. When you have looked, do it for all who come after you: `pavfmt note PACK \"what the video is\" \"S01 what is seen\" \"S02-S04 ...\"`."
+            return "Nobody has written down yet what is seen. When you have looked, do it for all who come after you: `pavfmt note PACK \"what the video is\" \"S01 what is seen\" \"S02-S04 ...\"`." + settled
         seen = told(self.findings.values())
-        return f"Described by a reader who looked: {sum(s['id'] in seen for s in self.shots)} of {many(len(self.shots), 'shot')}."
+        return f"Described by a reader who looked: {sum(s['id'] in seen for s in self.shots)} of {many(len(self.shots), 'shot')}." + settled
 
     def how(self) -> str:
         """How to read the brief, without what this one does not hold."""
@@ -743,6 +745,9 @@ class Brief:
             first, last = group[0]["file"], group[-1]["file"]
             name = first if len(group) == 1 else f"{first} to {last.split('/')[-1]}"
             rows.append(f"- {name}: {about[kind]}. {max(p['tokens'] for p in group):,} tokens{' each' if len(group) > 1 else ''}")
+        from .doubts import offer
+
+        rows += [f"- {doubts}"] if not self.is_part and (doubts := offer(self.timeline)) else []
         return "\n".join(rows)
 
     is_part = overview = only = False
@@ -787,6 +792,7 @@ class Brief:
         head = f"{shot['id']} {span(shot)}{on_clock(shot['start'])}"
         if starts := shot["data"].get("starts"):
             return f"{head} · {len(starts)} very short shots, starting at {', '.join(map(clock, starts))}"
+        head += f" · {listed(shot['data']['with'])} on the sheets {'are' if len(shot['data']['with']) > 1 else 'is'} part of it" if shot["data"].get("with") else ""
         if shot["data"].get("insert"):
             head += f" {round((shot['end'] - shot['start']) * self.source['fps'] / 1000)}-frame insert"
         same = next((s["id"] for s in self.shots if s["data"].get("setup") == shot["data"].get("setup", object())), shot["id"])
@@ -1437,7 +1443,7 @@ def items(timeline: dict, start: float = 0, end: float = float("inf"), prefix: s
         mine = [s for s in shots if s["id"] not in taken and s["start"] < p["end"] - 1]
         taken |= {s["id"] for s in mine}
         if mine:
-            names, ids = mine[0]["id"] if len(mine) == 1 else f"{mine[0]['id']}-{mine[-1]['id']}", [s["id"] for s in mine]
+            names, ids = mine[0]["id"] if len(mine) == 1 else f"{mine[0]['id']}-{mine[-1]['id']}", [s["id"] for s in mine if s["id"][-1].isdigit()]  # one that a reader split off needs no words of its own
             if mine[0]["start"] < start - 1 or mine[-1]["end"] > end + 1:  # words about the whole shot do not answer for this part
                 names, ids = f"What happens in this part of {names}?", []
             found.append({"start": max(start, mine[0]["start"]), "end": min(end, mine[-1]["end"]), "ask": names, "open": p["file"], "shots": ids})

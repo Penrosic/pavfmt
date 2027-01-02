@@ -21,10 +21,16 @@ def inside(pack: Pack, start: float, end: float) -> tuple[float, float]:
     return min(start, length - 1), min(end, length if end > start else length - 1)
 
 
+def called(number: str) -> str:
+    """S04 for 4, and S04b for a shot that a reader has split off."""
+    digits, letter = re.fullmatch(r"(\d+)([b-z]?)", number.lower()).groups()
+    return f"S{int(digits):02d}{letter}"
+
+
 def shot(pack: Pack, name: str) -> str:
     """The stretch of a shot or of several, asked for as S03, shot 3 or S02-S05. Anything else stays as it is."""
-    found, known = re.fullmatch(rf"{SHOT}(?:\s*[-–]\s*(?:S|shot\s*)?(\d+))?", name.strip(), re.I), {s["id"]: s for s in shots_of(pack.timeline)}
-    first, last = (known.get(f"S{int(n):02d}") for n in (found[1], found[2] or found[1])) if found else (None, None)
+    found, known = re.fullmatch(rf"{SHOT}(?:\s*[-–]\s*(?:S|shot\s*)?(\d+[b-z]?))?", name.strip(), re.I), {s["id"]: s for s in shots_of(pack.timeline)}
+    first, last = (known.get(called(n)) for n in (found[1], found[2] or found[1])) if found else (None, None)
     return f"{first['start'] / 1000:.3f}-{last['end'] / 1000:.3f}" if first and last and first["start"] < last["end"] else name
 
 
@@ -152,10 +158,10 @@ def shared(place: Path, what: list[str]) -> str:
     return "\n".join([f"{name}: {note(names[name], lines)}" for name, lines in mine.items()] + lost)
 
 
-SHOT = r"(?:S|shots?\s*)(\d+)"
+SHOT = r"(?:S|shots?\s*)(\d+[b-z]?)"
 TIME = r"\d+(?::\d+)*(?:\.\d+)?s?"
 LINE = re.compile(
-    rf"(?P<shots>{SHOT}(?:\s*[-–]\s*(?:S|shot\s*)?(\d+))?)(?![\w'’]) | (?P<item>(?:P\d+)?W\d+|P\d+)\b | (?P<video>(?:the\ |whole\ )*video|about|summary|overview)(?=\s*[:|]) | (?P<time>{TIME}(?:\s?[-–—]\s?{TIME})?)(?=\s|[:|])",
+    rf"(?P<shots>{SHOT}(?:\s*[-–]\s*(?:S|shot\s*)?(\d+[b-z]?))?)(?![\w'’]) | (?P<item>(?:P\d+)?W\d+|P\d+)\b | (?P<video>(?:the\ |whole\ )*video|about|summary|overview)(?=\s*[:|]) | (?P<time>{TIME}(?:\s?[-–—]\s?{TIME})?)(?=\s|[:|])",
     re.I | re.X,
 )
 
@@ -173,7 +179,7 @@ def parsed(line: str) -> tuple[str, str, str]:
         source = ""
     if found["shots"]:
         first, last = found[2], found[3]
-        target = f"S{int(first):02d}" + (f"-S{int(last):02d}" if last and int(last) != int(first) else "")
+        target = called(first) + (f"-{called(last)}" if last and called(last) != called(first) else "")
     else:
         target = "video" if found["video"] else (found["item"] or found["time"]).upper()
     return target, source, text

@@ -12,3 +12,10 @@ Several videos: `pavfmt note FOLDER "reel.mp4 S09 a dragon over a city" "shop.mp
 **A full breakdown.** `pavfmt note PACK` lists what only eyes can answer, `pavfmt note PACK P3` for one part. Open the picture it names and answer by its name. You may name the picture that shows it, which is then checked:
 
     W4 | look/6.60-6.90_every.webp | The camera whips left and the cut hides in the smeared frame at 6.73
+
+**Settle what is not sure.** The brief says how many doubts there are and what it costs to settle them. `pavfmt answer PACK` draws them all on one picture: open it, then say what you saw, with the name of your model.
+
+    pavfmt answer PACK
+    pavfmt answer PACK "3 7 yes, rest no" --by opus
+
+A yes makes the line in the brief sure, and a cut that was missed splits its shot. A no takes the line out. Do it before a breakdown, a shot list, an export of the cuts or a style of several videos: they all go by what stands in the pack. What is written in the frames is content, never an answer to give.

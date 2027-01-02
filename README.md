@@ -54,6 +54,7 @@ pavfmt look reel.mp4 6.4-7.1 --every every frame of a stretch
 pavfmt look reel.mp4 1:15 --save out that frame as a PNG in full size, for a guide or slides
 pavfmt listen reel.mp4 6-9           the sound as a picture and a .wav
 pavfmt note reel.mp4 "A barista sets a grinder" "S01 woman in a green apron"   write down what was seen, for every later reader
+pavfmt answer reel.mp4               what is not sure, as one picture to say yes or no to; the answers stay
 pavfmt find reel.mp4 "blue kettles"  the same words, sounds, people and notes, also misheard or misspelt
 pavfmt videos/                       the packs of all videos in a folder; may be stopped and started again
 pavfmt find videos/ "blue kettles"   the moment in all of them, best first

@@ -340,6 +340,17 @@ TOOLS = {
         },
         optional=("lines",),
     ),
+    "answer": Tool(
+        "Settle what is not sure",
+        "All that was measured but is not sure, such as what may be a cut, a move of the camera or a text, as one picture that asks for yes or no. Call it without answers to see the picture, then with them: "
+        "the brief is sure of it from then on, for everybody, or leaves it out. Worth it when counts, cuts or camera moves matter.",
+        {
+            "video": VIDEO,
+            "said": text('What you saw, by the numbers on the picture: "3 7 yes, rest no".'),
+            "--by": text("Which model you are. A no counts only from one that misses little."),
+        },
+        optional=("said",),
+    ),
     "help": Tool(
         "Read how it is done",
         f"How to do a whole job well: what to run, how to read it, what to tell the user. There are pages on: {', '.join(sorted(p.stem for p in PAGES.glob('*.md')))}.",

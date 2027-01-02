@@ -30,7 +30,7 @@ QUICK = {"shots": ("glimpse",)}, {"glimpse": "shots"}  # the same two for a quic
 NEEDS = {"heard": ("mono16", "sound"), "shots": ("scan", "pictures"), "speech": ("mono16", "sound")}  # what they all read first
 
 GUIDE = Path(__file__).parent / "guide"  # a page for each job, which an AI reads before it does it
-SAME = {"at": "look", "listen": "look", "export": "captions", "render": "build"}  # commands that share the page of another
+SAME = {"at": "look", "listen": "look", "answer": "note", "export": "captions", "render": "build"}  # commands that share the page of another
 HELP = f"""pavfmt VIDEO [--out DIR] [--again]        make the pack and print its brief
             [--part 30:00-32:00]          only this part of a long video, in a pack of its own, with the times of the whole video
             [--words FILE]                with the user's own words from the start, as `pavfmt words`
@@ -58,6 +58,8 @@ pavfmt note PACK "what the video is" "S01 what is seen" "S02-S04 ..." "6.1-7.4 .
             a FILE or - instead           the same, one line each
             FOLDER "a.mp4 S01 ..." ...    several videos at once
             nothing instead               what is still to be looked at; P3 for part 3 of a long video
+pavfmt answer PACK                        all that is measured but not sure, as one picture that asks for yes or no
+            "3 7 yes, rest no" --by MODEL what you saw there: the brief is sure of it from then on, or leaves it out
 pavfmt words PACK FILE ...                the user's own words: a script, subtitles or a list of names give the spelling, and it
                                           says what was not said; or typed: "Kettleby" "lumen fox -> Lumenvox"
 pavfmt steps VIDEO [--save FOLDER]        every slide, or state of a screen, once: a full-size PNG of each, and steps.md with what was said and done
@@ -519,7 +521,7 @@ def fresh(video: Path, folder: Path, again: bool, track: int | None, part: tuple
     except (ValueError, OSError) as problem:
         raise SystemExit(f"{video.name} cannot be read as a video: {problem}") from None
     folder.mkdir(parents=True, exist_ok=True)
-    put_aside(folder, job)
+    said = put_aside(folder, job)
     if words:
         from . import script
 
@@ -530,7 +532,12 @@ def fresh(video: Path, folder: Path, again: bool, track: int | None, part: tuple
             say("\n".join(line for line in first.splitlines() if line.startswith("Counted: ")))
             say(f"A first brief with all that is said, and sheets, are in {folder}: read brief.md there while the rest is measured.")
             job.events, job.absent, job.warnings = [], [], list(job.media.warnings)
-        text = Pack(folder, stoppable(lambda: measure(job, video, folder, quick))).save()
+        pack = Pack(folder, stoppable(lambda: measure(job, video, folder, quick)))
+        if said:
+            from . import doubts
+
+            doubts.again(pack.timeline, said)
+        text = pack.save()
     problems = folder / PROBLEMS
     problems.unlink(missing_ok=True)
     with suppress(OSError):
@@ -542,19 +549,21 @@ def fresh(video: Path, folder: Path, again: bool, track: int | None, part: tuple
     return text
 
 
-def put_aside(folder: Path, job: Job) -> None:
-    """What was noted about another video that stood here under this name is kept, but not told of the new one."""
+def put_aside(folder: Path, job: Job) -> list[dict]:
+    """What was noted about another video that stood here under this name is kept, but not told of the new one. Gives back what readers said to the doubts of this one."""
     told, aside = folder / "findings.jsonl", folder / "findings.before.jsonl"
     try:
-        same = Pack(folder).of(job.media.whole.path)
+        pack = Pack(folder)
+        same, said = pack.of(job.media.whole.path), pack.timeline.get("answers", [])
     except SystemExit:
-        same = True
+        same, said = True, []
     if told.is_file() and not same:
         with aside.open("ab") as f:
             f.write(told.read_bytes())
         told.unlink()
     if aside.is_file() and not told.is_file():
         job.media.note(f"What was noted about an earlier version of this video is not told here. It is kept in {aside.name}.")
+    return said if same else []
 
 
 def closer(args: list[str]) -> str:
@@ -607,6 +616,20 @@ def closer(args: list[str]) -> str:
     spans = [w for w in what if "-" in w]
     asked = ([",".join(moments)] if moments else []) + ([" ".join(spans)] if spans else [])
     return "\n".join(look.look(pack, w, box or None, a.every, a.fps, a.diff) for w in asked)
+
+
+def settled(args: list[str]) -> str:
+    """The doubts of a pack as one picture, or a reader's answers to them."""
+    p = Asked(args[0])
+    p.add_argument("command")
+    p.add_argument("pack")
+    p.add_argument("said", nargs="*")
+    p.add_argument("--by", default="")
+    a = p.parse_intermixed_args(args)
+    from . import doubts
+
+    pack = Pack.open(a.pack)
+    return doubts.answer(pack, " ".join(a.said), a.by) if a.said else doubts.ask(pack)
 
 
 def closest(pack: Pack, what: list[str]) -> Pack:
@@ -839,7 +862,7 @@ def main(args: list[str] | None = None) -> None:
         return print(tool())
     from .find import find
 
-    does = {"find": lambda args: find(args[1:]), "ask": asked, "words": given, "reframe": reshaped, "steps": once_each} | dict.fromkeys(("at", "listen", "look", "note"), closer) | dict.fromkeys(("export", "style"), whole) | dict.fromkeys(("compare", "check", "report"), finished)
+    does = {"find": lambda args: find(args[1:]), "ask": asked, "words": given, "reframe": reshaped, "steps": once_each, "answer": settled} | dict.fromkeys(("at", "listen", "look", "note"), closer) | dict.fromkeys(("export", "style"), whole) | dict.fromkeys(("compare", "check", "report"), finished)
     does |= dict.fromkeys(("tidy", "captions", "chapters", "talk"), spoken)
     does |= dict.fromkeys(("build", "render"), started)
     job = GUIDE / f"{args[0]}.md"
