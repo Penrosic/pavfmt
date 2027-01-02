@@ -87,8 +87,10 @@ class Voice:
 
     def restarts(self) -> str:
         said = lambda s: " ".join(w["data"]["text"] for w in self.words[s.first : s.stop])
-        found = [f"{clock(self.words[s.first]['start'])} “{shorten(said(s), 60, placeholder=' …')}” {KINDS[s.kind]}" for s in slips(self.words) if s.sure and s.kind != "filler"]
-        return f"Begins again: {many(len(found), 'time')}: {', '.join(found[:12])}{' …' if len(found) > 12 else ''}." if found else ""
+        sure, maybe = ([f"{clock(self.words[s.first]['start'])} “{shorten(said(s), 60, placeholder=' …')}” {KINDS[s.kind]}" for s in slips(self.words) if s.sure == known and s.kind not in ("filler", "remark")] for known in (True, False))
+        found = [f"Begins again: {many(len(sure), 'time')}: {', '.join(sure[:12])}{' …' if len(sure) > 12 else ''}."] if sure else []
+        found += [f"{'Maybe' if sure else 'Begins again, maybe'} {many(len(maybe), 'more time' if sure else 'time')}, or meant so: {', '.join(maybe[:6])}{' …' if len(maybe) > 6 else ''}."] if maybe else []
+        return " ".join(found)
 
     def melody(self) -> str:
         """How far the pitch of the words spreads, and where it hardly does."""

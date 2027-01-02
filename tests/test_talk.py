@@ -65,6 +65,11 @@ def test_a_new_start_is_quoted():
     assert told(said("Well I want to I want to go there now", 0))["Begins again"] == "1 time: 0.30 “I want to” broken start."
 
 
+def test_what_may_be_a_new_start_is_told_as_a_maybe():
+    told_ = told(said("See how small you have to be to be carried over there", 0))["Begins again, maybe 1 time, or meant so"]
+    assert told_ == "1.50 “to be” broken start."
+
+
 def test_a_part_says_that_it_is_one():
     made = timeline(said("We went there by boat", 1_800_000), 3_600_000)
     made["source"]["part"] = [1_800_000, 1_920_000]

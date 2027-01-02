@@ -90,6 +90,7 @@ pavfmt captions VIDEO [--as srt|vtt|ass]  what is said as captions; ass lights u
             [--save NEW.mp4]              the video with them in the picture, word by word lit up
             [--look words|plain|box]      few large words at a time; white alone; on a dark box
             [--place middle|top]          not at the bottom
+            [--part 0:45-1:20]            only these, with times from 0 on, for that part cut out
             [--names]                     who speaks, in every caption where somebody else begins
 pavfmt talk VIDEO                         how somebody talks, in numbers: pace, pauses, fillers, melody, questions
 pavfmt chapters VIDEO                     where something new may begin, to choose chapters from; the titles are yours
@@ -726,12 +727,13 @@ def spoken(args: list[str]) -> str:
         p.add_argument("--look", choices=LOOKS, default="lit")
         p.add_argument("--place", choices=tuple(PLACES), default="bottom")
         p.add_argument("--names", action="store_true")
+        p.add_argument("--part")
         p.add_argument("--save", type=Path)
         a = p.parse_args(args)
 
         at_work.add(f"writing {a.save or 'captions'}")
         with signs_of_life():
-            return save(Pack.open(a.video), "ass" if a.save else a.kind or "srt", a.fix, a.save, a.look, a.place, a.names)
+            return save(Pack.open(a.video), "ass" if a.save else a.kind or "srt", a.fix, a.save, a.look, a.place, a.names, when(a.part) if a.part else None)
     if args[0] == "chapters":
         from .chapters import chapters, titled
 

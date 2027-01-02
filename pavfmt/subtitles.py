@@ -12,7 +12,7 @@ from typing import NamedTuple
 
 from .brief import NO_SPACES, UNSURE, many
 from .pack import Pack, wordless, write
-from .times import told as on_clock
+from .times import told as on_clock, within
 from .words import tokens
 
 KINDS = "srt", "vtt", "ass", "txt"
@@ -65,6 +65,13 @@ def spoken(events: list[dict], named: bool = False) -> list[list[Said]]:
                 found.append([word])
             last = who
     return found
+
+
+def stretch(events: list[dict], start: float, end: float) -> list[dict]:
+    """What is said from here to there, on a clock that begins at `start`, for somebody who cut this part out. A word at the edge is in if most of it is."""
+    found = [e for e in events if e["kind"] not in ("word", "speech") or e["start"] < end and e["end"] > start]
+    found = [e for e in found if e["kind"] != "word" or start <= (e["start"] + e["end"]) / 2 < end]
+    return [e | {"start": max(e["start"] - start, 0.0), "end": min(e["end"], end) - start} if e["kind"] in ("word", "speech") else e for e in found]
 
 
 def called(events: list[dict]) -> dict[str, str]:
@@ -302,29 +309,38 @@ def mend(pack: Pack, fixes: list[str]) -> Pack:
     return pack
 
 
-def save(pack: Pack, kind: str, fixes: list[str] = [], out: Path | None = None, look: str = "lit", place: str = "bottom", named: bool = False) -> str:
-    """Writes the captions as a file, and into a new video if `out` is the name of one."""
+def save(pack: Pack, kind: str, fixes: list[str] = [], out: Path | None = None, look: str = "lit", place: str = "bottom", named: bool = False, part: tuple[float, float] | None = None) -> str:
+    """Writes the captions as a file, and into a new video if `out` is the name of one. `part`: only those of this stretch, from 0 on."""
     source, name = pack.timeline["source"], Path(pack.timeline["source"]["file"]).stem
     size, film = (source["width"], source["height"]), out
     if kind == "ass" and not size[0]:
         raise SystemExit(f"{source['file']} has no picture to burn captions into. Take --as srt.")
+    length = source["duration"]
+    if part:
+        part = within(*part, length)
+        length, name = part[1] - part[0], f"{name}.{part[0] / 1000:g}-{part[1] / 1000:g}"
+        if kind == "ass" and out and out.suffix.lower()[1:] not in KINDS:
+            raise SystemExit("--part writes a file of captions, not a video. Cut the part out first, then give that video.")
     path = pack.folder / "export" / f"{name}.{kind}"
     if out and out.suffix.lower()[1:] in KINDS:
         path, kind, film = out, out.suffix.lower()[1:], None
     events = mend(pack, fixes).timeline["events"]
+    events = stretch(events, *part) if part else events
     talk = spoken(events, named)
-    cues = few(talk, source["duration"]) if kind == "ass" and look == "words" else captions(talk, line_of(size), source["duration"])
+    cues = few(talk, length) if kind == "ass" and look == "words" else captions(talk, line_of(size), length)
     if not cues:
-        raise SystemExit(f"{wordless(pack.timeline)} There is nothing to write down.")
+        raise SystemExit(f"{wordless(pack.timeline)} There is nothing to write down: say so to the user.")
     made = {"srt": srt, "vtt": vtt}[kind](cues) if kind in ("srt", "vtt") else transcript(events) if kind == "txt" else ass(cues, size, look, place)
     if path == out:
         from .film import new
 
-        with new(path, (path.suffix.lower(),), pack.folder) as part:
-            part.write_text(made, "utf-8", newline="\n")
+        with new(path, (path.suffix.lower(),), pack.folder) as half:
+            half.write_text(made, "utf-8", newline="\n")
     else:
         write(path, made)
     told = [f"ONLY {' to '.join(map(on_clock, source['part']))} was measured: these captions are for that part, in the times of the whole video. `pavfmt VIDEO` measures the rest."] if "part" in source else []
+    if part:
+        told.append(f"Only {on_clock(part[0])} to {on_clock(part[1])}, and its times begin at 0, for a video of this part alone.")
     if kind == "txt":
         told.append(f"The transcript is in {path}: {many(sum(len(part) for cue in cues for part in cue.lines), 'word')}, with times{' and who speaks' if len({e['data'].get('speaker') for e in events if e['kind'] == 'speech'}) > 1 else ''}.")
     else:

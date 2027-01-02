@@ -131,6 +131,16 @@ def test_a_name_stands_where_somebody_else_begins():
     assert [" ".join(map(subtitles.text, c.lines)) for c in cues] == ["V1: We wait here. Then we go.", "Nora: Why?", "It rains."]
 
 
+def test_captions_of_a_part_begin_at_0(tmp_path):
+    events = said("We wait here.", 0) + said("Then it rains.", 1000) + said("And it stops.", 3000)
+    pack = pack_of(film(tmp_path / "a.mp4", 25, seconds=5), events)
+    told = subtitles.save(pack, "srt", out=tmp_path / "bit.srt", part=(900, 2500))
+    assert (tmp_path / "bit.srt").read_text("utf-8").startswith("1\n00:00:00,100 --> ") and "Then it rains." in (made := (tmp_path / "bit.srt").read_text("utf-8")) and "wait" not in made and "stops" not in made
+    assert "its times begin at 0" in told and "00:00:01,450" in made
+    with pytest.raises(SystemExit, match="Cut the part out first"):
+        subtitles.save(pack, "ass", out=tmp_path / "b.mp4", part=(900, 2500))
+
+
 def test_a_transcript_has_a_time_and_a_name_where_somebody_begins():
     events = said("We wait here. Um, then we go.", 61_000) + said("Why?", 64_000, speaker="V2") + said("It rains.", 65_000, speaker="V2") + said("And stops.", 70_000, speaker="V2")
     next(e for e in events if e["data"]["text"] == "Um,")["data"]["filler"] = True
