@@ -1318,6 +1318,8 @@ class Check:
 
 def compare(one: Pack, two: Pack, *show: int) -> str:
     """What differs. With numbers of faults to `show` these as pictures instead, 0 for all of them."""
+    for pack in (one, two):
+        pack.need_picture("Two versions are compared by their shots. What is said in each, as text: pavfmt captions FILE --as txt")
     made = [(p.timeline["version"], p.timeline["source"].get("tool")) for p in (one, two)]
     if made[0] != made[1]:
         again = [f"`pavfmt {path(p.places[0])} --again`" if p.places else f"{p.timeline['source']['file']}, whose video is gone" for p, by in zip((one, two), made) if by != (SCHEMA, tool())]

@@ -274,6 +274,11 @@ class Pack:
         """Made by a quick look: much was not measured yet."""
         return bool(self.timeline["source"].get("quick"))
 
+    def need_picture(self, instead: str) -> None:
+        """Ends a command that has nothing to do on a recording, and names one that has."""
+        if not self.timeline["source"]["width"]:
+            raise SystemExit(f"{self.timeline['source']['file']} has no picture, only sound. {instead}")
+
     def fits(self, video: Path, track: int | None = None) -> bool:
         source = self.timeline["source"]
         return (self.timeline["version"], source["tool"]) == (SCHEMA, tool()) and self.of(video) and track in (None, source.get("track", 1))

@@ -105,6 +105,29 @@ def measured(tmp_path_factory) -> Path:
     return place
 
 
+@pytest.fixture(scope="module")
+def recorded(measured, tmp_path_factory) -> Path:
+    """The same as recordings without a picture."""
+    place = tmp_path_factory.mktemp("recorded")
+    for name in ("one", "two"):
+        sound, folder = place / f"{name}.m4a", folder_for(place / f"{name}.m4a")
+        with av.open(str(measured / f"{name}.mp4")) as film, av.open(str(sound), "w") as box:
+            copied = box.add_stream_from_template(film.streams.audio[0])
+            for packet in film.demux(audio=0):
+                if packet.dts is not None:
+                    packet.stream = copied
+                    box.mux(packet)
+        sound.write_bytes(sound.read_bytes() + bytes(8 * (name == "two")))  # another file
+        made = json.loads((folder_for(measured / f"{name}.mp4") / "timeline.json").read_text("utf-8"))
+        made["events"] = [e for e in made["events"] if e["track"] in ("voice", "music", "sound")]
+        next(e for e in made["events"] if e["kind"] == "effect")["conf"] = 0.5
+        made["source"] |= {"file": sound.name, "path": f"../{sound.name}", "stamp": stamp(sound), "id": fingerprint(sound), "picture": False, "width": 0, "height": 0, "fps": 25.0, "frames": 1, "measured": ["speech", "music", "sound"]}
+        folder.mkdir()
+        made["pictures"] = []
+        Pack(folder, cli.finish(made, Job(sound, folder), folder)).save()
+    return place
+
+
 def test_the_measured_pack_is_as_the_analysers_make_them_now_and_says_nothing_of_where_it_was_made():
     text = MEASURED.read_text("utf-8")
     timeline = json.loads(text)
@@ -118,14 +141,15 @@ def test_every_tool_is_asked_something():
     assert ASKED.keys() == mcp.TOOLS.keys(), "give a new command its line in ASKED"
 
 
-@pytest.mark.parametrize("name", ASKED)
-def test_a_command_answers_or_refuses_in_a_sentence(measured, tmp_path, monkeypatch, capsys, name):
-    shutil.copytree(measured, tmp_path / "films")
+@pytest.mark.parametrize("of, name", [*(("films", name) for name in ASKED), *(("recordings", name) for name in ASKED if name != "watch")])
+def test_a_command_answers_or_refuses_in_a_sentence(request, tmp_path, monkeypatch, capsys, of, name):
+    shutil.copytree(request.getfixturevalue("measured" if of == "films" else "recorded"), tmp_path / "films")
     (tmp_path / "out").mkdir()
     monkeypatch.chdir(tmp_path)
     monkeypatch.setattr(reframe, "watch", lambda *_: reframe.Seen(np.arange(0, 8000, 100.0), np.zeros((0, 16)), np.zeros((80, 18, 32), np.uint8)))  # the model that looks for faces is no part of this
-    places = {"v": tmp_path / "films" / "one.mp4", "w": tmp_path / "films" / "two.mp4", "dir": tmp_path / "films", "out": tmp_path / "out"}
-    fill = lambda x: [fill(y) for y in x] if isinstance(x, list) else re.sub(r"\{(\w+)\}", lambda m: str(places[m[1]]), x) if isinstance(x, str) else x
+    kind = "mp4" if of == "films" else "m4a"
+    places = {"v": tmp_path / "films" / f"one.{kind}", "w": tmp_path / "films" / f"two.{kind}", "dir": tmp_path / "films", "out": tmp_path / "out"}
+    fill = lambda x: [fill(y) for y in x] if isinstance(x, list) else re.sub(r"\{(\w+)\}", lambda m: str(places[m[1]]), x.replace(".mp4", f".{kind}")) if isinstance(x, str) else x
     for given in ASKED[name]:
         try:
             options, rest = mcp.command(name, {key: fill(value) for key, value in given.items()})
@@ -138,9 +162,10 @@ def test_a_command_answers_or_refuses_in_a_sentence(measured, tmp_path, monkeypa
                 told = capsys.readouterr().out
         except SystemExit as said:
             assert isinstance(said.code, str) and len(said.code.split()) > 3 and "Error" not in said.code, f"{given}: {said.code!r}"
-            assert re.search(REFUSED.get(name, "^never$"), said.code), f"{given}: {said.code}"
+            assert re.search(REFUSED.get(name, "^never$") if of == "films" else "has no picture|only sound|There is no (file|sheets)|" + REFUSED.get(name, "no picture|needs two or more different"), said.code), f"{given}: {said.code}"
         else:
             assert len(told.strip()) > 20, f"{given}: {told!r}"
+            assert of == "films" or name == "help" or not re.search("pavfmt look|Open these|Who and what is seen| 0 frames", told), f"{given}: there is nothing to look at\n{told}"
             assert told.count(SPOKEN) < 2 and (told.rstrip().endswith(SPOKEN) or name in ("open", "help") or not re.search(r"\d\.\d\d-\d+\.\d\d", told)), f"{given}: a small model reads its times as minutes"
 
 

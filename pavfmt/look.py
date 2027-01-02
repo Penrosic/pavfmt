@@ -48,6 +48,9 @@ def growth(w: int, h: int) -> int:
     return max(1, min(4, 840 // max(w, h)))
 
 
+HEAR = "Its sound as a picture: pavfmt listen FILE 6-9"
+
+
 def shot_of(pack: Pack, ms: float) -> tuple[int, bool]:
     """Number of the shot on screen, 0 where nothing was measured, and whether this is its first frame."""
     shots, (start, end) = shots_of(pack.timeline), measured(pack.timeline["source"])
@@ -58,9 +61,8 @@ def shot_of(pack: Pack, ms: float) -> tuple[int, bool]:
 
 
 def look(pack: Pack, given: str, box: list[int] | None = None, every: bool = False, fps: float | None = None, diff: bool = False) -> str:
+    pack.need_picture(HEAR)
     media = pack.media
-    if not media.has_picture:
-        raise SystemExit("There is no picture in it, only sound: pavfmt listen PACK 6-9")
     tail = "_" + "-".join(map(str, box)) if box else ""
     if diff or "-" not in given:
         points = [inside(pack, *when(t))[0] for t in given.split(",")]
@@ -113,6 +115,7 @@ def save_frames(pack: Pack, wanted: list[int], folder: Path, box: list[int] | No
 
 def saved(pack: Pack, asked: list[str], folder: Path, box: list[int] | None, every: bool, fps: float | None) -> str:
     """Each time, and the frames `look` would choose from each stretch, as files of their own."""
+    pack.need_picture(HEAR)
     wanted: list[int] = []
     for given in asked:
         start, end = inside(pack, *when(given))

@@ -314,7 +314,7 @@ def after(pack: Pack, b: Brief, q: Question, kept: list[Line], nowhere: list[str
         return out
     if q.spans or timed:
         when = [(a + b) / 2 for a, b in q.spans[:3]] or [(line.start + line.end) / 2 for line in timed[:3]]
-        return [*out, f"To see it: pavfmt look {path(pack.folder)} {' '.join(dict.fromkeys(map(clock, sorted(when))))}"]
+        return [*out, f"To see it: pavfmt look {path(pack.folder)} {' '.join(dict.fromkeys(map(clock, sorted(when))))}"] if b.source["width"] else out
     sheets = [p for p in b.timeline.get("pictures", []) if p["kind"] == "sheets"]
     if sheets:
         out.append(f"To see it, open {path(pack.folder / sheets[0]['file'])}{f' and {len(sheets) - 1} more beside it' if len(sheets) > 1 else ''}, {sum(p['tokens'] for p in sheets):,} tokens.")

@@ -120,7 +120,7 @@ def overview(packs: list[Pack], bare: list[Path], place: Path) -> str:
 
 def unseen(packs: list[Pack], place: Path) -> list[str]:
     """Which videos nobody has described, and how to do it for many at once."""
-    blind = [p for p in packs if not p.findings]
+    blind = [p for p in packs if not p.findings and p.timeline["source"]["width"]]
     if not blind:
         return []
     sheets = [path(p.folder / s["file"]) for p in blind for s in p.timeline.get("pictures", []) if s["kind"] == "sheets" and s.get("part") is None]

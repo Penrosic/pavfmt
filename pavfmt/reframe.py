@@ -1125,6 +1125,7 @@ def saved(way: Way) -> dict:
 
 def reframe(pack: Pack, to: str = "9:16", given: list[str] = (), out: Path | None = None, ground: str | None = None, now: bool = False) -> str:
     """Plan the video in another shape, and make it when `out` is given and its plan was shown before, or `now`: many want to decide first."""
+    pack.need_picture("There is nothing to cut to another shape.")
     target, media, shots = shape(to), pack.media, shots_of(pack.timeline)
     if abs(media.width / media.height * target[1] / target[0] - 1) < 0.02:
         return f"{pack.timeline['source']['file']} ({media.width}x{media.height}) is {to} already."

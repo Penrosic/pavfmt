@@ -241,6 +241,7 @@ def steps(pack: Pack, folder: Path, paper: Path | None = None) -> str:
     """Write the pictures and `steps.md` beside them, and `paper`, all pictures as one PDF. What is printed is the same text."""
     from .look import save_frames
 
+    pack.need_picture("What is said, as text: pavfmt captions FILE --as txt")
     ours = folder == pack.folder / "steps"
     for file in (folder / "steps.md", *folder.glob("steps.webp"), *folder.glob("steps-[0-9]*.webp"), *folder.glob("*_click.png")):
         free(file, pack.folder, ours)

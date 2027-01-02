@@ -747,6 +747,8 @@ class Brief:
     def reading(self) -> str:
         said = Counter(a["said"] for a in self.timeline.get("answers", []))
         settled = f" {many(said.total(), 'doubt')} settled by a reader who looked: {said['yes']} yes, {said['no']} no." if said else ""
+        if not self.findings and not self.source.get("picture", True):
+            return "Once you know what this recording is, write it down for those after you: `pavfmt note PACK \"what it is\"`." + settled
         if not self.findings:
             return "Who and what is seen stands in the pictures, not in this text. Once you have looked, write it down, then nobody after you needs the pictures: `pavfmt note PACK \"what the video is\" \"S01 who, in what clothes, where, what they do from first to last, words that are missing here\" \"S02-S04 ...\"`." + settled
         return f"Described by a reader who looked, as `saw`: {len(self.described)} of {many(len(self.shots), 'shot')}." + settled

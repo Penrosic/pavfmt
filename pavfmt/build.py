@@ -247,6 +247,7 @@ def mended(events: list[dict], fixes: list[str]) -> list[dict]:
 
 def build(given: str, stretch: str | None = None, fixes: list[str] = ()) -> str:
     pack = Pack.open(given)
+    pack.need_picture("There is nothing to draw on a page. One page for people with all that was measured: pavfmt report FILE")
     pack.timeline = pack.timeline | {"events": mended(pack.timeline["events"], fixes)}
     if "part" in pack.timeline["source"]:
         raise SystemExit(f"{pack.folder} holds only a part of its video. This command needs all of it: pavfmt VIDEO")
