@@ -1,3 +1,5 @@
+import shutil
+
 import numpy as np
 import pytest
 from test_tidy import FPS, made, talk  # noqa: F401  (a fixture)
@@ -46,6 +48,38 @@ def test_a_word_that_an_edge_cuts_into_is_named(talk, tmp_path, capsys):  # noqa
     main(["trim", str(made(talk).folder), "4.16-5.52", "--save", str(tmp_path / "new.mp4")])
     told = capsys.readouterr().out
     assert "0:04.16 is within “Today”, 0:04-0:04.3." in told and "bake" not in told
+
+
+def measured_in_part(video, start, end):
+    """Only this stretch of it was measured, in the times of the whole."""
+    pack = made(video, folder=f"{video.name}.part-{start}-{end}.pavfmt")
+    pack.timeline["source"]["part"] = [start * 1000, end * 1000]
+    pack.timeline["events"] = [e for e in pack.timeline["events"] if e["start"] < end * 1000 and e["end"] > start * 1000]
+    pack.save()
+    return pack.folder
+
+
+@pytest.mark.parametrize("given", ["video", "pack"])
+def test_a_video_measured_in_parts_is_trimmed_anywhere_and_their_words_are_known(talk, tmp_path, capsys, given):  # noqa: F811
+    video = shutil.copy(talk, tmp_path / "long.mp4")
+    folder = measured_in_part(video, 2, 6)
+    measured_in_part(video, 7, 9)
+    main(["trim", str(video if given == "video" else folder), "4.16-5.52", "7.6-7.9", "10-11", "--save", str(tmp_path / "new.mp4")])
+    told = capsys.readouterr().out
+    assert shown(tmp_path / "new.mp4") == [n % 64 for a, b in ((104, 138), (190, 198), (250, 275)) for n in range(a, b)]
+    assert "within “Today”" in told and ("within “It”" in told) == (given == "video")
+
+
+@pytest.mark.parametrize("damaged", [False, True])
+def test_a_pack_of_an_earlier_video_or_a_damaged_one_starts_no_measuring(talk, tmp_path, capsys, damaged):  # noqa: F811
+    video = shutil.copy(talk, tmp_path / "clip.mp4")
+    pack = made(video, folder="clip.mp4.pavfmt")
+    pack.timeline["source"] |= {"id": "of another video", "stamp": [1, 1]}
+    pack.save()
+    if damaged:
+        (pack.folder / "timeline.json").write_text("{", "utf-8")
+    main(["trim", str(video), "4.16-5.52", "--save", str(tmp_path / "new.mp4")])
+    assert shown(tmp_path / "new.mp4") == [n % 64 for n in range(104, 138)] and "within" not in capsys.readouterr().out
 
 
 def test_a_recording_is_trimmed_too(talk, tmp_path):  # noqa: F811

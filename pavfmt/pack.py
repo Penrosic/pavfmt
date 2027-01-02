@@ -213,7 +213,9 @@ class Pack:
 
     @classmethod
     def open(cls, given: str, measure: bool = True) -> Pack:
-        """Accepts the pack or the video it was made from. A video without a pack is measured first, or comes as it is, with its size and length alone."""
+        """Accepts the pack or the video it was made from. A video without a pack is measured first, unless the command needs nothing measured."""
+        if not measure:
+            return cls.as_it_is(Path(given))
         for folder in (Path(given), folder_for(Path(given))):
             if (folder / "timeline.json").is_file():
                 pack = cls(folder)
@@ -228,16 +230,31 @@ class Pack:
         if Path(given).is_file():
             from . import cli
 
-            if not measure:
-                from .core import Job
-
-                job = Job(Path(given), folder_for(Path(given)))
-                pack = cls(job.out, {"version": SCHEMA, "source": describe_source(job, job.out, []), "events": [], "links": [], "sync": {}, "absent": [], "warnings": [], "pictures": []})
-                pack.media = job.media
-                return pack
             cli.make(Path(given), None, False)
             return cls(folder_for(Path(given)))
         raise SystemExit(f"No pack at {given}, and no video to make one of.")
+
+    @classmethod
+    def as_it_is(cls, given: Path) -> Pack:
+        """The pack of the whole video where there is one. Else the video alone, with its size and length, and what was measured in parts of it."""
+        parts = sorted(given.parent.glob(f"{glob.escape(given.name)}.part-*.pavfmt"))
+        packs = []
+        for folder in (given, folder_for(given), *parts):
+            if (folder / "timeline.json").is_file():
+                with suppress(SystemExit):  # a damaged one tells nothing, and nobody has to mend it for this
+                    packs.append(cls(folder))
+        if whole := next((p for p in packs if "part" not in p.timeline["source"] and not p.replaced), None):
+            return whole
+        video = given if given.is_file() else next((place for p in packs for place in p.places), None)
+        if not video:
+            raise SystemExit(packs[0].gone if packs else f"No pack at {given}, and no video to make one of.")
+        from .core import Job
+
+        job = Job(video, folder_for(video))
+        known = [e for p in packs if "part" in p.timeline["source"] and p.of(video) for e in p.timeline["events"]]
+        pack = cls(job.out, {"version": SCHEMA, "source": describe_source(job, job.out, []), "events": known, "links": [], "sync": {}, "absent": [], "warnings": [], "pictures": []})
+        pack.media = job.media
+        return pack
 
     @property
     def quick(self) -> bool:

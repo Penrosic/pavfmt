@@ -780,7 +780,6 @@ def spoken(args: list[str]) -> str:
         p.add_argument("--save", type=Path, required=True)
         a = p.parse_intermixed_args(args)
         pack = Pack.open(a.video, measure=False)
-        refuse_parts(pack)
         at_work.add(f"writing {a.save}")
         with signs_of_life():
             return trim(pack, a.stays, a.without, a.save)

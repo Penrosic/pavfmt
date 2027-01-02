@@ -9,6 +9,7 @@ from test_pack import event
 from pavfmt import subtitles
 from pavfmt.cli import main
 from pavfmt.media import Media
+from pavfmt.pack import Pack
 from pavfmt.subtitles import TALL, WIDE, one_by_one, spoken
 
 
@@ -330,6 +331,16 @@ def test_your_own_captions_need_no_measuring(tmp_path, capsys, monkeypatch):
     main(["captions", str(tmp_path / "a.mp4"), "--from", str(tmp_path / "mine.srt"), "--save", str(tmp_path / "b.mp4"), "--look", "box"])
     assert (tmp_path / "b.mp4").is_file() and "whether they lie over text" in capsys.readouterr().out
     assert not (tmp_path / "a.mp4.pavfmt/timeline.json").exists()
+
+
+def test_your_own_captions_are_for_the_whole_video_though_only_a_part_was_measured(tmp_path, capsys, monkeypatch):
+    talked(tmp_path, monkeypatch)
+    Path("a.mp4.pavfmt").rename("a.mp4.part-0-1.pavfmt")
+    pack = Pack(Path("a.mp4.part-0-1.pavfmt"))
+    pack.timeline["source"]["part"] = [0, 1000]
+    pack.save()
+    main(["captions", "a.mp4", "--from", "own.srt", "--track", "--save", "n.mp4"])
+    assert "ONLY" not in capsys.readouterr().out and Path("n.mp4").is_file()
 
 
 def test_what_the_user_put_right_is_doubted_no_more(tmp_path, capsys):
