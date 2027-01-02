@@ -16,7 +16,7 @@ def open_(pack, tmp_path):  # noqa: F811
     shots = [event("shot", 0, 1600, id="S01", n=1, setup=1), event("shot", 1600, 3000, id="S02", n=2, setup=2)]
     gap = event("gap", 920, 1080, what=brief.MAYBE)
     cut = event("cut", 1600, frame=40) | {"conf": 0.5}
-    camera = event("camera", 1400, 2000, move="tilt_up", amount=220) | {"conf": 0.5}
+    camera = event("camera", 1400, 2000, move="tilt_up", amount=60) | {"conf": 0.5}
     text = event("text", 2100, 2900, "text", text="KETTLE", box=[40, 230, 100, 40]) | {"conf": 0.5}
     sound = event("effect", 1000, 1200, "sound", shape="click") | {"conf": 0.5}
     sure = event("cut", 2500, id="cut2")
@@ -46,7 +46,7 @@ def test_each_doubt_has_a_number_that_stays_and_a_question(open_):
 def test_a_yes_to_a_move_makes_its_way_sure_but_not_how_far(open_):
     doubts.answer(open_, ["3 yes"], "haiku")
     text = (open_.folder / "brief.md").read_text("utf-8")
-    assert "camera tilts up" in text and "goes up?" not in text and "220 px" not in text
+    assert "camera tilts up" in text and "goes up?" not in text and "60 px" not in text
 
 
 def test_a_change_in_one_corner_is_shown_larger(open_):

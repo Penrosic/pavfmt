@@ -1065,21 +1065,29 @@ def test_bars_that_keep_their_pace_are_told_by_it():
     assert "Bars start at 0.50, 2.50, 4.80, 6.50." in bars((500, 2500, 4800, 6500))
 
 
+def test_of_a_zoom_that_nobody_made_only_the_way_is_told():
+    """Whether a lens zooms or the camera travels is right in half of the cases, that the view comes closer in nearly all."""
+    told = lambda move, **more: brief.render(timeline([*SHOTS, event("camera", 1100, 2000, move=move, **more)]), [])
+    assert ": 1.10-2.00 the view goes closer, x1.50\n" in told("zoom_in", amount=1.5, made_by="camera", ease="out")
+    assert ": 1.10-2.00 the view goes further away\n" in told("back", made_by="camera")
+    assert "zoom in x1.50" in told("zoom_in", amount=1.5, made_by="edit")
+
+
 def test_camera_moves_that_go_on_together_are_one_phrase():
     def told(*moves):
         made = [event("camera", a, b, id=f"c{n}", move=move, **({} if size is None else {"amount": size})) | {"conf": conf} for n, (a, b, move, size, conf) in enumerate(moves)]
         return brief.render(timeline([*SHOTS, *made]), [])
 
     sure, guess = 0.9, 0.5
-    assert ": 1.10-2.00 zoom in x1.50, drifting up\n" in told((1100, 2000, "zoom_in", 1.5, sure), (1200, 2100, "tilt_up", 10, sure))
-    assert ": 1.10-2.00 camera pans right 45 px and tilts down 40 px\n" in told((1100, 2000, "pan_right", 45, sure), (1100, 2000, "tilt_down", 40, sure))
+    assert ": 1.10-2.00 the view goes closer, x1.50, drifting up\n" in told((1100, 2000, "zoom_in", 1.5, sure), (1200, 2100, "tilt_up", 10, sure))
+    assert ": 1.10-2.00 camera pans right and tilts down\n" in told((1100, 2000, "pan_right", 45, sure), (1100, 2000, "tilt_down", 40, sure))
     assert ": 1.10-2.00 the view goes left and up? · 2.20-2.60 the view goes closer?\n" in told((1100, 2000, "pan_left", 30, guess), (1200, 2000, "tilt_up", 20, guess), (2200, 2600, "forward", None, guess))
     assert ": 1.10-2.00 the view moves, how is not sure\n" in told((1100, 2000, "pan_left", 30, guess), (1200, 2000, "pan_right", 20, guess))
     assert ": 1.10-2.00 the view goes left and turns?\n" in told((1100, 2000, "pan_left", 30, guess), (1200, 2000, "rotate", 15, guess))
-    assert ": 1.10-2.00 picture turns 40°, drifting right\n" in told((1100, 2000, "rotate", 40, sure), (1200, 2000, "pan_right", 15, sure))
+    assert ": 1.10-2.00 picture turns, drifting right\n" in told((1100, 2000, "rotate", 40, sure), (1200, 2000, "pan_right", 15, sure))
     apart = told((1100, 2000, "pan_left", 30, sure), (1100, 2000, "tilt_up", 20, guess))
-    assert "camera pans left 30 px" in apart and "the view goes up?" in apart  # nobody would know what the `?` is for
-    assert "up" not in told((1100, 2000, "zoom_in", 1.5, sure), (1100, 2000, "tilt_up", 10, guess)).split("zoom in x1.50")[1].split("\n")[0]
+    assert "camera pans left" in apart and "the view goes up?" in apart  # nobody would know what the `?` is for
+    assert "up" not in told((1100, 2000, "zoom_in", 1.5, sure), (1100, 2000, "tilt_up", 10, guess)).split("closer, x1.50")[1].split("\n")[0]
 
 
 def test_scripts_without_spaces_keep_none_and_get_fewer_times():
@@ -1484,7 +1492,7 @@ def test_shots_cuts_and_joins_add_up_and_a_still_shot_is_not_told_to_move():
     text = brief.render(timeline([*shots, event("cut", 1000), *fades, zoom]), [])
     assert "3 shots (1 hard cut, 1 other join) · fades in at the start · fades out at the end · 0 texts" in text and "flash" not in text
     one, two, three = (text.split(f"S0{n} ")[1].split("\nS0")[0].split("\n\n")[0] for n in (1, 2, 3))
-    assert "nothing moves" not in two and "zoom in x1.20" in two and "nothing moves" in three
+    assert "nothing moves" not in two and "the view goes closer, x1.20" in two and "nothing moves" in three
 
 
 def test_a_doubtful_move_has_no_exact_figures_and_a_sure_one_keeps_them():

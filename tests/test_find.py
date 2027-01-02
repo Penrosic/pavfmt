@@ -256,7 +256,7 @@ def test_a_word_for_a_kind_of_text_finds_first_where_it_stands(tmp_path):
 def test_a_text_keeps_the_question_mark_it_has_in_the_brief(tmp_path, monkeypatch):
     """Whether its letters were hard to read, or texts of this sort are often wrong."""
     monkeypatch.setattr(earned, "CASES", {"text": {"": ((5, 20),), "clear": ((20, 20),)}})
-    texts = [event("text", 1000 * k, 1000 * k + 900 * long, "text", id=f"t{k}", text=text, role="title", box=[40, 40, 90, 20]) | {"conf": conf} for k, text, conf, long in ((1, "Opening hours", 0.99, 2), (4, "pire", 0.9, 1), (6, "Kettlc repairs", 0.5, 2))]
+    texts = [event("text", 1000 * k, 1000 * k + 900 * long, "text", id=f"t{k}", text=text, role="title", box=[40, 40, 90, 20]) | {"conf": conf} for k, text, conf, long in ((1, "Opening hours", 1.0, 2), (4, "pire", 0.9, 1), (6, "Kettlc repairs", 0.5, 2))]
     pack = packed(tmp_path, "a.mp4", texts)
     told = find.find([str(pack.folder), "--kind", "text"])
     assert "“Opening hours”, title" in told and "“pire”?, title" in told and "“Kettlc repairs”?, title" in told, told

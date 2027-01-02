@@ -10,7 +10,7 @@ import re
 from typing import TYPE_CHECKING
 
 from . import earned
-from .brief import MAYBE, MOVES, UNSURE, clock, listed, many, named
+from .brief import MAYBE, MOVES, UNSURE, clock, doubt, listed, many, named
 
 if TYPE_CHECKING:
     import numpy as np
@@ -58,7 +58,7 @@ def doubtful(e: dict, sorts: earned.Sorts) -> bool:
     if e["kind"] == "effect" and not sorts.told(e):
         return False
     # of texts only those that were hardly read: most others have a `?` for a letter, and there are too many of them
-    return (e.get("conf", 1) < UNSURE or e["kind"] != "text" and "unearned" in sorts.weighed(e)) and (e["kind"] in ("cut", "transition", "flash", "effect") or e["kind"] == "text" and "box" in d or e["kind"] == "camera" and d["move"] not in ("shake", "rotate"))
+    return bool(doubt(sorts.weighed(e))) and (e["kind"] != "text" or e.get("conf", 1) < UNSURE) and (e["kind"] in ("cut", "transition", "flash", "effect") or e["kind"] == "text" and "box" in d or e["kind"] == "camera" and d["move"] not in ("shake", "rotate"))
 
 
 def doubts(timeline: dict) -> dict[int, dict]:

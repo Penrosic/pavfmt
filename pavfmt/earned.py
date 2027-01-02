@@ -8,66 +8,69 @@ without a `?` only if lines like it were right often enough.
 from __future__ import annotations
 
 import re
+import unicodedata
 from bisect import bisect_left, bisect_right
-from collections import defaultdict
-from difflib import SequenceMatcher
 from functools import cached_property
 from math import sqrt
 
 from .words import NO_SPACES, tokens
 
-SURE = 0.8  # from this share of right ones on a line is told without a `?`
+SURE = 0.65  # from this share of right ones on a line is told without a `?`. Higher, and the marks stand on right lines as often as on wrong ones
 ENOUGH = 6  # judged lines, before a sort is left out
 PULL = 4  # a sort with few cases is drawn towards the share of its whole kind, as if it had so many cases more
 MOST = 4
+NEW = 0.7  # of a cut: this share of the picture is new, seen from both sides
+JAPANESE = ("HIRAGANA", "KATAKANA", "KATAKANA-HIRAGANA", "FULLWIDTH", "HALFWIDTH")  # written together with Chinese characters
+SIZED = ("zoom_in", "zoom_out", "forward", "back")  # camera moves told by how much larger or smaller the picture gets
+PROVEN = {("cut", "another picture"), ("text", "said too"), ("camera", "large")}  # evidence of its own, so that these are sure even where the measurement itself had doubts
 LATE = 1000  # ms, how far a caption may be from its words
 CASES: dict[str, dict[str, tuple[tuple[int, int], ...]]] = {
-    "J-cut": {"": ((1.0, 1), (0.0, 1))},
-    "L-cut": {"": ((2.0, 5), (2.0, 5))},
-    "ambience": {"": ((6.0, 6), (4.0, 6)), "named": ((0.0, 2), (3.0, 3)), "short": ((0, 0), (1.0, 5))},
-    "appear": {"": ((0, 0), (4.0, 5))},
-    "beat at a cut": {"": ((7.0, 8), (2.0, 4))},
-    "by hand": {"": ((1.0, 5), (3.0, 4))},
-    "camera": {"": ((0, 0), (16.2, 21)), "rotate": ((0, 0), (0.0, 2)), "seen twice": ((0, 0), (11.2, 12)), "shake": ((0, 0), (0.0, 1))},
-    "change": {"": ((1.0, 6), (6.0, 6))},
-    "cut": {"": ((31.0, 32), (33.0, 34)), "beside a very short shot": ((3.0, 5), (5.0, 6)), "jump": ((2.0, 3), (1.0, 3))},
-    "duck": {"": ((0.0, 1), (0.0, 4))},
-    "effect": {"": ((10.0, 19), (5.9, 22)), "stands out": ((19.0, 19), (4.9, 6)), "under a voice": ((3.0, 19), (0, 0))},
-    "faces": {"": ((1.0, 3), (0.0, 3))},
-    "fade": {"": ((0, 0), (2.0, 3)), "clear": ((4.0, 5), (4.0, 4))},
-    "fade of the sound": {"": ((3.0, 5), (0, 0))},
-    "flash": {"": ((4.0, 8), (7.0, 8))},
-    "framing": {"": ((1.0, 1), (2.0, 4))},
-    "freeze": {"": ((1.0, 1), (0.0, 2))},
-    "hang": {"": ((4.0, 7), (0, 0))},
-    "how much moves": {"": ((14.0, 17), (16.0, 19))},
-    "insert": {"": ((0, 0), (2.0, 5))},
-    "join": {"": ((0.0, 4), (3.0, 9)), "clear": ((3.0, 5), (3.0, 3))},
-    "link": {"": ((3.0, 17), (0.0, 2))},
-    "link to a cut": {"": ((1.0, 1), (4.0, 5))},
-    "may be a cut": {"": ((0, 0), (2.0, 6))},
-    "maybe joins": {"": ((0, 0), (0.0, 8))},
-    "maybe speed change": {"": ((0, 0), (2.0, 10))},
-    "mid-word": {"": ((2.0, 3), (3.0, 3))},
-    "move": {"": ((0, 0), (0.0, 3))},
-    "music": {"": ((6.0, 11), (8.0, 8)), "under a voice": ((5.0, 5), (2.0, 7))},
-    "no effect": {"": ((0, 0), (1.0, 2))},
-    "no flash": {"": ((6.0, 6), (5.0, 7))},
-    "no freeze": {"": ((6.0, 6), (12.0, 13))},
-    "no speed change": {"": ((6.0, 6), (3.0, 3))},
-    "no travel": {"": ((1.0, 2), (0, 0))},
-    "not judged": {"": ((0.0, 1), (1.0, 2))},
-    "only one": {"": ((2.0, 2), (1.0, 3))},
-    "pace": {"": ((0.0, 2), (1.0, 4))},
-    "person": {"": ((10.0, 11), (8.0, 9))},
-    "same view": {"": ((4.0, 8), (6.0, 8))},
-    "section": {"": ((11.0, 20), (6.0, 9)), "at the start": ((10.0, 10), (8.0, 9)), "under a voice": ((4.0, 10), (3.0, 17))},
-    "silence": {"": ((8.0, 8), (12.0, 12))},
-    "still": {"": ((8.0, 9), (7.0, 8))},
-    "text": {"": ((3.7, 15), (12.9, 22)), "clear": ((16.4, 19), (14.0, 18)), "said too": ((0, 0), (10.0, 10))},
-    "usual look": {"": ((0, 0), (0.0, 1))},
-    "vanish": {"": ((0, 0), (4.0, 6))},
-    "zoom": {"clear": ((1.0, 1), (6.7, 8))},
+    "J-cut": {"": ((0.0, 1), (3.0, 3))},
+    "L-cut": {"": ((2.0, 5), (0, 0))},
+    "ambience": {"": ((3.0, 3), (4.0, 4)), "louder or softer": ((2.0, 8), (4.0, 8)), "named": ((3.0, 3), (0.0, 2))},
+    "appear": {"": ((4.0, 5), (0.7, 5))},
+    "beat at a cut": {"": ((2.0, 4), (6.0, 6))},
+    "by hand": {"": ((3.0, 4), (2.0, 2))},
+    "camera": {"": ((15.2, 19), (0, 0)), "large": ((19.1, 26), (18.1, 24)), "rotate": ((1.0, 2), (1.0, 1)), "seen twice": ((7.0, 8), (26.0, 29)), "shake": ((0.0, 1), (0, 0))},
+    "change": {"": ((6.0, 6), (0.0, 2))},
+    "cut": {"": ((33.0, 34), (33.0, 34)), "another picture": ((246.9, 255), (55.8, 57)), "beside a very short shot": ((5.0, 6), (1.0, 5)), "jump": ((1.0, 3), (0.0, 1)), "jump to another size": ((0, 0), (1.0, 1)), "like what is beside it": ((25.3, 67), (8.5, 19))},
+    "dissolve": {"": ((1.0, 4), (0.0, 1)), "clear": ((4.0, 4), (5.0, 5))},
+    "effect": {"": ((5.9, 22), (6.0, 21)), "stands out": ((4.9, 6), (15.8, 23)), "under a voice": ((0, 0), (8.6, 15))},
+    "faces": {"": ((0.0, 3), (3.0, 4))},
+    "fade": {"": ((2.0, 3), (0, 0)), "clear": ((4.0, 4), (2.0, 2))},
+    "fade of the sound": {"": ((0, 0), (1.0, 1))},
+    "flash": {"": ((7.0, 8), (8.0, 10))},
+    "framing": {"": ((2.0, 4), (2.0, 4))},
+    "freeze": {"": ((0.0, 2), (0.0, 3))},
+    "hang": {"": ((0, 0), (1.0, 4))},
+    "how much moves": {"": ((16.0, 19), (6.0, 7))},
+    "insert": {"": ((2.0, 5), (1.0, 3))},
+    "join": {"": ((1.0, 4), (0.0, 1)), "clear": ((0, 0), (1.0, 6))},
+    "link": {"": ((0.0, 2), (3.0, 4))},
+    "link to a cut": {"": ((4.0, 5), (6.0, 9))},
+    "may be a cut": {"": ((2.0, 6), (1.0, 7))},
+    "maybe joins": {"": ((0.0, 8), (1.0, 5))},
+    "maybe speed change": {"": ((2.0, 10), (0, 0))},
+    "mid-word": {"": ((3.0, 3), (2.0, 3))},
+    "move": {"": ((0.0, 3), (0.0, 1))},
+    "music": {"": ((8.0, 8), (8.0, 8)), "under a voice": ((2.0, 7), (5.0, 5))},
+    "no camera move": {"": ((0, 0), (1.0, 1))},
+    "no effect": {"": ((1.0, 2), (0, 0))},
+    "no flash": {"": ((5.0, 7), (9.0, 10))},
+    "no freeze": {"": ((12.0, 13), (16.0, 16))},
+    "no speed change": {"": ((3.0, 3), (0, 0))},
+    "not judged": {"": ((1.0, 2), (1.0, 2))},
+    "only one": {"": ((1.0, 3), (0.0, 3))},
+    "pace": {"": ((1.0, 4), (0.0, 1))},
+    "person": {"": ((8.0, 9), (10.0, 11))},
+    "same view": {"": ((6.0, 8), (5.0, 12))},
+    "section": {"": ((6.0, 9), (1.0, 2)), "at the start": ((8.0, 9), (5.0, 5)), "under a voice": ((3.0, 17), (5.0, 9))},
+    "silence": {"": ((12.0, 12), (5.0, 5))},
+    "still": {"": ((7.0, 8), (10.0, 10))},
+    "text": {"": ((32.3, 46), (25.6, 32)), "clear": ((35.7, 44), (32.4, 35)), "said too": ((7.0, 7), (9.0, 9)), "scraps": ((6.2, 19), (7.7, 25))},
+    "usual look": {"": ((0.0, 1), (0, 0))},
+    "vanish": {"": ((4.0, 6), (2.0, 4))},
+    "zoom": {"clear": ((6.7, 8), (3.0, 7))},
 }
 
 
@@ -102,7 +105,7 @@ class Sorts:
     """Says of every event of a timeline what sort of line it makes, by what was measured around it: an answer to one doubt must not make another come or go."""
 
     def __init__(self, timeline: dict):
-        self.source, self.events, answers = timeline["source"], timeline["events"], timeline.get("answers", [])
+        self.events, answers, self.side = timeline["events"], timeline.get("answers", []), min(timeline["source"].get(side, 1) for side in ("width", "height"))
         self.settled = {a["id"] for a in answers}  # a reader has looked
         self.measured = self.events + [e for a in answers for e in a.get("gone", [])]
 
@@ -134,39 +137,34 @@ class Sorts:
         mine = "".join(word + space for word in tokens(text))
         return bool(mine) and any(at + len(mine) in ends and row.startswith(mine, at) for at in begins)
 
-    @cached_property
-    def twins(self) -> set[str]:
-        """Texts that stand there again with a letter or two changed: one of the two is misread."""
-        near, found = defaultdict(set), set()
-        for e in self.measured:
-            if e["kind"] == "text" and len(text := _bare(e["data"].get("misread", e["data"]["text"]))) > 3:
-                near[text[:3]].add(text)
-                near[text[-3:] + "$"].add(text)
-        for group in near.values():
-            for text in group if len(group) < 60 else ():
-                if text not in found and any(o != text and abs(len(o) - len(text)) < 4 and SequenceMatcher(None, o, text).ratio() > 0.6 for o in group):
-                    found.add(text)
-        return found
+    def large(self, e: dict) -> bool:
+        """A camera move over half the picture, or to a third larger or smaller, is hardly ever a mistake, unless something large went by at the same time."""
+        size = e["data"].get("grows") or e["data"].get("amount") or 0
+        far = max(size, 1 / size) >= 1.35 if size and e["data"]["move"] in SIZED else abs(size) >= 0.5 * self.side
+        return far and not any("or" in x["data"] and x["start"] < e["end"] and x["end"] > e["start"] for x in self.events if x["kind"] == "camera")
 
     def of(self, e: dict) -> tuple[str, str]:
-        d, kind, conf, length = e["data"], e["kind"], e.get("conf", 1), e["end"] - e["start"]
+        d, kind, conf = e["data"], e["kind"], e.get("conf", 1)
         if kind == "camera":
-            return kind, d["move"] if d["move"] in ("shake", "rotate") else "seen twice" if conf >= 0.8 else ""
+            if d["move"] in ("shake", "rotate"):
+                return kind, d["move"]
+            return kind, "large" if self.large(e) else "seen twice" if conf >= 0.8 else ""
         if kind == "text":
-            bare, (x, y, w, h) = _bare(d["text"]), d.get("box") or (1, 1, 0, 0)
-            edge = min(x, y, self.source["width"] - x - w, self.source["height"] - y - h) if d.get("box") else 99
-            long = sum(2 if ord(c) > 0x2E80 else 1 for c in bare) >= 6
-            if conf >= 0.985 and long and length >= 1000 and edge > 0.01 * min(self.source["width"], self.source["height"]) and bare not in self.twins:
-                return kind, "clear"
-            return kind, "said too" if self.said(d["text"], e["start"], e["end"]) else ""
-        if kind == "cut":
+            if self.said(d["text"], e["start"], e["end"]):
+                return kind, "said too"
+            letters = sum(1 + (ord(c) > 0x2E80) for c in d["text"] if c.isalnum())
+            return kind, "scraps" if scraps(d["text"]) and not d.get("counts") or conf < (0.9 if letters >= 4 else 0.995) else "clear" if conf >= 0.995 else ""
+        if kind == "cut" and ("alone" in d or "new" in d):
+            return kind, "another picture" if d.get("alone") or d.get("new", 0) > NEW else "like what is beside it"
+        if kind == "cut":  # of a pack from before these two were measured
             at = bisect_left(self.shots, e["start"] - 1)
             near = self.shots[max(0, at - 1) : at] + self.shots[at + 1 : at + 2]
             if d.get("jump_cut") and d.get("punch_in"):
                 return kind, "jump to another size"  # no judge has met one yet; by hand-made labels 18 of 18 were cuts
             return kind, "jump" if d.get("jump_cut") else "beside a very short shot" if any(abs(ms - e["start"]) < 300 for ms in near) else ""
         if kind == "transition":
-            return ("fade" if str(d.get("type")).startswith("fade") else "zoom" if d.get("type") == "zoom" else "join"), "clear" if conf >= 0.9 else ""
+            sort = "fade" if str(d.get("type")).startswith("fade") else d.get("type") if d.get("type") in ("zoom", "dissolve") else "join"
+            return sort, "clear" if conf >= (0.8 if sort == "dissolve" else 0.9) else ""
         if kind == "effect":
             if self._under(self.words, e["start"], e["end"]) > 0.3:
                 return kind, "under a voice"
@@ -176,14 +174,17 @@ class Sorts:
         if kind == "music":
             return kind, "under a voice" if self._under(self.words, e["start"], e["end"]) >= 0.3 else ""
         if kind == "ambience":
-            return kind, "named" if d.get("labels") else "short" if length < 3000 else ""
+            return kind, "named" if d.get("labels") else "louder or softer" if d.get("step") else ""
         if kind in ("fade_in", "fade_out"):
             return "fade of the sound", ""
         return kind, ""
 
     def weighed(self, e: dict) -> dict:
-        """The event, marked where such lines have not earned to be told as sure. Its `conf` stays: that is how well it was measured."""
-        return e if e["id"] in self.settled or sure(*self.of(e)) else {**e, "unearned": True}
+        """The event, marked where such lines have not earned to be told as sure, or have in spite of its `conf`. That stays: it is how well it was measured."""
+        if e["id"] in self.settled:
+            return e
+        sort = self.of(e)
+        return {**e, "unearned": True} if not sure(*sort) else {**e, "unearned": False} if sort in PROVEN else e
 
     def told(self, e: dict) -> bool:
         return e["id"] in self.settled or told(*self.of(e))
@@ -200,5 +201,7 @@ def sorts(timeline: dict) -> Sorts:
     return _last
 
 
-def _bare(text: str) -> str:
-    return re.sub(r"[\W_]+", "", text).lower()
+def scraps(text: str) -> bool:
+    """Whether it looks like marks that were taken for letters: no letter at all, one letter by itself that is no word anywhere, or two scripts in one text."""
+    names = {"CJK" if (name := unicodedata.name(c, "X").split()[0]) in JAPANESE else name for c in text if c.isalpha() and c not in "ªºµ"}
+    return len(names) != 1 or any(len(word) == 1 and "A" <= word.upper() <= "Z" and word.upper() not in "AEIOUY" for word in re.split(r"[\s/]+", text))
