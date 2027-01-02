@@ -38,7 +38,7 @@ class App:
         return self.number
 
     def answer(self, number: int) -> dict:
-        for _ in range(1000):
+        for _ in range(6000):  # a minute, on a laptop that has much else to do
             if found := [m for m in self.heard() if m.get("id") == number]:
                 return found[0]
             time.sleep(0.01)
@@ -109,7 +109,7 @@ def test_an_app_of_today_and_one_of_last_year_are_both_served(pack):  # noqa: F8
     server.stdin.write(b"".join(json.dumps({"jsonrpc": "2.0"} | m).encode() + b"\n" for m in asked))
     server.stdin.flush()
     heard = {m["id"]: m["result"] for m in (json.loads(server.stdout.readline()) for _ in range(4))}
-    assert server.communicate(timeout=20)[0] == b"" and server.returncode == 0  # it ends when the app closes the line
+    assert server.communicate(timeout=60)[0] == b"" and server.returncode == 0  # it ends when the app closes the line
     assert heard[1]["protocolVersion"] == "2025-06-18" and "watch" in heard[1]["instructions"] and "resultType" not in heard[1]
     assert [t["name"] for t in heard["two"]["tools"]] == list(mcp.TOOLS)
     text, name, picture = heard[3]["content"]

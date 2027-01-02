@@ -343,6 +343,18 @@ def test_a_film_of_two_halves_has_both_of_them_and_nobody_is_stretched(tmp_path)
         assert wide > 30 and abs(wide - high) < 4
 
 
+def test_a_smaller_picture_lies_on_its_blurred_copy_or_on_a_colour(clip, tmp_path):
+    target = (108, 192)
+    way = decide(shot(size=(320, 180), to=target), target, "whole")
+    way = way._replace(shot=way.shot.part(0, 400))
+    for name, ground, colour in (("blur", "blur", None), ("blue", "#2040c0", (32, 64, 192)), ("black", "black", (0, 0, 0))):
+        film([way], clip, target, tmp_path / f"{name}.mp4", reframe.painted(ground))
+        top = next(iter(Media(tmp_path / f"{name}.mp4").frames())).image[5:40]
+        assert colour is None or np.abs(top.reshape(-1, 3).mean(0) - colour).max() < 6
+    with pytest.raises(SystemExit, match="is no colour"):
+        reframe.painted("blak")
+
+
 def test_the_command_says_what_it_keeps_and_remembers_what_was_asked(clip, tmp_path, monkeypatch, capsys):
     monkeypatch.setattr(reframe, "watch", lambda *_: Seen(np.array([0.0, 100, 200, 300]), np.zeros((0, 16)), np.zeros((4, 18, 32), np.uint8)))
     cut = [{"id": f"S0{n + 1}", "track": "picture", "kind": "shot", "start": a, "end": b, "conf": 1, "err": 0, "by": "", "data": {"n": n + 1}} for n, (a, b) in enumerate(((0, 200), (200, 400)))]

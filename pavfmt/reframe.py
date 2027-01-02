@@ -740,6 +740,17 @@ class Kind(NamedTuple):
     combed: bool  # interlaced: two moments in one frame
     upright: list[str]  # filters that put it upright. ffmpeg does so by itself
     plays: bool  # its sound can stay as it is
+    ground: str = ""  # a colour for what lies under a smaller picture, as ffmpeg writes it. Else a blurred copy of it
+
+
+def painted(ground: str) -> str:
+    """A colour as people write it, for the filters. Nothing for the blurred copy."""
+    from PIL import ImageColor
+
+    try:
+        return "" if ground == "blur" else "0x%02x%02x%02x" % ImageColor.getrgb(ground)[:3]
+    except ValueError:
+        raise SystemExit(f"{ground} is no colour. Give one such as black, white or #1a2b3c, or blur for a blurred copy of the picture.") from None
 
 
 def kind_of(media: Media) -> Kind:
@@ -778,7 +789,8 @@ def chains(ways: list[Way], media: Media, kind: Kind, target: tuple[int, int], b
         return [(["in"], first + parts[0][2], ["out"])]
     if bare:  # a small, blurred copy of the middle of the picture lies under what does not fill the new one
         small = even(target[0] / 8), even(target[1] / 8)
-        under = [f"scale={small[0]}:{small[1]}:force_original_aspect_ratio=increase", f"crop={small[0]}:{small[1]}", "gblur=sigma=5", "lutyuv=y=val*0.7", f"scale={target[0]}:{target[1]}:flags=bicubic", colours, "setsar=1"]
+        look = [f"drawbox=color={kind.ground}:t=fill"] if kind.ground else ["gblur=sigma=5", "lutyuv=y=val*0.7"]
+        under = [f"scale={small[0]}:{small[1]}:force_original_aspect_ratio=increase", f"crop={small[0]}:{small[1]}", *look, f"scale={target[0]}:{target[1]}:flags=bicubic", colours, "setsar=1"]
     else:
         under = parts.pop(full[0] if full else 0)[2]
     names = [f"p{n}" for n in range(len(parts))]
@@ -862,9 +874,9 @@ class Sound:
         yield from self.track.encode(None)
 
 
-def film(ways: list[Way], media: Media, target: tuple[int, int], out: Path) -> str:
+def film(ways: list[Way], media: Media, target: tuple[int, int], out: Path, ground: str = "") -> str:
     """Make the new video: every frame at its own time, and the sound as it is in the file. Says what became of the sound."""
-    kind, start = kind_of(media), start_of(media)
+    kind, start = kind_of(media)._replace(ground=ground), start_of(media)
     begin = media.origin / 1000 - start
     ends = [w.shot.end - media.frame_ms / 2 for w in ways]
     part = out.with_name(f"{out.name}.{os.getpid()}.part")  # the same may be asked for twice at once
@@ -1102,7 +1114,7 @@ def saved(way: Way) -> dict:
     }  # fmt: skip
 
 
-def reframe(pack: Pack, to: str = "9:16", given: list[str] = (), out: Path | None = None) -> str:
+def reframe(pack: Pack, to: str = "9:16", given: list[str] = (), out: Path | None = None, ground: str | None = None) -> str:
     """Plan the video in another shape, and make it when `out` is given."""
     target, media, shots = shape(to), pack.media, shots_of(pack.timeline)
     if abs(media.width / media.height * target[1] / target[0] - 1) < 0.02:
@@ -1111,6 +1123,8 @@ def reframe(pack: Pack, to: str = "9:16", given: list[str] = (), out: Path | Non
     before = json.loads(plan.read_text("utf-8")) if plan.is_file() else {"asked": {}, "made": []}
     if before.get("id", mark) != mark:  # the video was changed: what was asked for were shots of the old one
         before["asked"] = {}
+    ground = ground or before.get("ground", "blur")
+    paint = painted(ground)
     wide = media.width * target[1] > media.height * target[0]
     asked = wishes(given, shots, before["asked"], media.width if wide else media.height)
     if out:
@@ -1141,24 +1155,24 @@ def reframe(pack: Pack, to: str = "9:16", given: list[str] = (), out: Path | Non
         rows = [row for row, w in zip(rows, ways) if w.way != "crop" or unsure(w) or lost(w)][:LINES] + [f"The other shots are not told here. All {len(rows)}: {plan.with_suffix('.txt')}"]
     made = before["made"]
     if out:
-        how = film(ways, media, target, out)
+        how = film(ways, media, target, out, paint)
         made = sorted({*made, str(out.resolve())})
         after = [f"Made {out}: {target[0]}x{target[1]}, every frame at its old time, {how}.", "Moments of the new video. Open them before you hand it over:", *sheets(ways, Media(out), plan.with_name(f"{plan.stem}-made"), True)]
     else:
-        after = ["What is kept of each shot, the rest is dark. Open it before you say that it works:", *sheets(ways, media, plan.with_suffix("")), *commands(pack, ways, to, target, plan)]
-    write(plan, json.dumps({"id": mark, "to": to, "size": target, "asked": asked, "made": made, "shots": [saved(w) for w in ways]}, ensure_ascii=False, indent=1))
-    change = "Another way for a shot: --set S01=crop, fit (smaller), whole, halves, words (a strip with them below), talks (from one who talks to the next), auto, or a number, the middle of the crop in px. Several at once: --set S01-S03=fit S05=640. They are remembered."
+        after = ["What is kept of each shot, the rest is dark. Open it before you say that it works:", *sheets(ways, media, plan.with_suffix("")), *commands(pack, ways, to, target, plan, paint)]
+    write(plan, json.dumps({"id": mark, "to": to, "size": target, "ground": ground, "asked": asked, "made": made, "shots": [saved(w) for w in ways]}, ensure_ascii=False, indent=1))
+    change = "Another way for a shot: --set S01=crop, fit (smaller), whole, halves, words (a strip with them below), talks (from one who talks to the next), auto, or a number, the middle of the crop in px. Several at once: --set S01-S03=fit S05=640. Under a smaller picture: --ground black, or any colour. They are remembered."
     return "\n".join([*lines, *rows, "", *after, change])
 
 
-def commands(pack: Pack, ways: list[Way], to: str, target: tuple[int, int], plan: Path) -> list[str]:
+def commands(pack: Pack, ways: list[Way], to: str, target: tuple[int, int], plan: Path, paint: str) -> list[str]:
     """How to make the video: with pavfmt, or with ffmpeg."""
     media = pack.media
     name = f"{media.path.stem}-{plan.stem}.mp4"
     lines = [f'Make it: pavfmt reframe {typed(pack.folder)} --to {to} --out {typed(name)}']
     if not media.jumps:  # ffmpeg counts the time of such a file in its own way
         return lines
-    kind = kind_of(media)._replace(upright=[])
+    kind = kind_of(media)._replace(upright=[], ground=paint)
     graph = written(chains(ways, media, kind, target, media.origin / 1000 - start_of(media)))
     how, file = f'-vf "{graph}"', plan.with_suffix(".ffmpeg.txt")
     if len(graph) > 6000:  # a shell takes no longer line

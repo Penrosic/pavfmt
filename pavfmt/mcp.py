@@ -306,6 +306,7 @@ TOOLS = {
             "video": VIDEO,
             "--to": text('"9:16" if not given, or "4:5", "1:1", "16:9" and so on.'),
             "--set": several('A shot in another way: "S03=fit" (smaller), "S01-S04=whole", "S02=halves" (two people, one above the other), "S02=talks" (goes to whoever speaks), "S05=640" (a crop around there), "S06=auto".'),
+            "--ground": rare(text("Under a smaller picture, instead of a blurred copy of it: a colour such as black or #1a2b3c.")),
             "--out": text("The new .mp4.", folder),
         },
     ),

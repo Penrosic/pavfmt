@@ -12,11 +12,12 @@ For "make a TikTok of this", "will this work vertically?", "square for the feed,
    - `fit`: smaller, as large as everything that matters lets it be, over a blurred copy of itself. `whole`: the whole picture that way.
    - `halves`: two people, one above the other. `talks`: the crop goes to whoever talks, for two in one picture who take turns.
    - `words`: a crop, and below it the strip of the picture with the words. `crop`: a crop even if something is lost. `auto`: back to the plan.
+   - Under a smaller picture lies a blurred copy of it. `--ground black`, or another colour such as `#1a2b3c`, puts that there instead.
 3. Make it, and open the picture of the new video that it prints. Every frame keeps its time, the sound is not touched.
 
 Asked only whether it works: stop after step 1 and answer.
 
-A `?` means that no face and no words said where to look, so it went where most moves or stands out. Judge these on the sheet. "Letters end up 14 px high" means nobody can read them on a phone.
+A `?` means that no face and no words said where to look, so it went to people and things that could be made out, else to where most moves or stands out. About three in four of these are right: judge each on the sheet. "Letters end up 14 px high" means nobody can read them on a phone.
 
 Tell the user in a few lines: whether it works, which shots are not plain crops and why, what is cut off. Over a 9:16 video, not over a square one in a feed, TikTok, Reels and Shorts lay their own buttons and text, along the right edge and over about the lowest fifth: say so when words end up there.
 

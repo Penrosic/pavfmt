@@ -77,6 +77,7 @@ pavfmt report PACK                        one page for a person: the video with 
 pavfmt reframe PACK [--to 9:16]           a vertical version that keeps people and words in the picture: where each shot is cropped; also 1:1, 4:5, 16:9
             [--out FILE.mp4]              and make it
             [--set S03=fit S05=640]       another way for a shot
+            [--ground black]              what lies under a smaller picture, instead of a blurred copy of it
 pavfmt tidy VIDEO                         a talk to a camera without its pauses, "um"s and broken starts: a list of cuts to agree on
             [--also 12.3 14-17.5 "words"] take out these too: a place it asks about, a stretch or words of your own choice
             [--skip 40.2 stutter]         leave these in, by time or by kind; --only filler: nothing but that kind
@@ -825,6 +826,7 @@ def reshaped(args: list[str]) -> str:
     p.add_argument("pack")
     p.add_argument("--to", default="9:16")
     p.add_argument("--set", nargs="+", default=[], action="extend")
+    p.add_argument("--ground")
     p.add_argument("--out", type=Path)
     a = p.parse_args(args)
     pack = ready(a.pack)
@@ -833,7 +835,7 @@ def reshaped(args: list[str]) -> str:
 
     at_work.add("the new video" if a.out else "looking for faces and movement")
     with signs_of_life():
-        return reframe(pack, a.to, a.set, a.out)
+        return reframe(pack, a.to, a.set, a.out, a.ground)
 
 
 def started(args: list[str]) -> str:
