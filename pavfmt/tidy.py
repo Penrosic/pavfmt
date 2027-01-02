@@ -569,6 +569,15 @@ def wider(plan: Tidy) -> str:
     return f"More went than was named, because a pause, a slip or the rest of a word beside it goes too: {', '.join(rows)}." if rows else ""
 
 
+def account(plan: Tidy) -> str:
+    """What went and what may still be a slip, with times, to be passed on as it stands."""
+    rows = lambda cuts: [f"{clock(c.start)}-{clock(c.end)} {textwrap.shorten(c.why, 120, placeholder=' …')}" for c in cuts]
+    some = lambda found: " · ".join(found[:12]) + (f" · and {len(found) - 12} more in cuts.txt" if len(found) > 12 else "") or "nothing"
+    went = rows(c for c in plan.cuts if c.sure and c.why)
+    left = rows(c for c in plan.cuts if not c.sure and c.kinds != ("silence",) and not plan.gone.issuperset(range(c.before + 1, c.after)))
+    return f"Besides silences went: {some(went)}.\nStill in it, and maybe a slip: {some(left)}."
+
+
 def pointing(plan: Tidy) -> str:
     """Pieces of a short version that begin with a word for something that was said before."""
     rows = []
@@ -661,10 +670,10 @@ def tidy(pack: Pack, rest: float, only: list[str], skip: list[str], also: list[s
         if closer and not plan.jumps:
             jumps = " Nothing is shown closer: no shot with a face is joined within."
         said = in_a_row([e["data"]["text"] for e in plan.after()["events"] if e["kind"] == "word"])
-        return f"{summary(plan)}\n{''.join(line + chr(10) for line in (pointing(plan), wider(plan)) if line)}Saved as {save}{again}.{jumps} {pack.media.path.name} is as it was.{left_behind(pack.media, seen)}\nNow it says, and that needs no measuring again: {textwrap.shorten(said, 3000, placeholder=' …')}\nThe same cuts: {files(plan)}"
+        return f"{summary(plan)}\n{''.join(line + chr(10) for line in (pointing(plan), wider(plan)) if line)}Saved as {save}{again}.{jumps} {pack.media.path.name} is as it was.{left_behind(pack.media, seen)}\n{account(plan)}\nNobody has watched or heard it, and its loudness is as it was.\nNow it says, and that needs no measuring again: {textwrap.shorten(said, 3000, placeholder=' …')}\nThe same cuts: {files(plan)}"
     if len(text) > LIMIT:
         text = text[:LIMIT].rsplit("\n", 1)[0] + f"\nThe rest is in {pack.folder / 'tidy' / 'cuts.txt'}."
     made = files(plan) if any(c.sure for c in plan.cuts) else ""
     if plan.jumps:
         made += "\nThe picture jumps at the joins. With --closer every second piece of it is shown a little closer, as if by a second camera."
-    return "\n\n".join(filter(None, [summary(plan) + " Nothing has been cut yet." + PAUSES * (len(plan.kinds) > 1 and any(c.sure and c.kinds == ("silence",) for c in plan.cuts)), pointing(plan), wider(plan), text, habitual(plan), faults(plan), made]))
+    return "\n\n".join(filter(None, [summary(plan) + " Nothing has been cut yet." + PAUSES * (len(plan.kinds) > 1 and any(c.sure and c.kinds == ("silence",) for c in plan.cuts)), pointing(plan), wider(plan), text, habitual(plan), faults(plan), account(plan) if only or skip or also or every or keep else "", made]))

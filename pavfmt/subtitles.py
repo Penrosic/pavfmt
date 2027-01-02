@@ -12,6 +12,7 @@ from typing import NamedTuple
 
 from .brief import NO_SPACES, UNSURE, many
 from .pack import Pack, typed, wordless
+from .slips import slips
 from .times import told as on_clock, within
 from .words import tokens
 
@@ -437,6 +438,8 @@ def save(pack: Pack, kind: str | None, fixes: list[str] = [], out: Path | None =
     told += [line for line in mended.splitlines() if line.startswith("Written anew")]
     if left := sum(map(hesitates, words)):
         told.append(f"Left out, as in published subtitles: {left} “um” and the like.")
+    if twice := [f"{on_clock(words[s.first]['start'] // 1000 * 1000)} {words[s.first]['data']['text'].strip(',')}" for s in slips(words) if s.kind == "stutter" and not words[s.first]["data"].get("sung")]:
+        told.append(f"Word for word, repeats too. Said twice: {', '.join(twice[:12])}{f' and {len(twice) - 12} more' if len(twice) > 12 else ''}.")
     if kind != "txt" and sum(e["kind"] == "text" and e["data"].get("role") == "caption" for e in events) > 2:
         told.append("The picture shows captions already, so these would be there twice if they are burnt in.")
     elif kind == "ass" and (under := covered(events, cues, size, look, place)):

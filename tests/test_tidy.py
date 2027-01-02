@@ -372,6 +372,15 @@ def test_the_sound_is_read_once(talk, monkeypatch):
     assert reads == [(48000, 2)]
 
 
+def test_what_went_and_what_may_still_be_a_slip_is_said_with_times(talk, tmp_path, capsys):
+    pack = made(talk, event("word", 10000, 10300, "voice", "w10", text="So", speaker="V1"), event("word", 10700, 11000, "voice", "w11", text="so", speaker="V1"))
+    main(["tidy", str(pack.folder), "--skip", "start", "--save", str(tmp_path / "new.mp4")])
+    told = capsys.readouterr().out
+    assert "Besides silences went: 8.24-9.24 “um,”.\n" in told and "Nobody has watched or heard it, and its loudness is as it was." in told
+    main(["tidy", str(pack.folder)])
+    assert "Besides silences went" not in capsys.readouterr().out  # the list says it
+
+
 def test_to_decide_is_only_what_is_asked(talk):
     covered = [event("music", 0, 12000), *(event("text", a, a + 50, text="x") for a in (200, 1600, 10_500, 11_900))]
     plan, asks = (Tidy(made(talk, *covered), only=kinds) for kinds in (["silence"], ["silence", "filler"]))

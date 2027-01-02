@@ -48,7 +48,7 @@ def test_the_sound_goes_with_its_picture(talk, tmp_path):  # noqa: F811
 def test_a_word_that_an_edge_cuts_into_is_named(talk, tmp_path, capsys):  # noqa: F811
     main(["trim", str(made(talk).folder), "4.16-5.52", "--save", str(tmp_path / "new.mp4")])
     told = capsys.readouterr().out
-    assert "0:04.16 is within “Today”, 0:04-0:04.3." in told and "bake" not in told and "not known" not in told
+    assert "0:04.16 cuts a spoken word in two: “Today”, said from 0:04 to 0:04.3." in told and "bake" not in told and "not known" not in told
     (tmp_path / "other.mp4").write_bytes(talk.read_bytes())
     main(["trim", str(tmp_path / "other.mp4"), "4.16-5.52", "--save", str(tmp_path / "newer.mp4")])
     assert "Whether an edge falls into a word is not known" in capsys.readouterr().out
@@ -71,7 +71,7 @@ def test_a_video_measured_in_parts_is_trimmed_anywhere_and_their_words_are_known
     main(["trim", str(video if given == "video" else folder), "4.16-5.52", "7.6-7.9", "10-11", "--save", str(tmp_path / "new.mp4")])
     told = capsys.readouterr().out
     assert shown(tmp_path / "new.mp4") == [n % 64 for a, b in ((104, 138), (190, 198), (250, 275)) for n in range(a, b)]
-    assert "within “Today”" in told and ("within “It”" in told) == (given == "video")
+    assert "in two: “Today”" in told and ("in two: “It”" in told) == (given == "video")
 
 
 @pytest.mark.parametrize("damaged", [False, True])

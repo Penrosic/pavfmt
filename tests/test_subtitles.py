@@ -324,6 +324,13 @@ def test_captions_as_a_track_leave_picture_and_sound_as_they_are(tmp_path, capsy
             main(["captions", str(source.path), *more])
 
 
+def test_repeats_stay_in_captions_and_are_said_with_their_times(tmp_path, capsys):
+    source = film(tmp_path / "a.mp4", 25, seconds=70)
+    pack_of(source, said("She went went back inside.", 62000), "a.mp4.pavfmt")
+    main(["captions", str(source.path)])
+    assert "Word for word, repeats too. Said twice: 1:02 went." in capsys.readouterr().out
+
+
 def test_your_own_captions_need_no_measuring(tmp_path, capsys, monkeypatch):
     from pavfmt import cli
 

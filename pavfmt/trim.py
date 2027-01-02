@@ -48,7 +48,7 @@ def trim(pack: Pack, stays: list[str], without: list[str], save: Path) -> str:
         said.append("Whether an edge falls into a word is not known: this video is not measured.")
     for at in (ms(frame) for span in kept for frame in span if 0 < frame < count):
         if hit := next((w for w in words if w["start"] + EDGE < at < w["end"] - EDGE), None):
-            said.append(f"{told(at)} is within “{hit['data']['text'].strip(' .,;:!?')}”, {told(hit['start'])}-{told(hit['end'])}.")
+            said.append(f"{told(at)} cuts a spoken word in two: “{hit['data']['text'].strip(' .,;:!?')}”, said from {told(hit['start'])} to {told(hit['end'])}.")
     return "\n".join(said)
 
 
