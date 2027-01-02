@@ -248,9 +248,10 @@ def put_right(events: list[Event], text: str, name: str, part: bool = False) -> 
 
 
 def given(new: list[Event]) -> list[Event]:
-    """Marks that the user gave these words, and no caption."""
+    """Marks that the user gave these words, and no caption. Nobody doubts them any more."""
     for w in new:
-        w.data["given"] = True
+        w.data["given"], w.conf = True, 1.0
+        w.data.pop("doubt", None)
     return new
 
 

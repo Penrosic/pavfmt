@@ -127,6 +127,18 @@ def test_a_fix_given_twice_is_no_fault_and_files_made_before_it_are_written_anew
     assert "Ask Joanne now." in srt.read_text("utf-8")
 
 
+def test_what_the_user_put_right_is_doubted_no_more(tmp_path, capsys):
+    events = said("Ask Joan about Perl now.", 0)
+    for e in events:
+        e["data"]["language"] = "en"
+        if e["data"]["text"] in ("Joan", "Perl"):
+            e["conf"], e["data"]["doubt"] = 0.3, True
+    pack_of(film(tmp_path / "a.mp4", 25, seconds=2), events, "a.mp4.pavfmt")
+    main(["captions", str(tmp_path / "a.mp4"), "--fix", "Joan=Joanne"])
+    (line,) = [x for x in capsys.readouterr().out.splitlines() if x.startswith("Look over these words")]
+    assert "Perl" in line and "Joanne" not in line
+
+
 def test_what_was_hardly_heard_stays_and_is_named(tmp_path):
     events = said("We went to Sousse.", 0)
     events[-1]["data"]["doubt"] = True
